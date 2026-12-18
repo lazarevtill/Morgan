@@ -5,6 +5,11 @@ not change Morgan's runtime or establish current third-party product capabilitie
 recorded source revisions when assessing an old comparison; recheck upstream sources before
 making a new adoption decision.
 
+## Sleep-mode memory heartbeat — 2026-12-18
+
+- [Proposal](2026-12-18-sleep-mode-memory-heartbeat.md): source coverage, commit readback,
+  a short owner heartbeat and acceptance cases.
+
 ## Personal-agent memory study — 2026-11-06
 
 - [Report](2026-11-06-personal-agent-memory/REPORT.md): proposed product boundaries and validation
