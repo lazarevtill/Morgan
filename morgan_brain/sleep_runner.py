@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import secrets
 from collections import Counter
 from dataclasses import dataclass
 from sqlite3 import Connection
@@ -14,6 +17,15 @@ from morgan_brain.memory.knowledge.consolidation import (
 from morgan_brain.models import MemoryKind, MemorySource
 
 _SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS sleep_step_claim (
+        owner TEXT, project TEXT, run_id TEXT, salt TEXT, manifest TEXT,
+        enqueued INTEGER, rejected INTEGER, duplicates INTEGER, state TEXT,
+        PRIMARY KEY(owner,project,run_id))""",
+    """CREATE TRIGGER IF NOT EXISTS sleep_step_erase AFTER DELETE ON memories
+        BEGIN UPDATE sleep_step_claim SET salt='',manifest='',state='redacted',
+            enqueued=0,rejected=0,duplicates=0
+            WHERE owner=OLD.user_id AND project=OLD.project;
+        END""",
     """CREATE TABLE IF NOT EXISTS sleep_scope (
         owner TEXT, project TEXT, cursor INTEGER NOT NULL DEFAULT 0,
         generation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner,project))""",
@@ -76,6 +88,23 @@ class StaleSleepRun(RuntimeError):
     """Another run advanced the scoped generation before this run could commit."""
 
 
+class SleepStepConflict(RuntimeError):
+    """A step manifest conflicts with existing scoped work."""
+
+
+class SleepStepBusy(RuntimeError):
+    """Another step owns this queue."""
+
+
+@dataclass(frozen=True)
+class SleepClaim:
+    enqueued: int
+    rejected: int
+    duplicates: int
+    redacted: bool
+    abandoned: bool = False
+
+
 class SleepRunner:
     """Caller must pass the very connection underlying the trusted scoped gate."""
 
@@ -122,6 +151,7 @@ class SleepRunner:
             if not allowed:
                 return 0
             self._init()
+            self._guard_step(user_id, project)
             before = self._conn.total_changes
             self._conn.executemany(
                 "INSERT OR IGNORE INTO sleep_queue(owner,project,event) VALUES (?,?,?)",
@@ -133,7 +163,114 @@ class SleepRunner:
             )
             return self._conn.total_changes - before
 
-    async def run(self, user_id: str, project: str, run_id: str, *, cap: int = 30) -> SleepPreview:
+    def _guard_step(self, user_id: str, project: str, run_id: str | None = None) -> None:
+        other = self._conn.execute(
+            "SELECT run_id FROM sleep_step_claim WHERE owner=? AND project=? AND state='pending'",
+            (user_id, project),
+        ).fetchone()
+        if other is not None and other[0] != run_id:
+            raise SleepStepBusy("another step owns this queue")
+
+    async def claim_step(
+        self, user_id: str, project: str, run_id: str, *, cap: int, event_ids: list[str]
+    ) -> SleepClaim:
+        """Atomically claim and enqueue a manifest before any model call."""
+        scope = (user_id, project)
+        encoded = json.dumps([cap, sorted(event_ids)], separators=(",", ":")).encode()
+        with self._gate.write_transaction():
+            await self._gate.evidence(
+                user_id=user_id, project=project, evidence_ids=["sleep-scope"]
+            )
+            self._init()
+            row = self._conn.execute(
+                """SELECT salt,manifest,enqueued,rejected,duplicates,state
+                FROM sleep_step_claim WHERE owner=? AND project=? AND run_id=?""",
+                (*scope, run_id),
+            ).fetchone()
+            if row is not None:
+                salt, manifest, added, rejected, duplicates, state = row
+                if state == "abandoned":
+                    return SleepClaim(0, 0, 0, False, True)
+                if state == "redacted":
+                    return SleepClaim(0, 0, 0, True)
+                if hashlib.sha256(bytes.fromhex(salt) + encoded).hexdigest() != manifest:
+                    raise SleepStepConflict("run ID already has an immutable manifest")
+                return SleepClaim(added, rejected, duplicates, False)
+            self._guard_step(*scope)
+            if (
+                self._preview(*scope, run_id) is not None
+                or self._conn.execute(
+                    "SELECT 1 FROM sleep_plan WHERE owner=? AND project=? AND run_id=?",
+                    (*scope, run_id),
+                ).fetchone()
+            ):
+                raise SleepStepConflict("run ID belongs to a different entry point")
+            authorized = set(event_ids)
+            queued = self._conn.execute(
+                "SELECT event FROM sleep_queue WHERE owner=? AND project=? "
+                "AND status IN ('new','deferred') LIMIT 501",
+                scope,
+            ).fetchall()
+            if any(row[0] not in authorized for row in queued):
+                raise SleepStepConflict("manifest does not include all runnable scoped work")
+            allowed = await self._records(*scope, event_ids)
+            before = self._conn.total_changes
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO sleep_queue(owner,project,event) VALUES (?,?,?)",
+                ((*scope, event) for event in event_ids if event in allowed),
+            )
+            added = self._conn.total_changes - before
+            rejected = len(event_ids) - len(allowed)
+            duplicates = len(allowed) - added
+            salt = secrets.token_bytes(16)
+            self._conn.execute(
+                "INSERT INTO sleep_step_claim VALUES (?,?,?,?,?,?,?,?,'pending')",
+                (
+                    *scope,
+                    run_id,
+                    salt.hex(),
+                    hashlib.sha256(salt + encoded).hexdigest(),
+                    added,
+                    rejected,
+                    duplicates,
+                ),
+            )
+            return SleepClaim(added, rejected, duplicates, False)
+
+    async def abandon_step(self, user_id: str, project: str, run_id: str) -> bool:
+        """Explicit trusted-operator recovery; keep queued IDs, fence any in-flight write."""
+        scope = (user_id, project)
+        with self._gate.write_transaction():
+            await self._gate.evidence(
+                user_id=user_id, project=project, evidence_ids=["sleep-scope"]
+            )
+            self._init()
+            changed = self._conn.execute(
+                """UPDATE sleep_step_claim SET state='abandoned',salt='',manifest='',
+                enqueued=0,rejected=0,duplicates=0
+                WHERE owner=? AND project=? AND run_id=? AND state='pending'""",
+                (*scope, run_id),
+            ).rowcount
+            if changed != 1:
+                return False
+            self._conn.execute(
+                "UPDATE sleep_scope SET generation=generation+1 WHERE owner=? AND project=?",
+                scope,
+            )
+            self._conn.execute(
+                "DELETE FROM sleep_plan WHERE owner=? AND project=? AND run_id=?", (*scope, run_id)
+            )
+            return True
+
+    async def run(
+        self,
+        user_id: str,
+        project: str,
+        run_id: str,
+        *,
+        cap: int = 30,
+        step_claimed: bool = False,
+    ) -> SleepPreview:
         if self._consolidator is None:
             raise ValueError("a chat consolidator is required to run sleep mode")
         if not 1 <= cap <= 30 or not run_id.strip() or len(run_id) > 128:
@@ -148,6 +285,7 @@ class SleepRunner:
             prior = self._preview(user_id, project, run_id)
             if prior is not None:
                 return prior
+            self._guard_step(*scope, run_id if step_claimed else None)
             self._conn.execute(
                 "INSERT OR IGNORE INTO sleep_scope(owner,project) VALUES (?,?)", scope
             )
@@ -190,6 +328,7 @@ class SleepRunner:
 
         def finish(outcomes: list[ConsolidationOutcome]) -> None:
             self._require_transaction()
+            self._guard_step(*scope, run_id if step_claimed else None)
             advanced = self._conn.execute(
                 """UPDATE sleep_scope SET cursor=?,generation=generation+1
                 WHERE owner=? AND project=? AND generation=?""",
@@ -219,6 +358,16 @@ class SleepRunner:
                     "INSERT INTO sleep_coverage VALUES (?,?,?,?,?)",
                     (*scope, run_id, seq, status),
                 )
+            if (
+                step_claimed
+                and self._conn.execute(
+                    """UPDATE sleep_step_claim SET state='committed'
+                WHERE owner=? AND project=? AND run_id=? AND state='pending'""",
+                    (*scope, run_id),
+                ).rowcount
+                != 1
+            ):
+                raise StaleSleepRun("step claim was invalidated")
             self._conn.execute(
                 "DELETE FROM sleep_plan WHERE owner=? AND project=? AND run_id=?",
                 (*scope, run_id),
