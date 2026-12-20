@@ -29,6 +29,13 @@ _SCHEMA = (
         deferred INTEGER, pending INTEGER, excluded INTEGER, no_change INTEGER,
         redacted INTEGER DEFAULT 0,
         PRIMARY KEY(owner,project,run_id))""",
+    """CREATE TABLE IF NOT EXISTS sleep_coverage (
+        owner TEXT, project TEXT, run_id TEXT, seq INTEGER, status TEXT,
+        PRIMARY KEY(owner,project,run_id,seq))""",
+    """CREATE TRIGGER IF NOT EXISTS sleep_coverage_erase AFTER DELETE ON memories
+        BEGIN DELETE FROM sleep_coverage
+            WHERE owner=OLD.user_id AND project=OLD.project;
+        END""",
     """CREATE TRIGGER IF NOT EXISTS sleep_queue_erase AFTER DELETE ON memories
         BEGIN DELETE FROM sleep_queue
           WHERE owner=OLD.user_id AND project=OLD.project AND event=OLD.id;
@@ -39,6 +46,16 @@ _SCHEMA = (
             WHERE owner=OLD.user_id AND project=OLD.project;
         END""",
 )
+
+
+_PENDING = frozenset({"unrepresented", "protected", "no_match"})
+
+
+def _disposition(statuses: set[str]) -> str:
+    for status in ("protected", "no_match", "applied", "duplicate", "noop"):
+        if status in statuses:
+            return {"applied": "saved", "noop": "no_change"}.get(status, status)
+    return "unrepresented"
 
 
 @dataclass(frozen=True)
@@ -52,6 +69,7 @@ class SleepPreview:
     excluded: int
     no_change: int
     redacted: bool = False
+    source_outcomes: dict[str, int] | None = None
 
 
 class StaleSleepRun(RuntimeError):
@@ -185,21 +203,21 @@ class SleepRunner:
                     if event in per_event:
                         per_event[event].add(outcome.status)
             count: Counter[str] = Counter()
-            for event in ids:
+            for seq, event in candidates:
                 if event not in allowed:
                     status = "excluded"
                 elif event not in shown_set:
                     status = "deferred"
-                elif per_event[event] & {"protected", "no_match"}:
-                    status = "pending"
-                elif per_event[event] & {"applied", "duplicate", "noop"}:
-                    status = "done"
                 else:
-                    status = "pending"
+                    status = _disposition(per_event[event])
                 count[status] += 1
                 self._conn.execute(
                     "UPDATE sleep_queue SET status=? WHERE owner=? AND project=? AND event=?",
                     (status, *scope, event),
+                )
+                self._conn.execute(
+                    "INSERT INTO sleep_coverage VALUES (?,?,?,?,?)",
+                    (*scope, run_id, seq, status),
                 )
             self._conn.execute(
                 "DELETE FROM sleep_plan WHERE owner=? AND project=? AND run_id=?",
@@ -215,7 +233,7 @@ class SleepRunner:
                     len(shown),
                     sum(o.status == "applied" for o in outcomes),
                     count["deferred"],
-                    count["pending"],
+                    sum(count[reason] for reason in _PENDING),
                     count["excluded"],
                     sum(o.status in {"duplicate", "noop"} for o in outcomes),
                 ),
@@ -239,7 +257,21 @@ class SleepRunner:
         if row is None:
             return None
         shown, saved, deferred, pending, excluded, no_change, redacted = row
-        return SleepPreview(shown, saved, deferred, pending, excluded, no_change, bool(redacted))
+        installed = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sleep_coverage'"
+        ).fetchone()
+        coverage: dict[str, int] | None = None
+        if installed and not redacted:
+            rows = self._conn.execute(
+                """SELECT status,count(*) FROM sleep_coverage
+                WHERE owner=? AND project=? AND run_id=? GROUP BY status""",
+                (user_id, project, run_id),
+            ).fetchall()
+            if rows or not (shown or excluded or deferred):
+                coverage = dict(rows)
+        return SleepPreview(
+            shown, saved, deferred, pending, excluded, no_change, bool(redacted), coverage
+        )
 
     async def preview(self, user_id: str, project: str, run_id: str) -> SleepPreview | None:
         """Read a previously committed local receipt through the caller's scope."""

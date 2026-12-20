@@ -42,12 +42,14 @@ async def test_deferred_noop_and_reopen(tmp_path):
     assert await runner.enqueue("owner", "p", ["a", "b"]) == 2
     receipt = await runner.run("owner", "p", "first", cap=1)
     assert (receipt.shown, receipt.saved, receipt.deferred, receipt.pending) == (1, 0, 1, 1)
+    assert receipt.source_outcomes == {"unrepresented": 1, "deferred": 1}
     conn.close()
     conn, _, client, runner = stack(path)
     assert await runner.run("owner", "p", "first") == receipt
     assert client.calls == 0
     receipt = await runner.run("owner", "p", "second")
     assert (receipt.shown, receipt.deferred, receipt.pending) == (1, 0, 1)
+    assert receipt.source_outcomes == {"unrepresented": 1}
     receipt = await runner.run("owner", "p", "empty")
     assert (receipt.shown, receipt.saved) == (0, 0)
     assert client.calls == 1
@@ -90,6 +92,7 @@ async def test_protected_mixed_batch_survives_reopen(tmp_path):
     assert await runner.enqueue("owner", "p", ["a", "b"]) == 2
     receipt = await runner.run("owner", "p", "mixed")
     assert (receipt.shown, receipt.saved, receipt.pending) == (2, 1, 1)
+    assert receipt.source_outcomes == {"protected": 1, "saved": 1}
     conn.close()
     conn, gate, client, runner = stack(path)
     assert await runner.preview("owner", "p", "mixed") == receipt
@@ -104,6 +107,8 @@ async def test_protected_mixed_batch_survives_reopen(tmp_path):
     assert conn.execute("SELECT count(*) FROM sleep_queue").fetchone()[0] == 0
     redacted = await runner.preview("owner", "p", "mixed")
     assert redacted is not None and redacted.redacted and redacted.saved == 0
+    assert redacted.source_outcomes is None
+    assert conn.execute("SELECT count(*) FROM sleep_coverage").fetchone()[0] == 0
     conn.close()
 
 
@@ -202,4 +207,30 @@ async def test_preview_read_only_without_chat(tmp_path):
     assert await runner.preview("owner", "p", "not-found") is None
     with pytest.raises(ValueError, match="chat consolidator"):
         await runner.run("owner", "p", "new")
+    conn.close()
+
+
+async def test_explicit_supported_noop_is_distinct_from_omitted_source(tmp_path):
+    path = tmp_path / "sleep.db"
+    reply = """{"ops":[{"op":"NOOP","subject":"s","predicate":"p","support_event_ids":["a"]}]}"""
+    conn, gate, _, runner = stack(path, reply)
+    for event in ("a", "b"):
+        await gate.store(
+            Memory(
+                id=event,
+                user_id="owner",
+                project="p",
+                content=event,
+                created_at=NOW,
+                author_id="person:owner",
+                source=MemorySource.USER_STATED,
+            )
+        )
+    assert await runner.enqueue("owner", "p", ["a", "b"]) == 2
+    receipt = await runner.run("owner", "p", "supported")
+    assert receipt.shown == 2 and receipt.no_change == 1 and receipt.pending == 1
+    assert receipt.source_outcomes == {"no_change": 1, "unrepresented": 1}
+    # A pilot receipt without v2 coverage still reports its original operation counts.
+    conn.execute("DELETE FROM sleep_coverage WHERE run_id='supported'")
+    assert (await runner.preview("owner", "p", "supported")).source_outcomes is None
     conn.close()
