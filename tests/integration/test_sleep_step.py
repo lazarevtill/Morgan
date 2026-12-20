@@ -62,7 +62,7 @@ async def test_claim_recovery_busy_and_operator_abandon(tmp_path):
     assert (await step.execute(request(event_ids=["b"]))).error.code == "busy"
     assert await runner.abandon_step("owner", "p", "stranded")
     assert (await step.execute(request("stranded", ["a"]))).error.code == "abandoned"
-    assert (await step.execute(request(event_ids=["b"]))).error.code == "manifest_conflict"
+    assert (await step.execute(request(event_ids=["b"]))).error.code == "backlog_unclaimed"
     final = await step.execute(request(event_ids=["a", "b"]))
     assert (final.status, final.enqueued, final.duplicates) == ("ok", 1, 1)
     conn.close()

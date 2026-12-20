@@ -89,7 +89,15 @@ class StaleSleepRun(RuntimeError):
 
 
 class SleepStepConflict(RuntimeError):
-    """A step manifest conflicts with existing scoped work."""
+    """A run ID already belongs to another manifest or entry point."""
+
+
+class SleepBacklogOverLimit(RuntimeError):
+    """Runnable scoped backlog exceeds the v1 manifest capacity."""
+
+
+class SleepBacklogUnclaimed(RuntimeError):
+    """A bounded manifest omits previously queued work in the same scope."""
 
 
 class SleepStepBusy(RuntimeError):
@@ -211,8 +219,10 @@ class SleepRunner:
                 "AND status IN ('new','deferred') LIMIT 501",
                 scope,
             ).fetchall()
+            if len(queued) > 500:
+                raise SleepBacklogOverLimit("scoped runnable backlog exceeds manifest capacity")
             if any(row[0] not in authorized for row in queued):
-                raise SleepStepConflict("manifest does not include all runnable scoped work")
+                raise SleepBacklogUnclaimed("manifest does not include all runnable scoped work")
             allowed = await self._records(*scope, event_ids)
             before = self._conn.total_changes
             self._conn.executemany(
@@ -244,7 +254,10 @@ class SleepRunner:
             await self._gate.evidence(
                 user_id=user_id, project=project, evidence_ids=["sleep-scope"]
             )
-            self._init()
+            self._gate.require_writable()
+            self._require_transaction()
+            if not self._has_step_claims():
+                return False
             changed = self._conn.execute(
                 """UPDATE sleep_step_claim SET state='abandoned',salt='',manifest='',
                 enqueued=0,rejected=0,duplicates=0
@@ -432,23 +445,27 @@ class SleepRunner:
             shown, saved, deferred, pending, excluded, no_change, bool(redacted), coverage
         )
 
+    def _has_step_claims(self) -> bool:
+        return (
+            self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sleep_step_claim'"
+            ).fetchone()
+            is not None
+        )
+
     async def preview(
         self, user_id: str, project: str, run_id: str, *, step_only: bool = False
     ) -> SleepPreview | None:
         """Read a previously committed local receipt through the caller's scope."""
         await self._gate.evidence(user_id=user_id, project=project, evidence_ids=["sleep-scope"])
-        if step_only:
-            has_claims = self._conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sleep_step_claim'"
+        if step_only and (
+            not self._has_step_claims()
+            or not self._conn.execute(
+                "SELECT 1 FROM sleep_step_claim WHERE owner=? AND project=? AND run_id=?",
+                (user_id, project, run_id),
             ).fetchone()
-            if (
-                not has_claims
-                or not self._conn.execute(
-                    "SELECT 1 FROM sleep_step_claim WHERE owner=? AND project=? AND run_id=?",
-                    (user_id, project, run_id),
-                ).fetchone()
-            ):
-                return None
+        ):
+            return None
         installed = self._conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sleep_run'"
         ).fetchone()

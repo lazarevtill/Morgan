@@ -234,3 +234,80 @@ async def test_explicit_supported_noop_is_distinct_from_omitted_source(tmp_path)
     conn.execute("DELETE FROM sleep_coverage WHERE run_id='supported'")
     assert (await runner.preview("owner", "p", "supported")).source_outcomes is None
     conn.close()
+
+
+async def test_backlog_limits_and_trusted_legacy_recovery(tmp_path):
+    import pytest
+
+    from morgan_brain.sleep_runner import SleepBacklogOverLimit, SleepBacklogUnclaimed
+    from morgan_brain.sleep_step import SleepStep, SleepStepRequest
+
+    conn, gate, client, runner = stack(
+        tmp_path / "backlog.db",
+        '{"ops":[{"op":"NOOP","subject":"s","predicate":"p","support_event_ids":["e000"]}]}',
+    )
+    ids = [f"e{i:03}" for i in range(501)]
+    for event in ids:
+        await gate.store(
+            Memory(
+                id=event,
+                user_id="owner",
+                project="p",
+                content=event,
+                created_at=NOW,
+                author_id="person:owner",
+                source=MemorySource.USER_STATED,
+            )
+        )
+    assert await runner.enqueue("owner", "p", ids[:500]) == 500
+    # An exact 500-entry manifest is accepted, without requiring any provider call.
+    claim = await runner.claim_step("owner", "p", "control", cap=1, event_ids=ids[:500])
+    assert (claim.enqueued, claim.rejected, claim.duplicates) == (0, 0, 500)
+    assert await runner.abandon_step("owner", "p", "control")
+    with pytest.raises(SleepBacklogUnclaimed):
+        await runner.claim_step("owner", "p", "missing-before", cap=1, event_ids=ids[:499])
+    assert await runner.enqueue("owner", "p", ids[500:]) == 1
+    with pytest.raises(SleepBacklogOverLimit):
+        await runner.claim_step("owner", "p", "overflow", cap=1, event_ids=ids[:500])
+    request = SleepStepRequest(
+        schema_version="morgan.sleep-step.v1",
+        action="run",
+        user_id="owner",
+        project="p",
+        run_id="overflow",
+        cap=1,
+        event_ids=ids[:500],
+    )
+    result = await SleepStep(runner).execute(request)
+    assert result.error is not None and result.error.code == "backlog_over_limit"
+    assert client.calls == 0
+    assert conn.execute("SELECT count(*) FROM sleep_step_claim").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM sleep_plan").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM sleep_queue WHERE status='new'").fetchone()[0] == 501
+    # Trusted operator explicitly reviews and drains one already enqueued scope item.
+    legacy = await runner.run("owner", "p", "legacy-drain", cap=1)
+    assert legacy.source_outcomes == {"no_change": 1, "deferred": 500}
+    assert client.calls == 1
+    with pytest.raises(SleepBacklogUnclaimed):
+        await runner.claim_step("owner", "p", "missing-after", cap=1, event_ids=ids[:500])
+    assert (
+        conn.execute("SELECT status FROM sleep_queue WHERE event='e500'").fetchone()[0]
+        == "deferred"
+    )
+    claim = await runner.claim_step("owner", "p", "resume", cap=1, event_ids=ids[1:])
+    assert (claim.enqueued, claim.rejected, claim.duplicates) == (0, 0, 500)
+    assert client.calls == 1
+    conn.close()
+
+
+async def test_abandon_uninitialized_journal_changes_nothing(tmp_path):
+    conn, _, client, runner = stack(tmp_path / "not-initialized.db")
+    try:
+        before = conn.execute("SELECT name FROM sqlite_master ORDER BY name").fetchall()
+        prior_changes = conn.total_changes
+        assert not await runner.abandon_step("owner", "p", "not-yet")
+        assert conn.execute("SELECT name FROM sqlite_master ORDER BY name").fetchall() == before
+        assert conn.total_changes == prior_changes
+        assert client.calls == 0
+    finally:
+        conn.close()

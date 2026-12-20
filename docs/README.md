@@ -18,6 +18,7 @@ measurements and research describe the revision and date recorded in each report
 | Contract | Document |
 | --- | --- |
 | Storage guarantees and caller responsibilities | [Memory guarantees](MEMORY_GUARANTEES.md) |
+| Run a finite memory step in an agent pipeline | [JSON subprocess](research/external-sleep-step.md) · [Python SDK](research/python-sleep-step.md) |
 | Immutable source corrections and effective time | [Revision client](REVISION_CLIENT.md) |
 | Exact, bounded context inspection | [Continuation context](CONTINUATION_CONTEXT.md) |
 | Offline inspection example | [Zero-model continuation](ALWAYS_ON_MEMORY_EXAMPLE.md) |

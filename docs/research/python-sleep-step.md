@@ -39,7 +39,7 @@ became a fact. Inspect `source_outcomes`, remaining work, redaction and admissio
 counts before reporting completion. Never treat a receipt as authorization for
 a send, as delivery to a person, or as proof of semantic entailment. If a
 provider permanently cannot finish a still-pending run, a trusted operator can
-use the runner's explicit abandonment path; this fences in-flight work and
-retains queued IDs for an authorized continuation. Do not abandon a committed
-run. See [the stdin/stdout transport](external-sleep-step.md) for callers in
+submit a request with `action: "abandon"` and the same owner, project and run
+ID (no manifest or cap). This fences pending in-flight work and retains queued
+IDs for an authorized continuation. It cannot undo a committed run. See [the stdin/stdout transport](external-sleep-step.md) for callers in
 another process or language.
