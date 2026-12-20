@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from morgan_brain.memory.checkpoints import CHECKPOINT_PREDICATE
 from morgan_brain.memory.errors import SourceProtectionError
@@ -44,6 +46,18 @@ from morgan_brain.providers.wire import ChatClient, ChatMessage
 # ---------------------------------------------------------------------------
 # Consolidator
 # ---------------------------------------------------------------------------
+
+
+ConsolidationStatus = Literal["applied", "duplicate", "noop", "protected", "no_match"]
+
+
+@dataclass(frozen=True)
+class ConsolidationOutcome:
+    """One proposal disposition; fact IDs are provided for committed-op readback."""
+
+    op: FactOp
+    status: ConsolidationStatus
+    fact_ids: tuple[str, ...] = ()
 
 
 class MemoryConsolidator:
@@ -180,6 +194,18 @@ class MemoryConsolidator:
         """
         if all(op.op is FactOpKind.NOOP for op in batch.ops):
             return []
+        outcomes = await self._apply_outcomes(user_id, batch, project=project, basis=basis)
+        return [result.op for result in outcomes if result.status == "applied"]
+
+    async def _apply_outcomes(
+        self,
+        user_id: str,
+        batch: FactOpBatch,
+        *,
+        project: str,
+        basis: ConsolidationBasis | None,
+        on_outcomes: Callable[[list[ConsolidationOutcome]], None] | None = None,
+    ) -> list[ConsolidationOutcome]:
         if basis is None or (basis.user_id, basis.project) != (user_id, project):
             raise UnsupportedConsolidationOperation("Automatic writes require their prepared basis")
         source_ids = {source.event_id for source in basis.sources}
@@ -201,7 +227,10 @@ class MemoryConsolidator:
         # see the first run's result.
         with self._gate.write_transaction():
             now = await self._gate.check_consolidation_basis(basis)
-            return await self._apply(user_id, batch, project=project, now=now, basis=basis)
+            outcomes = await self._apply(user_id, batch, project=project, now=now, basis=basis)
+            if on_outcomes is not None:
+                on_outcomes(outcomes)
+            return outcomes
 
     async def _apply(
         self,
@@ -211,25 +240,27 @@ class MemoryConsolidator:
         project: str,
         now: datetime,
         basis: ConsolidationBasis,
-    ) -> list[FactOp]:
-        """``apply``'s body. The caller holds the write transaction."""
+    ) -> list[ConsolidationOutcome]:
+        """Classify each operation. The caller holds the write transaction."""
         current = await self._gate.current_facts(user_id=user_id, project=project, effective_at=now)
         if fact_fingerprint(current) != basis.fact_fingerprint:
             raise StaleConsolidationProposal("Consolidation effective fact inputs changed")
         current_set = {(f.subject, f.predicate, f.object) for f in current}
 
-        applied: list[FactOp] = []
+        outcomes: list[ConsolidationOutcome] = []
 
         for op in batch.ops:
             if op.op is FactOpKind.NOOP:
+                outcomes.append(ConsolidationOutcome(op, "noop"))
                 continue
 
             if op.op in (FactOpKind.ADD, FactOpKind.UPDATE):
                 key = (op.subject, op.predicate, op.object)
                 if op.op is FactOpKind.ADD and key in current_set:
+                    outcomes.append(ConsolidationOutcome(op, "duplicate"))
                     continue
                 try:
-                    await self._gate.upsert_fact(
+                    fact_id = await self._gate.upsert_fact(
                         TemporalFact(
                             user_id=user_id,
                             project=project,
@@ -245,8 +276,9 @@ class MemoryConsolidator:
                         now=now,
                     )
                 except SourceProtectionError:
+                    outcomes.append(ConsolidationOutcome(op, "protected"))
                     continue
-                applied.append(op)
+                outcomes.append(ConsolidationOutcome(op, "applied", (fact_id,)))
 
             elif op.op is FactOpKind.DELETE:
                 # Close the currently-valid fact's interval without hard-deleting it.
@@ -261,14 +293,20 @@ class MemoryConsolidator:
                     if f.subject == op.subject
                     and f.predicate == op.predicate
                     and f.id in basis.fact_ids
-                    and f.source is not MemorySource.USER_STATED
                 ]
-                for fact in matching:
+                mutable = [f for f in matching if f.source is not MemorySource.USER_STATED]
+                for fact in mutable:
                     await self._gate.close_fact(fact.id, user_id=user_id, project=project, now=now)
-                if matching:
-                    applied.append(op)
+                if mutable:
+                    outcomes.append(
+                        ConsolidationOutcome(op, "applied", tuple(f.id for f in mutable))
+                    )
+                if len(mutable) < len(matching):
+                    outcomes.append(ConsolidationOutcome(op, "protected"))
+                if not matching:
+                    outcomes.append(ConsolidationOutcome(op, "no_match"))
 
-        return applied
+        return outcomes
 
     # ------------------------------------------------------------------
     # consolidate
@@ -315,6 +353,44 @@ class MemoryConsolidator:
                     "Operation cited a source absent from its prompt"
                 )
         return await self.apply(user_id, batch, project=project, basis=inputs.basis)
+
+    async def consolidate_events(
+        self,
+        user_id: str,
+        *,
+        project: str,
+        event_ids: list[str],
+        on_outcomes: Callable[[list[ConsolidationOutcome]], None] | None = None,
+    ) -> list[ConsolidationOutcome]:
+        """Consolidate only caller-enumerated current evidence, without ranked recall.
+
+        Empty input calls no model. The optional trusted synchronous callback runs in
+        the same write transaction after freshness validation, including empty and
+        NOOP batches. It must not do I/O or start, commit or roll back a transaction.
+        A callback exception rolls back the fact mutations.
+        """
+        inputs = await self._gate.capture_consolidation_basis(
+            user_id=user_id,
+            project=project,
+            event_ids=event_ids,
+            generation=self._gate.capture_erasure_generation(),
+        )
+        batch = (
+            await self.propose(
+                user_id,
+                list(inputs.episodics),
+                [f for f in inputs.facts if f.predicate != CHECKPOINT_PREDICATE],
+            )
+            if inputs.episodics
+            else FactOpBatch(ops=[])
+        )
+        if any(not set(op.support_event_ids) <= set(event_ids) for op in batch.ops):
+            raise UnsupportedConsolidationOperation(
+                "Operation cited a source absent from its prompt"
+            )
+        return await self._apply_outcomes(
+            user_id, batch, project=project, basis=inputs.basis, on_outcomes=on_outcomes
+        )
 
     # ------------------------------------------------------------------
     # decay_confidence

@@ -559,3 +559,98 @@ async def test_forget_during_retrieval_cancels_before_generation(tmp_path):
         embedder.release.set()
         conn.close()
         second.close()
+
+
+async def test_explicit_batch_receipts_show_protection_and_save(stack):
+    conn, _, gate, _, clock = stack
+    await gate.store(source("A", project="personal"))
+    await gate.store(source("B", project="personal", content="The kit is ready."))
+    await gate.upsert_fact(
+        inference("protected", project="personal", source=MemorySource.USER_STATED)
+    )
+    batch = {
+        "ops": [
+            {
+                "op": "UPDATE",
+                "subject": "user",
+                "predicate": "drink",
+                "object": "coffee",
+                "support_event_ids": ["A"],
+            },
+            {
+                "op": "ADD",
+                "subject": "kit",
+                "predicate": "status",
+                "object": "ready",
+                "support_event_ids": ["B"],
+            },
+        ]
+    }
+    client = FakeChatClient(reply=json.dumps(batch))
+    snapshots = []
+
+    def receipt(outcomes):
+        assert conn.in_transaction
+        snapshots.extend(outcomes)
+
+    observed = await worker(gate, clock, client).consolidate_events(
+        "owner", project="personal", event_ids=["A", "B"], on_outcomes=receipt
+    )
+    assert observed == snapshots
+    assert [(entry.status, entry.op.support_event_ids) for entry in observed] == [
+        ("protected", ["A"]),
+        ("applied", ["B"]),
+    ]
+    readback = await gate.current_facts(
+        user_id="owner", project="personal", effective_at=clock["now"]
+    )
+    by_key = {fact.predicate: fact for fact in readback}
+    assert by_key["drink"].object == "tea"
+    assert by_key["status"].object == "ready"
+    assert observed[1].fact_ids == (by_key["status"].id,)
+
+
+async def test_explicit_batch_receipt_error_rolls_back_facts(stack):
+    conn, _, gate, _, clock = stack
+    await gate.store(source("A", project="personal"))
+    before = conn.serialize()
+
+    def fail(outcomes):
+        assert conn.in_transaction
+        assert len(outcomes) == 1
+        assert outcomes[0].status == "applied"
+        raise RuntimeError("test journal failure")
+
+    with pytest.raises(RuntimeError, match="test journal failure"):
+        await worker(gate, clock, FakeChatClient(reply=response())).consolidate_events(
+            "owner", project="personal", event_ids=["A"], on_outcomes=fail
+        )
+    assert conn.serialize() == before
+
+
+async def test_empty_batch_does_not_call_model_but_finishes_transactionally(stack):
+    conn, _, gate, _, clock = stack
+    client = FakeChatClient(reply=response())
+    called = []
+
+    def receipt(outcomes):
+        assert conn.in_transaction
+        called.append(outcomes)
+
+    observed = await worker(gate, clock, client).consolidate_events(
+        "owner", project="personal", event_ids=[], on_outcomes=receipt
+    )
+    assert observed == []
+    assert called == [[]]
+    assert client.calls == 0
+
+
+async def test_foreign_explicit_event_does_not_reach_model(stack):
+    _, _, gate, _, clock = stack
+    await gate.store(source("A", project="foreign"))
+    client = FakeChatClient(reply=response())
+    with pytest.raises(StaleConsolidationProposal, match="source is missing"):
+        await worker(gate, clock, client).consolidate_events(
+            "owner", project="personal", event_ids=["A"]
+        )
+    assert client.calls == 0
