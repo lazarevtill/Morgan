@@ -236,7 +236,10 @@ class SleepRunner:
             WHERE owner=? AND project=? AND run_id=?""",
             (user_id, project, run_id),
         ).fetchone()
-        return SleepPreview(*row[:6], redacted=bool(row[6])) if row is not None else None
+        if row is None:
+            return None
+        shown, saved, deferred, pending, excluded, no_change, redacted = row
+        return SleepPreview(shown, saved, deferred, pending, excluded, no_change, bool(redacted))
 
     async def preview(self, user_id: str, project: str, run_id: str) -> SleepPreview | None:
         """Read a previously committed local receipt through the caller's scope."""
