@@ -79,3 +79,51 @@ async def test_cap_resumes_only_with_own_manifest(tmp_path):
     assert resumed.receipt["shown"] == 1
     assert resumed.duplicates == 2
     conn.close()
+
+
+async def test_abandon_fences_inflight_proposal(tmp_path):
+    import asyncio
+
+    reply = """{"ops":[{"op":"ADD","subject":"s","predicate":"p","object":"v",
+                        "support_event_ids":["a"]}]}"""
+    conn, gate, client, runner = stack(tmp_path / "step.db", reply)
+    await add(gate, "a")
+    started, release = asyncio.Event(), asyncio.Event()
+    old_generate = client.agenerate
+
+    async def paused(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return await old_generate(*args, **kwargs)
+
+    client.agenerate = paused
+    step = SleepStep(runner)
+    in_flight = asyncio.create_task(step.execute(request(event_ids=["a"])))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        assert await runner.abandon_step("owner", "p", "r")
+    finally:
+        release.set()
+    assert (await in_flight).error.code == "stale"
+    assert await gate.current_facts(user_id="owner", project="p") == []
+    assert await runner.preview("owner", "p", "r") is None
+    assert (await step.execute(request(event_ids=["a"]))).error.code == "abandoned"
+    conn.close()
+
+
+async def test_legacy_run_not_a_step_receipt(tmp_path):
+    conn, _, _, runner = stack(tmp_path / "step.db")
+    await runner.run("owner", "p", "legacy")
+    preview = SleepStepRequest.model_validate(
+        {
+            "schema_version": "morgan.sleep-step.v1",
+            "action": "preview",
+            "user_id": "owner",
+            "project": "p",
+            "run_id": "legacy",
+        }
+    )
+    step = SleepStep(runner)
+    assert (await step.execute(preview)).error.code == "not_found"
+    assert (await step.execute(request("legacy"))).error.code == "manifest_conflict"
+    conn.close()

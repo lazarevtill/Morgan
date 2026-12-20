@@ -217,7 +217,7 @@ class SleepRunner:
             before = self._conn.total_changes
             self._conn.executemany(
                 "INSERT OR IGNORE INTO sleep_queue(owner,project,event) VALUES (?,?,?)",
-                ((*scope, event) for event in event_ids if event in allowed),
+                ((*scope, event) for event in sorted(event_ids) if event in allowed),
             )
             added = self._conn.total_changes - before
             rejected = len(event_ids) - len(allowed)
@@ -286,6 +286,16 @@ class SleepRunner:
             if prior is not None:
                 return prior
             self._guard_step(*scope, run_id if step_claimed else None)
+            if (
+                step_claimed
+                and self._conn.execute(
+                    """SELECT 1 FROM sleep_step_claim WHERE owner=? AND project=?
+                AND run_id=? AND state='pending'""",
+                    (*scope, run_id),
+                ).fetchone()
+                is None
+            ):
+                raise StaleSleepRun("step claim was invalidated before dispatch")
             self._conn.execute(
                 "INSERT OR IGNORE INTO sleep_scope(owner,project) VALUES (?,?)", scope
             )
@@ -422,9 +432,23 @@ class SleepRunner:
             shown, saved, deferred, pending, excluded, no_change, bool(redacted), coverage
         )
 
-    async def preview(self, user_id: str, project: str, run_id: str) -> SleepPreview | None:
+    async def preview(
+        self, user_id: str, project: str, run_id: str, *, step_only: bool = False
+    ) -> SleepPreview | None:
         """Read a previously committed local receipt through the caller's scope."""
         await self._gate.evidence(user_id=user_id, project=project, evidence_ids=["sleep-scope"])
+        if step_only:
+            has_claims = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sleep_step_claim'"
+            ).fetchone()
+            if (
+                not has_claims
+                or not self._conn.execute(
+                    "SELECT 1 FROM sleep_step_claim WHERE owner=? AND project=? AND run_id=?",
+                    (user_id, project, run_id),
+                ).fetchone()
+            ):
+                return None
         installed = self._conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sleep_run'"
         ).fetchone()

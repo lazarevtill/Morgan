@@ -7,6 +7,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from morgan_brain.providers.structured import StructuredError
+from morgan_brain.providers.wire import ProviderRefused, ProviderUnreachable
 from morgan_brain.sleep_runner import SleepRunner, SleepStepBusy, SleepStepConflict, StaleSleepRun
 
 Identity = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
@@ -58,7 +60,7 @@ class SleepStep:
         scope = (req.user_id, req.project, req.run_id)
         try:
             if req.action == "preview":
-                receipt = await self._runner.preview(*scope)
+                receipt = await self._runner.preview(*scope, step_only=True)
                 if receipt is None:
                     return SleepStepEnvelope.failure("not_found")
                 return SleepStepEnvelope(status="ok", receipt=asdict(receipt))
@@ -66,7 +68,7 @@ class SleepStep:
             claim = await self._runner.claim_step(*scope, cap=cap, event_ids=req.event_ids or [])
             if claim.abandoned:
                 return SleepStepEnvelope.failure("abandoned")
-            prior = await self._runner.preview(*scope)
+            prior = await self._runner.preview(*scope, step_only=True)
             if claim.redacted and prior is None:
                 return SleepStepEnvelope.failure("redacted")
             receipt = (
@@ -89,5 +91,11 @@ class SleepStep:
             return SleepStepEnvelope.failure("busy")
         except StaleSleepRun:
             return SleepStepEnvelope.failure("stale")
+        except ProviderUnreachable:
+            return SleepStepEnvelope.failure("provider_unavailable")
+        except ProviderRefused:
+            return SleepStepEnvelope.failure("provider_refused")
+        except StructuredError:
+            return SleepStepEnvelope.failure("invalid_model_output")
         except Exception:  # noqa: BLE001 - the boundary must never expose provider text
             return SleepStepEnvelope.failure("operation_failed")
