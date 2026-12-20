@@ -654,3 +654,74 @@ async def test_foreign_explicit_event_does_not_reach_model(stack):
             "owner", project="personal", event_ids=["A"]
         )
     assert client.calls == 0
+
+
+async def oversized(writer):
+    for index in range(257):
+        await writer.upsert_fact(inference(f"fixture-{index}", subject=f"unrelated-{index}"))
+
+
+async def test_empty_explicit_pass_ignores_oversized_fact_inventory(stack):
+    conn, _, gate, writer, clock = stack
+    await oversized(writer)
+    client = FakeChatClient(reply=response())
+    seen = []
+
+    def finish(outcomes):
+        assert conn.in_transaction
+        seen.append(outcomes)
+
+    result = await worker(gate, clock, client).consolidate_events(
+        "owner", project="personal", event_ids=[], on_outcomes=finish
+    )
+    assert result == [] and seen == [[]] and client.calls == 0
+
+
+@pytest.mark.parametrize("case", ["success", "same_key", "unrelated", "off_target", "correction"])
+async def test_large_explicit_pass_scopes_then_revalidates(stack, case):
+    conn, _, gate, writer, clock = stack
+    await oversized(writer)
+    await writer.store(source())
+    final_reply = response(predicate="unintended") if case == "off_target" else response()
+
+    class TwoStage(FakeChatClient):
+        async def agenerate(self, messages, *, model, tools=None, response_format=None):
+            assert "unrelated-256" not in messages[-1].content
+            if self.calls == 0:
+                assert "Existing facts:\n[]" in messages[-1].content
+                if case == "correction":
+                    await writer.store(source("B", revises_event_ids=["A"]))
+            else:
+                assert 'Allowed target pairs: [["user", "drink"]]' in messages[-1].content
+                if case == "same_key":
+                    await writer.upsert_fact(inference())
+                elif case == "unrelated":
+                    await writer.upsert_fact(inference("extra", predicate="other"))
+
+            return await super().agenerate(
+                messages, model=model, tools=tools, response_format=response_format
+            )
+
+    client = TwoStage(replies=[response(), final_reply])
+    c = worker(gate, clock, client)
+    seen = []
+    if case in ("same_key", "off_target", "correction"):
+        expected = (
+            UnsupportedConsolidationOperation
+            if case == "off_target"
+            else StaleConsolidationProposal
+        )
+        with pytest.raises(expected):
+            await c.consolidate_events(
+                "owner", project="personal", event_ids=["A"], on_outcomes=seen.extend
+            )
+        assert not seen
+        assert conn.execute("SELECT count(*) FROM facts WHERE object='coffee'").fetchone()[0] == 0
+        assert client.calls == (1 if case == "correction" else 2)
+    else:
+        result = await c.consolidate_events(
+            "owner", project="personal", event_ids=["A"], on_outcomes=seen.extend
+        )
+        assert [entry.status for entry in result] == ["applied"]
+        assert result == seen
+        assert client.calls == 2

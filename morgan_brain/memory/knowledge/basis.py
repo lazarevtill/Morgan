@@ -11,6 +11,8 @@ from morgan_brain.models import Memory, TemporalFact
 
 MAX_SOURCE_INPUTS = 50
 MAX_FACT_INPUTS = 256
+MAX_FACT_KEYS = 32
+type FactKeys = tuple[tuple[str, str], ...]
 
 
 class StaleConsolidationProposal(ValueError):
@@ -42,6 +44,7 @@ class ConsolidationBasis:
     sources: tuple[SourceBasis, ...]
     fact_fingerprint: str
     fact_ids: tuple[str, ...]
+    fact_keys: FactKeys | None = None
 
 
 @dataclass(frozen=True)

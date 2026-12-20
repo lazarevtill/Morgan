@@ -26,7 +26,7 @@ from morgan_brain.memory.checkpoints import (
     checkpoint_subject,
 )
 from morgan_brain.memory.continuation_context import assemble, validate_request
-from morgan_brain.memory.knowledge.basis import ConsolidationBasis, ConsolidationInput
+from morgan_brain.memory.knowledge.basis import ConsolidationBasis, ConsolidationInput, FactKeys
 from morgan_brain.memory.migrations import DatabaseNeedsMigration
 from morgan_brain.memory.store.history import SessionHistoryStore
 from morgan_brain.models import (
@@ -241,12 +241,22 @@ class MemoryGate:
         await self._store.check_embedding_space()
 
     async def capture_consolidation_basis(
-        self, *, user_id: str, project: str, event_ids: list[str], generation: int
+        self,
+        *,
+        user_id: str,
+        project: str,
+        event_ids: list[str],
+        generation: int,
+        fact_keys: FactKeys | None = None,
     ) -> ConsolidationInput:
         self.require_writable()
         self._require_scope(user_id, project)
         return await self._store.capture_consolidation_basis(
-            user_id=user_id, project=project, event_ids=event_ids, generation=generation
+            user_id=user_id,
+            project=project,
+            event_ids=event_ids,
+            generation=generation,
+            fact_keys=fact_keys,
         )
 
     async def check_consolidation_basis(
@@ -354,6 +364,7 @@ class MemoryGate:
         project: str | None = PERSONAL_PROJECT,
         all_projects: bool = False,
         effective_at: datetime | None = None,
+        fact_keys: FactKeys | None = None,
     ) -> list[TemporalFact]:
         self._require_scope(user_id, None if all_projects else project)
         return await self._store.current_facts(
@@ -362,6 +373,7 @@ class MemoryGate:
             project=project,
             all_projects=all_projects,
             effective_at=effective_at,
+            fact_keys=fact_keys,
         )
 
     async def close_fact(

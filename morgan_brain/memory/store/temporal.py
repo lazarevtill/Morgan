@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from itertools import pairwise
 from typing import Any
@@ -338,12 +339,29 @@ class SqliteTemporalStore:
         subject: str | None = None,
         project: str | None = PERSONAL_PROJECT,
         at: datetime | None = None,
+        fact_keys: tuple[tuple[str, str], ...] | None = None,
     ) -> list[TemporalFact]:
         """Return effective facts at *at*, or structural unclosed heads when omitted.
 
         Validity is half-open: ``[valid_from, valid_to)``. Present-time retrieval
         supplies its injected clock; version checks retain the default head semantics.
         """
+        return list(
+            self.iter_current_facts(
+                user_id=user_id, subject=subject, project=project, at=at, fact_keys=fact_keys
+            )
+        )
+
+    def iter_current_facts(
+        self,
+        *,
+        user_id: str,
+        subject: str | None = None,
+        project: str | None = PERSONAL_PROJECT,
+        at: datetime | None = None,
+        fact_keys: tuple[tuple[str, str], ...] | None = None,
+    ) -> Iterator[TemporalFact]:
+        """Stream effective rows so bounded callers need not materialize a full scope."""
         sql = "SELECT * FROM facts WHERE user_id=?"
         if at is None:
             sql += " AND valid_to IS NULL"
@@ -354,6 +372,13 @@ class SqliteTemporalStore:
         if subject is not None:
             sql += " AND subject=?"
             params.append(subject)
+        if fact_keys is not None:
+            if not fact_keys:
+                return
+            sql += (
+                " AND (subject,predicate) IN (VALUES " + ",".join("(?,?)" for _ in fact_keys) + ")"
+            )
+            params.extend(value for key in fact_keys for value in key)
         if at is not None:
             # SQLite narrows candidates before Python objects are built. Its date
             # parser has lower precision and accepts fewer ISO forms than Python,
@@ -367,17 +392,14 @@ class SqliteTemporalStore:
             )
             clock = _instant(at).isoformat()
             params.extend((clock, clock))
-        rows = self._conn.execute(sql, params).fetchall()
-        facts = [self._row_to_fact(r) for r in rows]
-        if at is None:
-            return facts
-        instant = _instant(at)
-        return [
-            fact
-            for fact in facts
-            if (fact.valid_from is None or _instant(fact.valid_from) <= instant)
-            and (fact.valid_to is None or instant < _instant(fact.valid_to))
-        ]
+        instant = _instant(at) if at is not None else None
+        for row in self._conn.execute(sql, params):
+            fact = self._row_to_fact(row)
+            if instant is None or (
+                (fact.valid_from is None or _instant(fact.valid_from) <= instant)
+                and (fact.valid_to is None or instant < _instant(fact.valid_to))
+            ):
+                yield fact
 
     async def history(self, *, user_id: str, subject: str, predicate: str) -> list[TemporalFact]:
         rows = self._conn.execute(

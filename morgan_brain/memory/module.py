@@ -35,10 +35,12 @@ from morgan_brain.memory.evidence import ScopedEvidenceReader, fact_memory
 from morgan_brain.memory.gate import EvidenceResult, ForgetReport, RecallOutcome, RecallReason
 from morgan_brain.memory.knowledge.basis import (
     MAX_FACT_INPUTS,
+    MAX_FACT_KEYS,
     MAX_SOURCE_INPUTS,
     ConsolidationBasis,
     ConsolidationInput,
     ConsolidationInputLimit,
+    FactKeys,
     SourceBasis,
     StaleConsolidationProposal,
     event_fingerprint,
@@ -625,11 +627,19 @@ class MemoryModule:
         )
 
     async def capture_consolidation_basis(
-        self, *, user_id: str, project: str, event_ids: list[str], generation: int
+        self,
+        *,
+        user_id: str,
+        project: str,
+        event_ids: list[str],
+        generation: int,
+        fact_keys: FactKeys | None = None,
     ) -> ConsolidationInput:
         """Capture exact prompt inputs after recall, before external generation."""
         if len(event_ids) > MAX_SOURCE_INPUTS or len(set(event_ids)) != len(event_ids):
             raise ConsolidationInputLimit("Consolidation needs at most 50 distinct source IDs")
+        if fact_keys is not None and len(fact_keys) > MAX_FACT_KEYS:
+            raise ConsolidationInputLimit("Consolidation target key limit exceeded")
         with read_transaction(self._conn):
             if erasure_store.read_generation(self._conn) != generation:
                 raise StaleConsolidationProposal(
@@ -641,11 +651,7 @@ class MemoryModule:
                 self._source_basis(identity, user_id=user_id, project=project, resolver=resolver)
                 for identity in event_ids
             ]
-            facts = await self._consolidation_facts(user_id, project, resolver)
-            if len(facts) > MAX_FACT_INPUTS:
-                raise ConsolidationInputLimit(
-                    "Consolidation fact inputs exceed the explicit 256 limit"
-                )
+            facts = await self._consolidation_facts(user_id, project, resolver, fact_keys)
             basis = ConsolidationBasis(
                 user_id,
                 project,
@@ -654,6 +660,7 @@ class MemoryModule:
                 tuple(source for _, source in sources),
                 fact_fingerprint(facts),
                 tuple(sorted(fact.id for fact in facts)),
+                fact_keys,
             )
             return ConsolidationInput(basis, tuple(event for event, _ in sources), tuple(facts))
 
@@ -675,20 +682,33 @@ class MemoryModule:
                 raise StaleConsolidationProposal("Consolidation source basis changed")
         # The complete current prompt inventory is compared, not only target IDs:
         # a new key or same-ID confidence/confirmation change can alter a proposal.
-        facts = await self._consolidation_facts(basis.user_id, basis.project, resolver)
+        try:
+            facts = await self._consolidation_facts(
+                basis.user_id, basis.project, resolver, basis.fact_keys
+            )
+        except ConsolidationInputLimit as error:
+            raise StaleConsolidationProposal(
+                "Consolidation fact basis grew past its limit"
+            ) from error
         if fact_fingerprint(facts) != basis.fact_fingerprint:
             raise StaleConsolidationProposal("Consolidation fact basis changed")
         return effective_at
 
     async def _consolidation_facts(
-        self, user_id: str, project: str, resolver: RevisionResolver
+        self, user_id: str, project: str, resolver: RevisionResolver, fact_keys: FactKeys | None
     ) -> list[TemporalFact]:
-        facts = await self._temporal.current_facts(user_id=user_id, project=project, at=resolver.at)
-        return [
-            fact
-            for fact in facts
-            if resolver.support_state(fact) not in ("inactive_support", "conflicted_support")
-        ]
+        facts = []
+        for fact in self._temporal.iter_current_facts(
+            user_id=user_id, project=project, at=resolver.at, fact_keys=fact_keys
+        ):
+            if resolver.support_state(fact) in ("inactive_support", "conflicted_support"):
+                continue
+            facts.append(fact)
+            if len(facts) > MAX_FACT_INPUTS:
+                raise ConsolidationInputLimit(
+                    "Consolidation fact inputs exceed the explicit 256 limit"
+                )
+        return facts
 
     async def upsert_fact(self, fact: TemporalFact, *, now: datetime | None = None) -> str:
         """Assert *fact*, registering its project in the same transaction.
@@ -806,6 +826,7 @@ class MemoryModule:
         project: str | None = PERSONAL_PROJECT,
         all_projects: bool = False,
         effective_at: datetime | None = None,
+        fact_keys: FactKeys | None = None,
     ) -> list[TemporalFact]:
         resolved_project = None if all_projects else project
         with read_transaction(self._conn):
@@ -813,7 +834,11 @@ class MemoryModule:
                 self._episodics, conn=self._conn, at=effective_at or self._clock()
             )
             facts = await self._temporal.current_facts(
-                user_id=user_id, subject=subject, project=resolved_project, at=resolver.at
+                user_id=user_id,
+                subject=subject,
+                project=resolved_project,
+                at=resolver.at,
+                fact_keys=fact_keys,
             )
             result = []
             for fact in facts:

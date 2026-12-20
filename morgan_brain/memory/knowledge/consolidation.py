@@ -24,7 +24,12 @@ from morgan_brain.memory.checkpoints import CHECKPOINT_PREDICATE
 from morgan_brain.memory.errors import SourceProtectionError
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.knowledge.basis import (
+    MAX_FACT_KEYS,
+    MAX_SOURCE_INPUTS,
     ConsolidationBasis,
+    ConsolidationInput,
+    ConsolidationInputLimit,
+    FactKeys,
     StaleConsolidationProposal,
     UnsupportedConsolidationOperation,
     fact_fingerprint,
@@ -106,6 +111,9 @@ class MemoryConsolidator:
         user_id: str,
         episodics: list[Memory],
         existing_facts: list[TemporalFact],
+        *,
+        explicit: bool = False,
+        fact_keys: FactKeys | None = None,
     ) -> FactOpBatch:
         """Ask the model to propose fact operations from episodics + existing facts."""
         episodic_text = json.dumps(
@@ -151,6 +159,18 @@ class MemoryConsolidator:
                 " particular source IDs supporting that operation; do not cite all inputs."
                 " These are agent-declared supports, not proof of semantic entailment."
                 " If no provided source supports an operation, use NOOP."
+                + (
+                    " For each input you have reviewed that needs no fact edit, return a NOOP"
+                    " naming that exact source in support_event_ids. Omit unreviewable evidence."
+                    if explicit
+                    else ""
+                )
+                + (
+                    " Only propose mutations whose verbatim subject and predicate occur in"
+                    " the allowed target pairs. Do not infer a broader scope."
+                    if fact_keys is not None
+                    else ""
+                )
             ),
         )
         user_msg = ChatMessage(
@@ -158,7 +178,12 @@ class MemoryConsolidator:
             content=(
                 f"Recent episodics:\n{episodic_text}\n\n"
                 f"Existing facts:\n{facts_text}\n\n"
-                "Propose fact operations."
+                + (
+                    "Allowed target pairs: " + json.dumps(fact_keys) + "\n\n"
+                    if fact_keys is not None
+                    else ""
+                )
+                + "Propose fact operations."
             ),
         )
         messages: list[ChatMessage] = [system_msg, user_msg]
@@ -209,7 +234,16 @@ class MemoryConsolidator:
         if basis is None or (basis.user_id, basis.project) != (user_id, project):
             raise UnsupportedConsolidationOperation("Automatic writes require their prepared basis")
         source_ids = {source.event_id for source in basis.sources}
+        allowed_keys = set(basis.fact_keys) if basis.fact_keys is not None else None
         for op in batch.ops:
+            if (
+                allowed_keys is not None
+                and op.op is not FactOpKind.NOOP
+                and (op.subject, op.predicate) not in allowed_keys
+            ):
+                raise UnsupportedConsolidationOperation(
+                    "Operation outside its prepared target keys"
+                )
             if op.op is not FactOpKind.NOOP and op.predicate == CHECKPOINT_PREDICATE:
                 raise UnsupportedConsolidationOperation(
                     "Reserved checkpoint facts require their checkpoint compare-and-swap API"
@@ -242,7 +276,9 @@ class MemoryConsolidator:
         basis: ConsolidationBasis,
     ) -> list[ConsolidationOutcome]:
         """Classify each operation. The caller holds the write transaction."""
-        current = await self._gate.current_facts(user_id=user_id, project=project, effective_at=now)
+        current = await self._gate.current_facts(
+            user_id=user_id, project=project, effective_at=now, fact_keys=basis.fact_keys
+        )
         if fact_fingerprint(current) != basis.fact_fingerprint:
             raise StaleConsolidationProposal("Consolidation effective fact inputs changed")
         current_set = {(f.subject, f.predicate, f.object) for f in current}
@@ -369,25 +405,67 @@ class MemoryConsolidator:
         NOOP batches. It must not do I/O or start, commit or roll back a transaction.
         A callback exception rolls back the fact mutations.
         """
-        inputs = await self._gate.capture_consolidation_basis(
-            user_id=user_id,
-            project=project,
-            event_ids=event_ids,
-            generation=self._gate.capture_erasure_generation(),
-        )
+        ids = set(event_ids)
+        if len(event_ids) > MAX_SOURCE_INPUTS or len(ids) != len(event_ids):
+            raise ConsolidationInputLimit("Consolidation needs at most 50 distinct source IDs")
+        generation = self._gate.capture_erasure_generation()
+
+        async def capture(fact_keys: FactKeys | None) -> ConsolidationInput:
+            return await self._gate.capture_consolidation_basis(
+                user_id=user_id,
+                project=project,
+                event_ids=event_ids,
+                generation=generation,
+                fact_keys=fact_keys,
+            )
+
+        def check_support(batch: FactOpBatch, *, discovery: bool = False) -> None:
+            for op in batch.ops:
+                supports = set(op.support_event_ids)
+                if not supports <= ids or (op.op is not FactOpKind.NOOP and not supports):
+                    raise UnsupportedConsolidationOperation(
+                        "Operation cited a source absent from its prompt"
+                    )
+                if (
+                    discovery
+                    and op.op is not FactOpKind.NOOP
+                    and op.predicate == CHECKPOINT_PREDICATE
+                ):
+                    raise UnsupportedConsolidationOperation("Reserved checkpoint target")
+
+        keys: FactKeys | None = None
+        try:
+            inputs = await capture(None if ids else ())
+        except ConsolidationInputLimit:
+            # Route only when the broad fact inventory is too large. This draft never
+            # confers permission to apply and does not include existing fact values.
+            initial = await capture(())
+            draft = await self.propose(user_id, list(initial.episodics), [], explicit=True)
+            check_support(draft, discovery=True)
+            keys = tuple(
+                sorted(
+                    {(op.subject, op.predicate) for op in draft.ops if op.op is not FactOpKind.NOOP}
+                )
+            )
+            if len(keys) > MAX_FACT_KEYS:
+                raise ConsolidationInputLimit("Consolidation target key limit exceeded") from None
+            inputs = await capture(keys)
+            if inputs.basis.sources != initial.basis.sources:
+                raise StaleConsolidationProposal(
+                    "Consolidation source basis changed during routing"
+                ) from None
         batch = (
             await self.propose(
                 user_id,
                 list(inputs.episodics),
                 [f for f in inputs.facts if f.predicate != CHECKPOINT_PREDICATE],
+                explicit=True,
+                fact_keys=keys,
             )
             if inputs.episodics
             else FactOpBatch(ops=[])
         )
-        if any(not set(op.support_event_ids) <= set(event_ids) for op in batch.ops):
-            raise UnsupportedConsolidationOperation(
-                "Operation cited a source absent from its prompt"
-            )
+        check_support(batch)
         return await self._apply_outcomes(
             user_id, batch, project=project, basis=inputs.basis, on_outcomes=on_outcomes
         )
