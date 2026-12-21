@@ -214,8 +214,21 @@ def test_snapshot_rejects_nonregular_file_and_mutable_ref(handbook: tuple[Path, 
 
 @pytest.mark.parametrize(
     "url",
-    ["https://example.test/v1", "http://localhost:1234/v1", "http://127.0.0.1:85/v1?q=1"],
+    [
+        "https://example.test/v1",
+        "http://localhost:1234/v1",
+        "http://127.0.0.1:85/v1?q=1",
+        "http://127.0.0.1:85/v1#fragment",
+        "http://operator@127.0.0.1:85/v1",
+        "http://127.0.0.1:85/v1/",
+        "http://[::1]:0/v1",
+    ],
 )
 def test_provider_is_explicit_loopback_only(url: str) -> None:
     with pytest.raises(ValueError):
         HandbookEmbedding(endpoint=url, model="baseline").local_endpoint()
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:85/v1", "http://[::1]:8082/v1"])
+def test_canonical_loopback_urls_are_supported(url: str) -> None:
+    assert HandbookEmbedding(endpoint=url, model="baseline").local_endpoint() == url

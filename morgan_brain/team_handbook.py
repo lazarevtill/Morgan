@@ -44,20 +44,14 @@ class HandbookEmbedding(BaseModel):
 
     def local_endpoint(self) -> str:
         url = urlsplit(self.endpoint)
-        if (
-            url.scheme != "http"
-            or url.hostname not in {"127.0.0.1", "::1"}
-            or url.port is None
-            or url.port == 0
-            or url.path != "/v1"
-            or url.username is not None
-            or url.password is not None
-            or "?" in self.endpoint
-            or "#" in self.endpoint
-            or any(c.isspace() or ord(c) < 32 for c in self.endpoint)
-        ):
+        port = url.port
+        if url.hostname not in {"127.0.0.1", "::1"} or not port:
             raise ValueError("Use an explicit loopback embedding API URL ending in /v1")
-        return self.endpoint
+        host = "127.0.0.1" if url.hostname == "127.0.0.1" else "[::1]"
+        canonical = f"http://{host}:{port}/v1"
+        if self.endpoint != canonical:
+            raise ValueError("Use an explicit loopback embedding API URL ending in /v1")
+        return canonical
 
 
 @dataclass(frozen=True)
@@ -145,7 +139,8 @@ def _chunks(source: HandbookSource, path: str, text: str) -> list[Chunk]:
     heading = ""
     first = 1
     count = 0
-    for number, line in enumerate(text.splitlines(), 1):
+    document_lines = text.splitlines()
+    for number, line in enumerate(document_lines, 1):
         if len(line) > CHUNK_CHARS:
             raise ValueError("Handbook Markdown contains an overlong line")
         match = TITLE.fullmatch(line)
@@ -169,7 +164,15 @@ def _chunks(source: HandbookSource, path: str, text: str) -> list[Chunk]:
         count += len(line) + 1
     if any(s.strip() for s in lines):
         result.append(
-            Chunk(source.name, source.commit, path, heading, first, number, "\n".join(lines))
+            Chunk(
+                source.name,
+                source.commit,
+                path,
+                heading,
+                first,
+                len(document_lines),
+                "\n".join(lines),
+            )
         )
     return result
 
