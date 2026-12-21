@@ -49,8 +49,11 @@ def write_transaction(conn: sqlite3.Connection) -> Iterator[None]:
         try:
             yield
         except BaseException:
-            conn.execute("ROLLBACK TO nested_write")
-            conn.execute("RELEASE nested_write")
+            # SQLite can roll back the whole transaction on SQLITE_FULL. In that case
+            # the savepoint is gone and cleanup must not replace the original error.
+            if conn.in_transaction:
+                conn.execute("ROLLBACK TO nested_write")
+                conn.execute("RELEASE nested_write")
             raise
         conn.execute("RELEASE nested_write")
         return

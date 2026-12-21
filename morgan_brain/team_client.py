@@ -1,0 +1,245 @@
+"""Client for the opt-in team-memory API; no Slack API calls or background capture."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from http.client import HTTPException, HTTPMessage
+from typing import IO, cast
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+_SPACE = re.compile(r"[a-z][a-z0-9-]{0,47}")
+_MAX_RESPONSE = 2 * 1024 * 1024
+_MAX_BODY = 64 * 1024
+# Explicit loopback names only; not "localhost", which may resolve unexpectedly.
+_LOOPBACK = frozenset({"127.0.0.1", "::1"})
+
+
+class TeamMemoryRequestError(RuntimeError):
+    """The server rejected a call or did not produce a usable response."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class SlackMemoryAccessDenied(PermissionError):
+    """The authenticated Slack context is not provisioned for team memory."""
+
+
+class _NoRedirects(HTTPRedirectHandler):
+    def http_error_302(
+        self, req: Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage
+    ) -> None:
+        # Do not parse Location, and never replay the token or body elsewhere.
+        raise HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _server_url(base_url: str) -> str:
+    if not base_url or any(ord(char) <= 32 or ord(char) == 127 for char in base_url):
+        raise ValueError("Team memory URL must be a configured HTTPS origin.")
+    try:
+        parts = urlsplit(base_url)
+        # urllib accepts malformed port values lazily.
+        port = parts.port
+    except ValueError:
+        raise ValueError("Invalid team memory server origin.") from None
+    if not parts.hostname or parts.username is not None or parts.password is not None:
+        raise ValueError("Team memory URL must be an origin without credentials or a path.")
+    if parts.path not in {"", "/"} or "?" in base_url or "#" in base_url:
+        raise ValueError("Team memory URL must be an origin without credentials or a path.")
+    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in _LOOPBACK):
+        raise ValueError("Team memory requires HTTPS except on literal loopback.")
+    if port is not None and not 1 <= port <= 65_535:
+        raise ValueError("Team memory URL port is out of range.")
+    return base_url.rstrip("/")
+
+
+def _space_id(space: str) -> str:
+    if not isinstance(space, str) or _SPACE.fullmatch(space) is None:
+        raise ValueError("Invalid team memory space.")
+    return space
+
+
+class TeamMemoryClient:
+    """Synchronous client intended for a trusted process, never for model tools to configure."""
+
+    def __init__(self, base_url: str, token: str, *, timeout: float = 10.0) -> None:
+        self._base_url = _server_url(base_url)
+        if not token or any(not 33 <= ord(char) <= 126 for char in token):
+            raise ValueError("Missing or invalid team memory token.")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("Team memory timeout must be positive and finite.")
+        self._token = token
+        self._timeout = timeout
+        # Don't route private memory or service credentials via shell proxy settings.
+        self._opener = build_opener(ProxyHandler({}), _NoRedirects())
+
+    def remember(
+        self, space: str, text: str, *, request_id: str | None = None
+    ) -> dict[str, object]:
+        """Add text to an explicitly named space with the configured agent identity."""
+        body: dict[str, object] = {"text": text}
+        if request_id is not None:
+            body["request_id"] = request_id
+        return self._request(space, "remember", body)
+
+    def recall(self, space: str, query: str, *, limit: int | None = None) -> dict[str, object]:
+        """Search only the explicitly named space."""
+        body: dict[str, object] = {"query": query}
+        if limit is not None:
+            body["limit"] = limit
+        return self._request(space, "recall", body)
+
+    def _request(self, space: str, operation: str, payload: dict[str, object]) -> dict[str, object]:
+        body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        if len(body) > _MAX_BODY:
+            raise ValueError("Team memory request is too large.")
+        url = f"{self._base_url}/v1/spaces/{_space_id(space)}/{operation}"
+        # _server_url allows HTTPS and explicit developer loopback HTTP only.
+        req = Request(  # noqa: S310
+            url,
+            data=body,
+            method="POST",
+            headers={
+                "Accept": "application/json",
+                "Authorization": f"Bearer {self._token}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with self._opener.open(req, timeout=self._timeout) as response:
+                data = response.read(_MAX_RESPONSE + 1)
+        except HTTPError as exc:
+            exc.close()
+            # A server can include credentials or memory in the error body. Don't echo it
+            # or chain an error exposing the endpoint to this client's user.
+            raise TeamMemoryRequestError(
+                f"Team memory server returned HTTP {exc.code}.", status=exc.code
+            ) from None
+        except (OSError, HTTPException):
+            raise TeamMemoryRequestError("Could not reach the team memory server.") from None
+        if len(data) > _MAX_RESPONSE:
+            raise TeamMemoryRequestError("Team memory response is too large.")
+        try:
+            value = json.loads(data)
+        except (ValueError, RecursionError):
+            raise TeamMemoryRequestError("Team memory server returned invalid JSON.") from None
+        if not isinstance(value, dict):
+            raise TeamMemoryRequestError("Team memory server returned an unexpected response.")
+        return cast(dict[str, object], value)
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedSlackContext:
+    """IDs obtained by the caller from an authenticated Slack invocation.
+
+    Construct this in the upstream adapter after platform authentication and membership checks.
+    The type is a trust-boundary marker, not validation of Slack signatures or membership.
+    Never construct it from parameters supplied by a user, agent/model, or unverified request.
+    """
+
+    workspace_id: str
+    channel_id: str
+    user_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class SlackSpaceRoute:
+    """One explicitly provisioned channel/space rule; an empty user set grants nothing."""
+
+    space: str
+    allowed_users: frozenset[str]
+
+    def __post_init__(self) -> None:
+        _space_id(self.space)
+        object.__setattr__(self, "allowed_users", frozenset(self.allowed_users))
+
+
+class SlackMemoryBridge:
+    """Use from explicit Slack agent tools, not message observers or conversation history.
+
+    Construct one bridge with the serving agent's own restricted token and trusted routes.
+    Only a verified, allowlisted workspace/channel/user can select a route. The Slack
+    adapter must return reads only to the authorized requester, never post them to the
+    channel by default. Backend permissions remain independently enforced.
+    """
+
+    def __init__(
+        self,
+        client: TeamMemoryClient,
+        routes: Mapping[tuple[str, str], SlackSpaceRoute],
+    ) -> None:
+        self._client = client
+        self._routes = dict(routes)
+
+    def _space(self, context: VerifiedSlackContext) -> str:
+        route = self._routes.get((context.workspace_id, context.channel_id))
+        if route is None or not context.user_id or context.user_id not in route.allowed_users:
+            raise SlackMemoryAccessDenied("Slack context is not authorized for team memory.")
+        return route.space
+
+    def remember(
+        self, context: VerifiedSlackContext, text: str, *, request_id: str | None = None
+    ) -> dict[str, object]:
+        return self._client.remember(self._space(context), text, request_id=request_id)
+
+    def recall(
+        self, context: VerifiedSlackContext, query: str, *, limit: int | None = None
+    ) -> dict[str, object]:
+        return self._client.recall(self._space(context), query, limit=limit)
+
+
+def _read_cli_input() -> str:
+    raw = sys.stdin.buffer.read(_MAX_BODY + 1)
+    if len(raw) > _MAX_BODY:
+        raise ValueError("Team memory input is too large.")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("Team memory input must be UTF-8.") from None
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run one local agent operation. Provide UTF-8 input on stdin, not the command line."""
+    parser = argparse.ArgumentParser(
+        description="Access Morgan team memory (MORGAN_TEAM_URL and MORGAN_TEAM_TOKEN)."
+    )
+    parser.add_argument("--space", required=True)
+    actions = parser.add_subparsers(dest="action", required=True)
+    remember = actions.add_parser("remember")
+    remember.add_argument("--request-id")
+    recall = actions.add_parser("recall")
+    recall.add_argument("--limit", type=int)
+    args = parser.parse_args(argv)
+
+    try:
+        client = TeamMemoryClient(
+            os.environ.get("MORGAN_TEAM_URL", ""), os.environ.get("MORGAN_TEAM_TOKEN", "")
+        )
+        value = _read_cli_input()
+        result = (
+            client.remember(args.space, value, request_id=args.request_id)
+            if args.action == "remember"
+            else client.recall(args.space, value, limit=args.limit)
+        )
+    except (ValueError, TeamMemoryRequestError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    # ASCII-escaped JSON remains valid even if the caller's terminal is not UTF-8.
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

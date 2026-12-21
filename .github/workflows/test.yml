@@ -30,7 +30,8 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade "pip>=26.3,<27"
-          python -m pip install -e ".[dev]"
+          # Include Slack Bolt so its offline worker integration test cannot skip.
+          python -m pip install -e ".[dev,slack]"
 
       - name: Run test suite
         run: pytest -q --tb=short

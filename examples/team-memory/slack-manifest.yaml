@@ -1,0 +1,26 @@
+display_information:
+  name: Morgan Team Memory Demo
+  description: Explicit, private team memory commands for a test workspace.
+features:
+  bot_user:
+    display_name: Morgan Team Memory
+    always_online: false
+  slash_commands:
+    - command: /morgan-remember
+      description: Save a note in this channel's configured team memory.
+      usage_hint: --receipt <id> <one approved note>
+      should_escape: false
+    - command: /morgan-recall
+      description: Search this channel's configured team memory privately.
+      usage_hint: <search text>
+      should_escape: false
+oauth_config:
+  scopes:
+    bot:
+      - commands
+settings:
+  interactivity:
+    is_enabled: true
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

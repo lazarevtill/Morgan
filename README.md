@@ -58,6 +58,13 @@ The default database is `~/.local/share/morgan/morgan.db`. An editable installat
 checkout changes. For a deployed pilot, build a [pinned runtime](docs/decisions/pinned-runtime.md)
 from an exact trusted commit and verify it before use.
 
+## Team memory (opt-in pilot)
+
+Share explicit notes across Slack and local agents in separate spaces with per-agent
+read/write permissions. The team service does not use or expose your personal MCP
+instance or database. See [setup and access model](docs/TEAM_MEMORY.md) and the
+[two-minute demo](docs/TEAM_MEMORY_DEMO_RU.md).
+
 ## Connect an MCP client
 
 Morgan exposes seven tools over stdio or streamable HTTP: `remember`, `recall`, `facts`,
