@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "workspace_id": "T000000001",
+  "channels": {
+    "C000000001": {
+      "space": "platform",
+      "allowed_users": ["U000000001"]
+    }
+  }
+}

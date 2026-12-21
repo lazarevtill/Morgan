@@ -1,0 +1,398 @@
+"""Opt-in team memory. No shared credential, ambient personal settings, or legacy routes."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import re
+import secrets
+import stat
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from hashlib import sha256
+from pathlib import Path
+from typing import Any, Literal
+from uuid import uuid4
+
+import structlog
+import uvicorn
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
+from starlette.applications import Starlette
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from morgan_brain.composition import build_memory_context
+from morgan_brain.config import Settings
+from morgan_brain.memory.store.episodic import EventIdentityConflict
+from morgan_brain.models import Memory, MemoryQuery, OriginKind, Scope
+
+Permission = Literal["read", "write"]
+SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}")
+TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
+TOKEN_ENV = re.compile(r"MORGAN_TEAM_KEY_[A-Z][A-Z0-9_]{0,70}")
+MAX_BODY = 65536
+PROJECT = "team"
+MARKER = ".morgan-team-v1"
+MARKER_CONTENT = "morgan team memory v1\n"
+log = structlog.get_logger("team_memory")
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+
+class _AgentConfig(_Strict):
+    token_env: str
+    grants: dict[str, list[Permission]] = Field(min_length=1, max_length=128)
+
+
+class _Config(_Strict):
+    version: Literal[1]
+    data_dir: str
+    spaces: list[str] = Field(min_length=1, max_length=128)
+    agents: dict[str, _AgentConfig] = Field(min_length=1, max_length=256)
+
+
+class _Remember(_Strict):
+    text: str = Field(min_length=1, max_length=16000)
+    request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+class _Recall(_Strict):
+    query: str = Field(min_length=1, max_length=4000)
+    limit: int = Field(default=5, ge=1, le=20)
+
+
+class _StoreSettings(Settings):
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        # Dedicated workspace: neither personal database nor personal provider keys inherit.
+        return (init_settings,)
+
+
+@dataclass(frozen=True)
+class _Agent:
+    name: str
+    token: SecretStr = field(repr=False)
+    grants: Mapping[str, frozenset[Permission]]
+
+
+def _pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(_: str) -> None:
+    raise ValueError("Non-standard JSON constant")
+
+
+def _decode(data: bytes) -> Any:
+    return json.loads(
+        data.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_invalid_constant
+    )
+
+
+def _validate_config(data: bytes) -> _Config:
+    decoded = _decode(data)
+    if not isinstance(decoded, dict) or type(decoded.get("version")) is not int:
+        raise ValueError("Invalid team configuration version")
+    return _Config.model_validate(decoded)
+
+
+def _private_directory(path: Path) -> None:
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Team data directories must be owned by the service and private")
+
+
+def _private_file(path: Path) -> None:
+    info = path.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_nlink != 1
+        or info.st_mode & 0o077
+    ):
+        raise ValueError("Team storage requires owner-only regular files with no links")
+
+
+def _team_root(path: Path) -> None:
+    _private_directory(path)
+    marker = path / MARKER
+    if not os.path.lexists(marker):
+        if any(path.iterdir()):
+            raise ValueError("Use a new, empty data directory for team memory")
+        descriptor = os.open(marker, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as marker_file:
+            marker_file.write(MARKER_CONTENT)
+    _private_file(marker)
+    with marker.open(encoding="utf-8") as marker_file:
+        if marker_file.read(len(MARKER_CONTENT) + 1) != MARKER_CONTENT:
+            raise ValueError("Unrecognized team data directory")
+
+
+class TeamMemory:
+    def __init__(self, root: Path, spaces: frozenset[str], agents: tuple[_Agent, ...]) -> None:
+        self.root = root
+        self.spaces = spaces
+        self._agents = agents
+
+    @classmethod
+    def from_file(cls, path: Path, env: Mapping[str, str]) -> TeamMemory:
+        with path.open("rb") as source:
+            data = source.read(MAX_BODY + 1)
+        if len(data) > MAX_BODY:
+            raise ValueError("Team configuration is too large")
+        try:
+            config = _validate_config(data)
+        except (ValueError, RecursionError):
+            raise ValueError("Invalid team configuration") from None
+        root = Path(config.data_dir)
+        if not root.is_absolute() or root != root.resolve() or root == root.parent:
+            raise ValueError("Use an absolute, non-symlink team data directory")
+        spaces = frozenset(config.spaces)
+        if len(spaces) != len(config.spaces) or any(not SLUG.fullmatch(s) for s in spaces):
+            raise ValueError("Space identifiers must be unique lowercase slugs")
+        agents: list[_Agent] = []
+        used: set[str] = set()
+        for name, agent in config.agents.items():
+            if not SLUG.fullmatch(name) or not TOKEN_ENV.fullmatch(agent.token_env):
+                raise ValueError("Invalid agent identifier or credential variable")
+            token = env.get(agent.token_env, "")
+            if not TOKEN.fullmatch(token) or token in used:
+                raise ValueError("Each agent needs a distinct, high-entropy credential")
+            used.add(token)
+            if not agent.grants.keys() <= spaces or any(
+                not permissions or len(set(permissions)) != len(permissions)
+                for permissions in agent.grants.values()
+            ):
+                raise ValueError("Grants must name configured spaces and unique permissions")
+            agents.append(
+                _Agent(
+                    name,
+                    SecretStr(token),
+                    {space: frozenset(permissions) for space, permissions in agent.grants.items()},
+                )
+            )
+        _team_root(root)
+        return cls(root, spaces, tuple(agents))
+
+    def principal(self, header: str) -> _Agent | None:
+        scheme, separator, candidate = header.partition(" ")
+        if not separator or scheme.lower() != "bearer" or not TOKEN.fullmatch(candidate):
+            return None
+        found = None
+        # Compare every credential using the library's timing-safe equality routine.
+        for agent in self._agents:
+            if secrets.compare_digest(candidate, agent.token.get_secret_value()):
+                found = agent
+        return found
+
+    def _store_settings(self, space: str) -> Settings:
+        if space not in self.spaces:
+            raise ValueError("Unknown team space")
+        data_dir = self.root / space
+        _private_directory(data_dir)
+        # Pre-create the database before SQLite mode/sidecar handling. Fail closed on
+        # imported symlinks, hard links and foreign files, even in the private data root.
+        database = data_dir / "morgan.db"
+        if not os.path.lexists(database):
+            try:
+                fd = os.open(database, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                os.close(fd)
+        _private_file(database)
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = database.with_name(database.name + suffix)
+            with contextlib.suppress(FileNotFoundError):  # SQLite may checkpoint concurrently.
+                _private_file(sidecar)
+        return _StoreSettings(
+            owner_user_id="team",
+            data_dir=str(data_dir),
+            embedding_backend="hash",
+        )
+
+    async def remember(
+        self, space: str, text: str, *, agent: str, request_id: str | None
+    ) -> dict[str, Any]:
+        identity = (
+            "team-" + sha256(f"{space}\0{agent}\0{request_id}".encode()).hexdigest()
+            if request_id is not None
+            else uuid4().hex
+        )
+        ctx = build_memory_context(self._store_settings(space))
+        try:
+            memory_id = await ctx.gate.store(
+                Memory(
+                    user_id="team",
+                    project=PROJECT,
+                    content=text,
+                    author_id=agent,
+                    origin_kind=OriginKind.REMEMBER,
+                    client=agent,
+                    scope=Scope.SHARED,
+                    id=identity,
+                )
+            )
+        finally:
+            ctx.conn.close()
+        return {"space": space, "memory_id": memory_id}
+
+    async def recall(self, space: str, query: str, *, limit: int) -> dict[str, Any]:
+        ctx = build_memory_context(self._store_settings(space))
+        try:
+            result = await ctx.gate.recall(
+                MemoryQuery(
+                    user_id="team",
+                    project=PROJECT,
+                    text=query,
+                    top_k=limit,
+                )
+            )
+        finally:
+            ctx.conn.close()
+        return {
+            "space": space,
+            "memories": [
+                {
+                    "memory_id": row.id,
+                    "text": row.content,
+                    "agent": row.author_id,
+                    "instruction_like": row.instruction_like,
+                }
+                for row in result.memories
+            ],
+        }
+
+
+def _reply(status: int, content: dict[str, Any]) -> JSONResponse:
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if status == 401:
+        headers["WWW-Authenticate"] = "Bearer"
+    return JSONResponse(content, status_code=status, headers=headers)
+
+
+class _LargeBody(ValueError):
+    pass
+
+
+async def _body(request: Request) -> Any:
+    buffer = bytearray()
+    async for chunk in request.stream():
+        if len(buffer) + len(chunk) > MAX_BODY:
+            raise _LargeBody
+        buffer.extend(chunk)
+    return _decode(bytes(buffer))
+
+
+def _text(value: str) -> None:
+    # Reject blank values and invalid Unicode before it can reach SQLite or an HTTP response.
+    if not value.strip() or "\x00" in value:
+        raise ValueError("Invalid text")
+    value.encode("utf-8")
+
+
+def build_team_app(service: TeamMemory) -> Starlette:
+    async def handle(request: Request, *, permission: Permission) -> JSONResponse:
+        authorization = request.headers.getlist("authorization")
+        agent = service.principal(authorization[0]) if len(authorization) == 1 else None
+        if agent is None:
+            return _reply(401, {"error": "authentication_required"})
+        space = str(request.path_params["space"])
+        if permission not in agent.grants.get(space, frozenset()):
+            # A denied request reveals no information about the existence of the space.
+            return _reply(403, {"error": "space_access_denied"})
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            return _reply(415, {"error": "json_required"})
+        try:
+            data = await _body(request)
+            if permission == "write":
+                valid = _Remember.model_validate(data)
+                _text(valid.text)
+            else:
+                read = _Recall.model_validate(data)
+                _text(read.query)
+        except _LargeBody:
+            return _reply(413, {"error": "request_too_large"})
+        except (ValidationError, ValueError, RecursionError, ClientDisconnect):
+            return _reply(400, {"error": "invalid_request"})
+
+        try:
+            if permission == "write":
+                result = await service.remember(
+                    space, valid.text, agent=agent.name, request_id=valid.request_id
+                )
+                return _reply(201, result)
+            return _reply(200, await service.recall(space, read.query, limit=read.limit))
+        except EventIdentityConflict:
+            return _reply(409, {"error": "request_conflict"})
+        except Exception as exc:  # noqa: BLE001 -- sanitize service failures at HTTP boundary
+            log.warning("team-memory.store-unavailable", error_type=type(exc).__name__)
+            return _reply(503, {"error": "team_store_unavailable"})
+
+    async def remember(request: Request) -> JSONResponse:
+        return await handle(request, permission="write")
+
+    async def recall(request: Request) -> JSONResponse:
+        return await handle(request, permission="read")
+
+    app = Starlette(
+        routes=[
+            Route("/v1/spaces/{space}/remember", remember, methods=["POST"]),
+            Route("/v1/spaces/{space}/recall", recall, methods=["POST"]),
+        ],
+    )
+    app.router.redirect_slashes = False
+    return app
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--port", type=int, default=8092)
+    args = parser.parse_args(argv)
+    if not 1 <= args.port <= 65535:
+        parser.error("Port must be between 1 and 65535")
+    os.umask(0o077)
+    try:
+        service = TeamMemory.from_file(args.config, os.environ)
+    except (ValueError, OSError):
+        print(
+            "Cannot open team configuration, credentials or private data directory.",
+            file=sys.stderr,
+        )
+        return 2
+    uvicorn.run(
+        build_team_app(service),
+        host="127.0.0.1",
+        port=args.port,
+        proxy_headers=False,
+        access_log=False,
+        limit_concurrency=64,
+        timeout_keep_alive=5,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
