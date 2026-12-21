@@ -52,3 +52,12 @@ If further work is worthwhile, first test a response format with a smaller bound
 on a new predeclared collection of harder valid and invalid updates. Keep the reviewer as
 an advisory signal and measure availability, false vetoes, and total incremental model cost
 separately from the correctness of the durable memory transaction.
+
+## Full-suite comparison: incomplete
+
+The full baseline/experiment comparison did not complete in this executor. The two initial
+runs reached about 70% before the executor denied the address used by a legacy unreachable-host
+test. A second attempt omitted only that test; the executor then stopped the comparison on a
+blocked PyPI dependency request. Neither attempt establishes full-suite parity or a clean full
+run. The checks listed above (including 123 focused tests) are the verified result. No runtime
+or test change was made to bypass either restriction.
