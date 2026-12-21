@@ -40,7 +40,17 @@ SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
 TOKEN_ENV = re.compile(r"MORGAN_TEAM_KEY_[A-Z][A-Z0-9_]{0,70}")
 MAX_BODY = 65536
-DEFAULT_PAGE_BUDGET = 16_384
+# SQLite PRAGMA setters do not take bind parameters. Select a fixed statement
+# from the supported budget presets; never interpolate config values into SQL.
+_PAGE_LIMITS = {
+    2_048: "PRAGMA max_page_count=2048",
+    4_096: "PRAGMA max_page_count=4096",
+    8_192: "PRAGMA max_page_count=8192",
+    16_384: "PRAGMA max_page_count=16384",
+    32_768: "PRAGMA max_page_count=32768",
+    65_536: "PRAGMA max_page_count=65536",
+}
+PageBudget = Literal[2048, 4096, 8192, 16384, 32768, 65536]
 INSTRUCTION_PREFIXES = (
     "system:",
     "assistant:",
@@ -76,7 +86,7 @@ class _AgentConfig(_Strict):
 class _Config(_Strict):
     version: Literal[1]
     data_dir: str
-    max_db_pages_per_space: int = Field(default=DEFAULT_PAGE_BUDGET, ge=64, le=1_048_576)
+    max_db_pages_per_space: PageBudget = 16_384
     spaces: list[str] = Field(min_length=1, max_length=128)
     agents: dict[str, _AgentConfig] = Field(min_length=1, max_length=256)
 
@@ -203,7 +213,7 @@ class _SpaceCapacity(ValueError):
 def _limit_database(conn: sqlite3.Connection, pages: int) -> None:
     # SQLite never lowers max_page_count below the size of an existing database.
     # In that case reject writes rather than silently accepting the larger ceiling.
-    actual = conn.execute(f"PRAGMA max_page_count={pages}").fetchone()[0]
+    actual = conn.execute(_PAGE_LIMITS[pages]).fetchone()[0]
     if actual != pages:
         raise _SpaceCapacity("Team database exceeds its configured page budget")
     conn.execute("PRAGMA journal_size_limit=1048576")

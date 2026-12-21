@@ -41,17 +41,17 @@ class _Bridge(Protocol):
         self, context: VerifiedSlackContext, text: str, *, request_id: str
     ) -> dict[str, object]:
         """Store an explicit note for the authenticated Slack context."""
-        ...
+        raise NotImplementedError
 
     def recall(self, context: VerifiedSlackContext, query: str, *, limit: int) -> dict[str, object]:
         """Recall notes for the authenticated Slack context."""
-        ...
+        raise NotImplementedError
 
 
 class _SlackApp(Protocol):
     def command(self, name: str, /) -> Callable[[Callable[..., None]], object]:
         """Register an explicit Slack command listener."""
-        ...
+        raise NotImplementedError
 
 
 def _pairs(entries: list[tuple[str, object]]) -> dict[str, object]:

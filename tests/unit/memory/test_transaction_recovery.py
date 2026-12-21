@@ -65,8 +65,8 @@ def test_full_database_preserves_nested_write_error(tmp_path):
     conn = sqlite3.connect(tmp_path / "bounded.db")
     try:
         conn.execute("CREATE TABLE notes (text BLOB)")
-        current = conn.execute("PRAGMA page_count").fetchone()[0]
-        conn.execute(f"PRAGMA max_page_count={current}")
+        assert conn.execute("PRAGMA page_count").fetchone()[0] == 2
+        conn.execute("PRAGMA max_page_count=2")
         with (
             pytest.raises(sqlite3.Error) as failed,
             write_transaction(conn),

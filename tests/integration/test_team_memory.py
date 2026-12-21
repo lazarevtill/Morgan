@@ -470,10 +470,16 @@ async def test_database_page_budget_does_not_block_another_space(
         assert before.status_code == 201
 
     db = cfg.parent / "teams/platform/morgan.db"
-    with closing(sqlite3.connect(db)) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE capacity_fixture (occupancy BLOB)")
         pages = conn.execute("PRAGMA page_count").fetchone()[0]
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        conn.execute(
+            "INSERT INTO capacity_fixture VALUES (zeroblob(?))", ((2048 - pages - 3) * page_size,)
+        )
+        assert 2040 < conn.execute("PRAGMA page_count").fetchone()[0] <= 2048
     config = json.loads(cfg.read_text())
-    config["max_db_pages_per_space"] = max(64, pages)
+    config["max_db_pages_per_space"] = 2048
     cfg.write_text(json.dumps(config))
     async with client(cfg, env) as api:
         for index in range(8):

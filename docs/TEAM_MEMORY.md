@@ -132,8 +132,9 @@ that require independent administrator or runtime boundaries.
 ## Storage budget and availability
 
 `max_db_pages_per_space` limits SQLite database growth on note writes separately
-for each space. The default is 16,384 pages (64 MiB at 4 KiB per page). Set a
-budget above the initialized database size; a restored database already larger
+for each space. Choose 2,048, 4,096, 8,192, 16,384, 32,768 or 65,536 pages.
+The default is 16,384 pages (64 MiB at 4 KiB per page). Set a budget above
+the initialized database size; a restored database already larger
 than the limit remains readable but rejects writes. Applying a lower budget or
 revoking a writer does not reclaim occupied space. This page budget does not
 cover SQLite's temporary sidecars, bootstrap, backups, or other files. Provision
