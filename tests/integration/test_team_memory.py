@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -325,3 +326,30 @@ async def test_revoke_and_rotate_agent_grant(team: tuple[Path, dict[str, str]]) 
             headers=auth(updated, "LOCAL"),
         )
         assert allowed.json() == {"space": "other", "memories": []}
+
+
+async def test_misplaced_backup_is_rejected(team: tuple[Path, dict[str, str]]) -> None:
+    cfg, env = team
+    text = "An authorized platform team note"
+    async with client(cfg, env) as api:
+        created = await api.post(
+            "/v1/spaces/platform/remember", json={"text": text}, headers=auth(env, "SLACK")
+        )
+        assert created.status_code == 201, created.text
+
+        root = cfg.parent / "teams"
+        other = root / "other"
+        other.mkdir(mode=0o700)
+        shutil.copyfile(root / "platform/morgan.db", other / "morgan.db")
+        (other / "morgan.db").chmod(0o600)
+        for action, payload in [("recall", {"query": text}), ("remember", {"text": "new"})]:
+            response = await api.post(
+                f"/v1/spaces/other/{action}", json=payload, headers=auth(env, "OTHER")
+            )
+            assert response.status_code == 503
+            assert response.json() == {"error": "team_store_unavailable"}
+
+        source = await api.post(
+            "/v1/spaces/platform/recall", json={"query": text}, headers=auth(env, "LOCAL")
+        )
+        assert source.json()["memories"][0]["text"] == text

@@ -48,7 +48,9 @@ All data and keys from this demo are disposable; it does not connect to Slack.
    request-size, time and rate limits. Disable proxy request/body/header logging
    and caching for these routes. Do not publish the personal MCP server, raw
    database, or config alongside it. Use a protected backup per space; treat it
-   as access to that space's full contents.
+   as access to that space's full contents. The database is bound to its space
+   and will refuse to open in a different one. Use a fresh directory for this
+   pilot rather than importing a personal or earlier draft database.
 3. **Local agents.** Set `MORGAN_TEAM_URL` to the trusted HTTPS origin (literal
    loopback may use HTTP) and `MORGAN_TEAM_TOKEN` to this agent's key.
    The token never belongs in a model prompt, Git, Slack, or command arguments.
@@ -77,7 +79,9 @@ All data and keys from this demo are disposable; it does not connect to Slack.
    In an approved channel with a permitted test user:
    `/morgan-remember Orion release approved for Thursday at 15:00 UTC`, then
    `/morgan-recall Orion release`. Results and denials go to the invoking user,
-   not the channel. No channel history, event subscriptions, or automatic
+   not the channel. Use these commands at channel level, not inside a thread.
+   The stored writer is the Slack agent, not the individual Slack user.
+   No channel history, event subscriptions, or automatic
    ingestion are needed. Do not add the app to a real company workspace without
    approval. Start with an internal non-shared channel; do not opt Slack Connect
    channels into this pilot. If you already run a Slack agent, it can reuse

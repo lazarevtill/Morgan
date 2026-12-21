@@ -29,6 +29,7 @@ HANDOFF = "Synthetic case: the Vega change window is Friday at 16:30 UTC."
 def demo(directory: Path) -> dict[str, object]:
     # The process only makes loopback requests and receives fresh, disposable keys.
     keys = {label: secrets.token_urlsafe(32) for label in ("SLACK", "LOCAL", "OTHER")}
+    key_variables = {label: f"MORGAN_TEAM_KEY_{label}" for label in keys}
     config = directory / "team.json"
     config.write_text(
         json.dumps(
@@ -38,15 +39,15 @@ def demo(directory: Path) -> dict[str, object]:
                 "spaces": ["platform", "other-team"],
                 "agents": {
                     "slack-demo": {
-                        "token_env": "MORGAN_TEAM_KEY_SLACK",
+                        "token_env": key_variables["SLACK"],
                         "grants": {"platform": ["read", "write"]},
                     },
                     "local-demo": {
-                        "token_env": "MORGAN_TEAM_KEY_LOCAL",
+                        "token_env": key_variables["LOCAL"],
                         "grants": {"platform": ["read", "write"]},
                     },
                     "other-demo": {
-                        "token_env": "MORGAN_TEAM_KEY_OTHER",
+                        "token_env": key_variables["OTHER"],
                         "grants": {"other-team": ["read", "write"]},
                     },
                 },
@@ -58,7 +59,7 @@ def demo(directory: Path) -> dict[str, object]:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
-    env = {"PATH": os.defpath, **{f"MORGAN_TEAM_KEY_{k}": v for k, v in keys.items()}}
+    env = {"PATH": os.defpath, **{key_variables[k]: v for k, v in keys.items()}}
     with subprocess.Popen(  # noqa: S603 -- fixed entry point and generated local parameters
         [
             sys.executable,

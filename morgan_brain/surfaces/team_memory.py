@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import stat
 import sys
 from collections.abc import Mapping
@@ -36,7 +37,6 @@ SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
 TOKEN_ENV = re.compile(r"MORGAN_TEAM_KEY_[A-Z][A-Z0-9_]{0,70}")
 MAX_BODY = 65536
-PROJECT = "team"
 MARKER = ".morgan-team-v1"
 MARKER_CONTENT = "morgan team memory v1\n"
 log = structlog.get_logger("team_memory")
@@ -133,6 +133,23 @@ def _private_file(path: Path) -> None:
         raise ValueError("Team storage requires owner-only regular files with no links")
 
 
+def _bind_database(path: Path, space: str) -> None:
+    """Prevent opening a misplaced backup or an unrelated database."""
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        tables = {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
+        }
+        if "morgan_team_space" in tables:
+            if conn.execute("SELECT space FROM morgan_team_space").fetchall() != [(space,)]:
+                raise ValueError("Team database belongs to another space")
+        elif tables:
+            raise ValueError("Refusing an unrecognized team database")
+        else:
+            conn.execute("CREATE TABLE morgan_team_space (space TEXT NOT NULL)")
+            conn.execute("INSERT INTO morgan_team_space VALUES (?)", (space,))
+
+
 def _team_root(path: Path) -> None:
     _private_directory(path)
     marker = path / MARKER
@@ -225,6 +242,7 @@ class TeamMemory:
             sidecar = database.with_name(database.name + suffix)
             with contextlib.suppress(FileNotFoundError):  # SQLite may checkpoint concurrently.
                 _private_file(sidecar)
+        _bind_database(database, space)
         return _StoreSettings(
             owner_user_id="team",
             data_dir=str(data_dir),
@@ -244,7 +262,7 @@ class TeamMemory:
             memory_id = await ctx.gate.store(
                 Memory(
                     user_id="team",
-                    project=PROJECT,
+                    project=space,
                     content=text,
                     author_id=agent,
                     origin_kind=OriginKind.REMEMBER,
@@ -263,7 +281,7 @@ class TeamMemory:
             result = await ctx.gate.recall(
                 MemoryQuery(
                     user_id="team",
-                    project=PROJECT,
+                    project=space,
                     text=query,
                     top_k=limit,
                 )
