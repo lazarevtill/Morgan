@@ -53,11 +53,19 @@ on a new predeclared collection of harder valid and invalid updates. Keep the re
 an advisory signal and measure availability, false vetoes, and total incremental model cost
 separately from the correctness of the durable memory transaction.
 
-## Full-suite comparison: incomplete
+## Full-suite comparison: both revisions passed
 
-The full baseline/experiment comparison did not complete in this executor. The two initial
-runs reached about 70% before the executor denied the address used by a legacy unreachable-host
-test. A second attempt omitted only that test; the executor then stopped the comparison on a
-blocked PyPI dependency request. Neither attempt establishes full-suite parity or a clean full
-run. The checks listed above (including 123 focused tests) are the verified result. No runtime
-or test change was made to bypass either restriction.
+On 2026-12-21 the repository's unchanged [Tests workflow](../../.github/workflows/test.yml)
+ran `pytest -q --tb=short` without filters on GitHub-hosted Ubuntu and CPython 3.12.16.
+The checkout logs confirm the exact revisions:
+
+| Revision | GitHub Actions run | Passed | Skipped | Failed | Pytest wall time |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Baseline `e87c089818cec1c25380b338b71fc04730c885cb` | [Tests #498](https://github.com/lazarevtill/Morgan/actions/runs/50821488871) | 2,274 | 4 | 0 | 389.07 s |
+| Experiment `1effa326390345a61a7fa3a8a75bad8f0b112990` | [Tests #497](https://github.com/lazarevtill/Morgan/actions/runs/50821429521) | 2,289 | 4 | 0 | 534.88 s |
+
+Both test jobs and both workflow summaries succeeded. The runtimes are observations from
+one job per revision, not a controlled performance comparison. The earlier local runs were
+incomplete because that executor blocked test-related network requests; no filters or test
+changes were needed for the completed GitHub Actions runs. These are software verification
+results, not evidence that a mandatory reviewer is effective or ready for rollout.
