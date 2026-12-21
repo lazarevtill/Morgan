@@ -269,3 +269,19 @@ def test_official_bolt_socket_dispatch_without_network(
             },
         }
     ]
+
+
+@pytest.mark.parametrize("version", [True, 1.0, "1"])
+def test_route_file_requires_integer_version(tmp_path: Path, version: object) -> None:
+    route_path = tmp_path / "routes.json"
+    route_path.write_text(
+        json.dumps(
+            {
+                "version": version,
+                "workspace_id": "T1",
+                "channels": {"C1": {"space": "alpha", "allowed_users": ["U1"]}},
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="Invalid Slack routes configuration"):
+        read_routes(route_path)

@@ -79,7 +79,8 @@ class _StoreSettings(Settings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        # Dedicated workspace: neither personal database nor personal provider keys inherit.
+        # Pydantic calls this override by keyword. Only explicit settings are authoritative.
+        del settings_cls, env_settings, dotenv_settings, file_secret_settings
         return (init_settings,)
 
 
@@ -111,8 +112,9 @@ def _decode(data: bytes) -> Any:
 
 def _validate_config(data: bytes) -> _Config:
     decoded = _decode(data)
-    if not isinstance(decoded, dict) or type(decoded.get("version")) is not int:
-        raise ValueError("Invalid team configuration version")
+    version = decoded.get("version") if isinstance(decoded, dict) else None
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise TypeError("Invalid team configuration version")
     return _Config.model_validate(decoded)
 
 
@@ -186,7 +188,7 @@ class TeamMemory:
             raise ValueError("Team configuration is too large")
         try:
             config = _validate_config(data)
-        except (ValueError, RecursionError):
+        except (TypeError, ValueError, RecursionError):
             raise ValueError("Invalid team configuration") from None
         root = Path(config.data_dir)
         if not root.is_absolute() or root != root.resolve() or root == root.parent:

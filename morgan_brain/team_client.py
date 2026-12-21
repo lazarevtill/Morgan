@@ -54,14 +54,9 @@ def _server_url(base_url: str) -> str:
         port = parts.port
     except ValueError:
         raise ValueError("Invalid team memory server origin.") from None
-    if (
-        not parts.hostname
-        or parts.username is not None
-        or parts.password is not None
-        or parts.path not in {"", "/"}
-        or "?" in base_url
-        or "#" in base_url
-    ):
+    if not parts.hostname or parts.username is not None or parts.password is not None:
+        raise ValueError("Team memory URL must be an origin without credentials or a path.")
+    if parts.path not in {"", "/"} or "?" in base_url or "#" in base_url:
         raise ValueError("Team memory URL must be an origin without credentials or a path.")
     if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in _LOOPBACK):
         raise ValueError("Team memory requires HTTPS except on literal loopback.")

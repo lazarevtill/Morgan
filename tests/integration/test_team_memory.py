@@ -195,7 +195,9 @@ async def test_duplicate_json_and_incremental_body_limit(team: tuple[Path, dict[
             assert got.status_code == 400
 
 
-@pytest.mark.parametrize("fault", ["duplicate_key", "weak_key", "unknown_space", "duplicate_grant"])
+@pytest.mark.parametrize(
+    "fault", ["duplicate_key", "weak_key", "unknown_space", "duplicate_grant", "bool_version"]
+)
 def test_bad_config_does_not_create_root(
     team: tuple[Path, dict[str, str]],
     fault: str,
@@ -211,7 +213,7 @@ def test_bad_config_does_not_create_root(
     else:
         payload["agents"]["other-agent"]["grants"]["other"] = ["read", "read"]
     cfg.write_text(json.dumps(payload))
-    with pytest.raises(ValueError, match=r"credential|Grants"):
+    with pytest.raises(ValueError, match=r"credential|Grants|configuration"):
         TeamMemory.from_file(cfg, env)
     assert not (cfg.parent / "teams").exists()
 

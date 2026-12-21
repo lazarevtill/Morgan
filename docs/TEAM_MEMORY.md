@@ -17,7 +17,7 @@ python examples/team-memory/demo.py
 The demo starts the actual HTTP service on a random loopback port with three
 fresh credentials and a temporary database directory. The Slack bridge writes
 through a **simulated, verified** channel/user context. A separately
-authenticated local CLI retrieves the exact note and its writer, then writes a
+authenticated local SDK client retrieves the exact note and its writer, then writes a
 second note that the Slack bridge reads back. The other
 team receives HTTP 403 for both read and write, and sees none of the note while
 searching its own space. The same delivery is replayed without adding a second

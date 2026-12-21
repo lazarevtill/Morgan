@@ -36,15 +36,19 @@ _MAX_CONFIG = 64 * 1024
 class _Bridge(Protocol):
     def remember(
         self, context: VerifiedSlackContext, text: str, *, request_id: str
-    ) -> dict[str, object]: ...
+    ) -> dict[str, object]:
+        """Store an explicit note for the authenticated Slack context."""
+        ...
 
-    def recall(
-        self, context: VerifiedSlackContext, query: str, *, limit: int
-    ) -> dict[str, object]: ...
+    def recall(self, context: VerifiedSlackContext, query: str, *, limit: int) -> dict[str, object]:
+        """Recall notes for the authenticated Slack context."""
+        ...
 
 
 class _SlackApp(Protocol):
-    def command(self, name: str, /) -> Callable[[Callable[..., None]], object]: ...
+    def command(self, name: str, /) -> Callable[[Callable[..., None]], object]:
+        """Register an explicit Slack command listener."""
+        ...
 
 
 def _pairs(entries: list[tuple[str, object]]) -> dict[str, object]:
@@ -72,7 +76,8 @@ def read_routes(path: Path) -> dict[tuple[str, str], SlackSpaceRoute]:
     if (
         not isinstance(value, dict)
         or value.keys() != {"version", "workspace_id", "channels"}
-        or type(value["version"]) is not int
+        or not isinstance(value["version"], int)
+        or isinstance(value["version"], bool)
         or value["version"] != 1
     ):
         raise ValueError("Invalid Slack routes configuration.")
@@ -170,6 +175,70 @@ def _private(respond: Callable[..., object], *, fallback: str, content: Sequence
     )
 
 
+def _command_text(command: Mapping[str, object], *, limit: int) -> str | None:
+    value = command.get("text")
+    if isinstance(value, str) and value.strip() and len(value) <= limit:
+        return value
+    return None
+
+
+def _remember_command(
+    bridge: _Bridge,
+    respond: Callable[..., object],
+    command: Mapping[str, object],
+) -> None:
+    if not _has_private_response(command):
+        return  # Do not write if the private receipt channel is absent.
+    text = _command_text(command, limit=16_000)
+    if text is None:
+        _private(respond, fallback="Usage: /morgan-remember <one note>.")
+        return
+    try:
+        ctx = _context(command)
+        request_id = _write_id(ctx, command)
+    except ValueError:
+        _private(respond, fallback="This Slack request is not authorized for team memory.")
+        return
+    try:
+        bridge.remember(ctx, text, request_id=request_id)
+    except SlackMemoryAccessDenied:
+        _private(respond, fallback="This Slack request is not authorized for team memory.")
+    except ValueError:
+        _private(respond, fallback="Team memory rejected this note. Check its size and text.")
+    except TeamMemoryRequestError as exc:
+        if exc.status in {400, 401, 403, 409, 413}:
+            _private(respond, fallback="Team memory rejected this note. No retry was sent.")
+        else:
+            _private(
+                respond,
+                fallback="Could not confirm the write. Check recall before resubmitting.",
+            )
+    else:
+        _private(respond, fallback="Saved to the team memory mapped to this channel.")
+
+
+def _recall_command(
+    bridge: _Bridge,
+    respond: Callable[..., object],
+    command: Mapping[str, object],
+) -> None:
+    if not _has_private_response(command):
+        return
+    text = _command_text(command, limit=4_000)
+    if text is None:
+        _private(respond, fallback="Usage: /morgan-recall <search text>.")
+        return
+    try:
+        ctx = _context(command)
+        content = _render_results(bridge.recall(ctx, text, limit=3))
+    except (SlackMemoryAccessDenied, ValueError):
+        _private(respond, fallback="This Slack request is not authorized for team memory.")
+    except TeamMemoryRequestError:
+        _private(respond, fallback="Team memory could not answer this request.")
+    else:
+        _private(respond, fallback="Private team-memory result.", content=content)
+
+
 def register_commands(app: _SlackApp, bridge: _Bridge) -> None:
     """Register handlers on a trusted Bolt Socket Mode app, not on an HTTP receiver."""
 
@@ -178,55 +247,14 @@ def register_commands(app: _SlackApp, bridge: _Bridge) -> None:
         ack: Callable[[], object], respond: Callable[..., object], command: Mapping[str, object]
     ) -> None:
         ack()
-        if not _has_private_response(command):
-            return  # Do not write if the private receipt channel is absent.
-        text = command.get("text")
-        if not isinstance(text, str) or not text.strip() or len(text) > 16_000:
-            _private(respond, fallback="Usage: /morgan-remember <one note>.")
-            return
-        try:
-            ctx = _context(command)
-            request_id = _write_id(ctx, command)
-        except ValueError:
-            _private(respond, fallback="This Slack request is not authorized for team memory.")
-            return
-        try:
-            bridge.remember(ctx, text, request_id=request_id)
-        except SlackMemoryAccessDenied:
-            _private(respond, fallback="This Slack request is not authorized for team memory.")
-        except ValueError:
-            _private(respond, fallback="Team memory rejected this note. Check its size and text.")
-        except TeamMemoryRequestError as exc:
-            if exc.status in {400, 401, 403, 409, 413}:
-                _private(respond, fallback="Team memory rejected this note. No retry was sent.")
-            else:
-                _private(
-                    respond,
-                    fallback="Could not confirm the write. Check recall before resubmitting.",
-                )
-        else:
-            _private(respond, fallback="Saved to the team memory mapped to this channel.")
+        _remember_command(bridge, respond, command)
 
     @app.command(_RECALL)
     def recall(
         ack: Callable[[], object], respond: Callable[..., object], command: Mapping[str, object]
     ) -> None:
         ack()
-        if not _has_private_response(command):
-            return
-        text = command.get("text")
-        if not isinstance(text, str) or not text.strip() or len(text) > 4_000:
-            _private(respond, fallback="Usage: /morgan-recall <search text>.")
-            return
-        try:
-            ctx = _context(command)
-            content = _render_results(bridge.recall(ctx, text, limit=3))
-        except (SlackMemoryAccessDenied, ValueError):
-            _private(respond, fallback="This Slack request is not authorized for team memory.")
-        except TeamMemoryRequestError:
-            _private(respond, fallback="Team memory could not answer this request.")
-        else:
-            _private(respond, fallback="Private team-memory result.", content=content)
+        _recall_command(bridge, respond, command)
 
 
 def _runtime_tokens(env: Mapping[str, str]) -> tuple[str, str]:
