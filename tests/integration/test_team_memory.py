@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import secrets
 import shutil
+import sqlite3
 from collections.abc import AsyncIterator, Mapping
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -353,3 +356,62 @@ async def test_misplaced_backup_is_rejected(team: tuple[Path, dict[str, str]]) -
             "/v1/spaces/platform/recall", json={"query": text}, headers=auth(env, "LOCAL")
         )
         assert source.json()["memories"][0]["text"] == text
+
+
+async def test_concurrent_first_use_and_replay(team: tuple[Path, dict[str, str]]) -> None:
+    cfg, env = team
+    note = {"text": "One concurrent delivery", "request_id": "delivery-1"}
+    async with client(cfg, env) as api:
+        prefix = "/v1/spaces/platform"
+        writes_and_reads = await asyncio.gather(
+            *(
+                api.post(prefix + "/remember", json=note, headers=auth(env, "SLACK"))
+                for _ in range(6)
+            ),
+            api.post(prefix + "/recall", json={"query": note["text"]}, headers=auth(env, "LOCAL")),
+        )
+        writes, read = writes_and_reads[:-1], writes_and_reads[-1]
+        assert all(write.status_code == 201 for write in writes)
+        assert len({write.json()["memory_id"] for write in writes}) == 1
+        assert read.status_code == 200
+        after = await api.post(
+            prefix + "/recall", json={"query": note["text"]}, headers=auth(env, "LOCAL")
+        )
+        assert [row["memory_id"] for row in after.json()["memories"]] == [
+            writes[0].json()["memory_id"]
+        ]
+
+
+async def test_same_space_backup_and_restore(team: tuple[Path, dict[str, str]]) -> None:
+    cfg, env = team
+    text = "Backup roundtrip fixture"
+    async with client(cfg, env) as api:
+        first = await api.post(
+            "/v1/spaces/platform/remember", json={"text": text}, headers=auth(env, "SLACK")
+        )
+        assert first.status_code == 201
+
+    root = cfg.parent / "teams"
+    target = cfg.parent / "restored"
+    (target / "platform").mkdir(parents=True, mode=0o700)
+    target.chmod(0o700)
+    shutil.copy2(root / ".morgan-team-v1", target)
+    restored = target / "platform/morgan.db"
+    with (
+        closing(sqlite3.connect(root / "platform/morgan.db")) as source,
+        closing(sqlite3.connect(restored)) as destination,
+    ):
+        source.backup(destination)
+    restored.chmod(0o600)
+
+    config = json.loads(cfg.read_text())
+    config["data_dir"] = str(target)
+    cfg.write_text(json.dumps(config))
+    async with client(cfg, env) as api:
+        found = await api.post(
+            "/v1/spaces/platform/recall", json={"query": text}, headers=auth(env, "LOCAL")
+        )
+        assert found.status_code == 200
+        actual = found.json()["memories"]
+        assert len(actual) == 1 and actual[0]["text"] == text
+        assert actual[0]["memory_id"] == first.json()["memory_id"]

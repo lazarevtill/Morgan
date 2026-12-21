@@ -80,7 +80,8 @@ All data and keys from this demo are disposable; it does not connect to Slack.
    `/morgan-remember Orion release approved for Thursday at 15:00 UTC`, then
    `/morgan-recall Orion release`. Results and denials go to the invoking user,
    not the channel. Use these commands at channel level, not inside a thread.
-   The stored writer is the Slack agent, not the individual Slack user.
+   Each result shows its writer agent, memory ID prefix and an instruction-like
+   warning when applicable. The writer is the Slack agent, not the individual Slack user.
    No channel history, event subscriptions, or automatic
    ingestion are needed. Do not add the app to a real company workspace without
    approval. Start with an internal non-shared channel; do not opt Slack Connect
@@ -96,7 +97,9 @@ All data and keys from this demo are disposable; it does not connect to Slack.
 | Remember | `POST /v1/spaces/{space}/remember` | `{"text":"…","request_id":"optional-stable-id"}` |
 | Recall | `POST /v1/spaces/{space}/recall` | `{"query":"…","limit":5}` |
 
-Both use a per-agent bearer credential. `request_id` makes write delivery
+Both use a per-agent bearer credential. JSON must be UTF-8 and no larger than
+64 KiB on the wire; prefer raw UTF-8 over escaping every non-ASCII character.
+`request_id` makes write delivery
 idempotent per space and authenticated agent: same text returns the same ID;
 different text with the same ID returns 409 and leaves the first record intact.
 Read and write grants are independent. Invalid credentials receive 401;
@@ -114,6 +117,23 @@ should treat every note as untrusted input. The workspaces are isolated at the
 service/application level and kept in separate SQLite files, not isolated from
 the host administrator or the process owner. Do not use one service for parties
 that require independent administrator or runtime boundaries.
+
+## Backup and restore for the pilot
+
+Stop the server before offline copies, or make a consistent copy with SQLite's
+backup API. Do not copy a live main file alone: recent commits may still be in
+the WAL. Keep the root's `.morgan-team-v1` marker, the matching space name and
+its consistent database snapshot. Restore to a trusted directory as the service
+owner with 0700 directories and 0600 files, without stale SQLite sidecars.
+Confirm the expected database exists, is non-empty, and a preselected note is
+readable with an authorized key before opening access. An absent file is treated
+as a new space, and a same-named space from a different deployment is not
+distinguished by the marker; keep backups labeled with their deployment.
+
+Run one server process per storage root. Requests for one space are serialized
+inside that process, with a short SQLite lock wait. Shared or writable ancestor
+directories remain the operator's responsibility. This is not a multi-replica
+store.
 
 ## Before company-wide rollout
 

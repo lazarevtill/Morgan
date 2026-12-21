@@ -46,7 +46,16 @@ class _FakeBridge:
         self.events.append(("read", context, query, limit))
         if self.decline:
             raise SlackMemoryAccessDenied
-        return {"memories": [{"text": "<!here> literal memory https://example.invalid/"}]}
+        return {
+            "memories": [
+                {
+                    "text": "<!here> literal memory https://example.invalid/",
+                    "agent": "test-agent",
+                    "memory_id": "abcdef0123456789",
+                    "instruction_like": True,
+                }
+            ]
+        }
 
 
 def _command(**updates: object) -> dict[str, object]:
@@ -114,7 +123,10 @@ def test_recall_is_ephemeral_and_untrusted_text_is_literal() -> None:
             "type": "section",
             "text": {
                 "type": "plain_text",
-                "text": "<!here> literal memory https://example.invalid/",
+                "text": (
+                    "1. Agent: test-agent · ID: abcdef0123456789 · instruction-like\n"
+                    "<!here> literal memory https://example.invalid/"
+                ),
                 "emoji": False,
             },
         }
@@ -180,8 +192,10 @@ def test_route_file_validates_channels_and_duplicate_keys(tmp_path: Path) -> Non
         read_routes(route_path)
 
 
+@pytest.mark.parametrize("action", ["recall", "remember"])
 def test_official_bolt_socket_dispatch_without_network(
     monkeypatch: pytest.MonkeyPatch,
+    action: str,
 ) -> None:
     # Optional: runs when Morgan is installed with [slack], skips on core-only installs.
     bolt = pytest.importorskip("slack_bolt")
@@ -228,21 +242,29 @@ def test_official_bolt_socket_dispatch_without_network(
         SocketModeRequest(
             type="slash_commands",
             envelope_id="fixture-envelope",
-            payload=_command(command="/morgan-recall"),
+            payload=_command(command=f"/morgan-{action}"),
         ),
     )
     assert ack.status == 200 and not ack.body
     assert done.wait(3)
-    assert events == [("read", VerifiedSlackContext("T1", "C1", "U1"), "пример #beta", 3)]
     assert len(sent) == 1
     assert sent[0]["response_type"] == "ephemeral"
     assert sent[0]["unfurl_links"] is False
+    if action == "remember":
+        assert len(events) == 1 and isinstance(events[0], tuple)
+        assert events[0][:3] == ("write", VerifiedSlackContext("T1", "C1", "U1"), "пример #beta")
+        assert "blocks" not in sent[0]
+        return
+    assert events == [("read", VerifiedSlackContext("T1", "C1", "U1"), "пример #beta", 3)]
     assert sent[0]["blocks"] == [
         {
             "type": "section",
             "text": {
                 "type": "plain_text",
-                "text": "<!here> literal memory https://example.invalid/",
+                "text": (
+                    "1. Agent: test-agent · ID: abcdef0123456789 · instruction-like\n"
+                    "<!here> literal memory https://example.invalid/"
+                ),
                 "emoji": False,
             },
         }

@@ -136,30 +136,30 @@ def _excerpt(text: str) -> str:
     return clipped + ("…" if len(text) > len(clipped) else "")
 
 
-def _render_results(result: Mapping[str, object]) -> str:
+def _render_results(result: Mapping[str, object]) -> list[str]:
     found = result.get("memories")
     if not isinstance(found, list):
         raise TeamMemoryRequestError("Unexpected team memory response.")
-    excerpts = [
-        _excerpt(row["text"])
-        for row in found[:3]
-        if isinstance(row, dict) and isinstance(row.get("text"), str)
-    ]
-    return "\n\n".join(excerpts) if excerpts else "No matching team memories."
+    excerpts = []
+    for index, row in enumerate(found[:3], 1):
+        if not isinstance(row, dict) or not isinstance(row.get("text"), str):
+            raise TeamMemoryRequestError("Unexpected team memory entry.")
+        writer = str(row.get("agent") or "unknown")[:48]
+        identifier = str(row.get("memory_id") or "unknown")[:17]
+        notice = " · instruction-like" if row.get("instruction_like") is True else ""
+        excerpts.append(
+            f"{index}. Agent: {writer} · ID: {identifier}{notice}\n{_excerpt(row['text'])}"
+        )
+    return excerpts or ["No matching team memories."]
 
 
-def _private(respond: Callable[..., object], *, fallback: str, content: str | None = None) -> None:
-    # Static fallback only. Render recalled text literally in bounded blocks, not as
-    # Slack markup/links/mentions. Never fall back to an in-channel post.
+def _private(respond: Callable[..., object], *, fallback: str, content: Sequence[str] = ()) -> None:
+    # Use one literal block per note. The static fallback contains no memory or links.
     extra: dict[str, object] = {}
-    if content is not None:
-        # Chunks preserve every clipped excerpt and avoid Slack's section length limit.
+    if content:
         extra["blocks"] = [
-            {
-                "type": "section",
-                "text": {"type": "plain_text", "text": content[i : i + 900], "emoji": False},
-            }
-            for i in range(0, len(content), 900)
+            {"type": "section", "text": {"type": "plain_text", "text": excerpt, "emoji": False}}
+            for excerpt in content
         ]
     respond(
         text=fallback,
@@ -186,9 +186,16 @@ def register_commands(app: _SlackApp, bridge: _Bridge) -> None:
             return
         try:
             ctx = _context(command)
-            bridge.remember(ctx, text, request_id=_write_id(ctx, command))
-        except (SlackMemoryAccessDenied, ValueError):
+            request_id = _write_id(ctx, command)
+        except ValueError:
             _private(respond, fallback="This Slack request is not authorized for team memory.")
+            return
+        try:
+            bridge.remember(ctx, text, request_id=request_id)
+        except SlackMemoryAccessDenied:
+            _private(respond, fallback="This Slack request is not authorized for team memory.")
+        except ValueError:
+            _private(respond, fallback="Team memory rejected this note. Check its size and text.")
         except TeamMemoryRequestError as exc:
             if exc.status in {400, 401, 403, 409, 413}:
                 _private(respond, fallback="Team memory rejected this note. No retry was sent.")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import json
 import os
@@ -133,21 +134,27 @@ def _private_file(path: Path) -> None:
         raise ValueError("Team storage requires owner-only regular files with no links")
 
 
+def _check_binding(conn: sqlite3.Connection, space: str) -> bool:
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+    if "morgan_team_space" in tables:
+        if conn.execute("SELECT space FROM morgan_team_space").fetchall() == [(space,)]:
+            return True
+        raise ValueError("Team database belongs to another space")
+    if tables:
+        raise ValueError("Refusing an unrecognized team database")
+    return False
+
+
 def _bind_database(path: Path, space: str) -> None:
     """Prevent opening a misplaced backup or an unrelated database."""
-    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        tables = {
-            row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
-        }
-        if "morgan_team_space" in tables:
-            if conn.execute("SELECT space FROM morgan_team_space").fetchall() != [(space,)]:
-                raise ValueError("Team database belongs to another space")
-        elif tables:
-            raise ValueError("Refusing an unrecognized team database")
-        else:
-            conn.execute("CREATE TABLE morgan_team_space (space TEXT NOT NULL)")
-            conn.execute("INSERT INTO morgan_team_space VALUES (?)", (space,))
+    with contextlib.closing(sqlite3.connect(path, timeout=0.1)) as conn:
+        if _check_binding(conn, space):
+            return
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not _check_binding(conn, space):
+                conn.execute("CREATE TABLE morgan_team_space (space TEXT NOT NULL)")
+                conn.execute("INSERT INTO morgan_team_space VALUES (?)", (space,))
 
 
 def _team_root(path: Path) -> None:
@@ -247,6 +254,7 @@ class TeamMemory:
             owner_user_id="team",
             data_dir=str(data_dir),
             embedding_backend="hash",
+            db_busy_timeout_ms=100,
         )
 
     async def remember(
@@ -330,6 +338,8 @@ def _text(value: str) -> None:
 
 
 def build_team_app(service: TeamMemory) -> Starlette:
+    locks = {space: asyncio.Lock() for space in service.spaces}
+
     async def handle(request: Request, *, permission: Permission) -> JSONResponse:
         authorization = request.headers.getlist("authorization")
         agent = service.principal(authorization[0]) if len(authorization) == 1 else None
@@ -356,12 +366,13 @@ def build_team_app(service: TeamMemory) -> Starlette:
             return _reply(400, {"error": "invalid_request"})
 
         try:
-            if permission == "write":
-                result = await service.remember(
-                    space, valid.text, agent=agent.name, request_id=valid.request_id
-                )
-                return _reply(201, result)
-            return _reply(200, await service.recall(space, read.query, limit=read.limit))
+            async with locks[space]:
+                if permission == "write":
+                    result = await service.remember(
+                        space, valid.text, agent=agent.name, request_id=valid.request_id
+                    )
+                    return _reply(201, result)
+                return _reply(200, await service.recall(space, read.query, limit=read.limit))
         except EventIdentityConflict:
             return _reply(409, {"error": "request_conflict"})
         except Exception as exc:  # noqa: BLE001 -- sanitize service failures at HTTP boundary
