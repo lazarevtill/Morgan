@@ -19,3 +19,8 @@ making a new adoption decision.
 Current implementation is described by [architecture](../ARCHITECTURE.md) and the
 [decision index](../decisions/README.md). Morgan's own measurements are in the
 [evidence index](../measurements/README.md).
+
+## Local memory reviewer
+
+- [Paired synthetic critic evaluation](sleep-critic-evaluation.md): fixture, controls and
+  reproduction for an optional semantic reviewer; no production change.

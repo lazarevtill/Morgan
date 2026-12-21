@@ -43,3 +43,6 @@ submit a request with `action: "abandon"` and the same owner, project and run
 ID (no manifest or cap). This fences pending in-flight work and retains queued
 IDs for an authorized continuation. It cannot undo a committed run. See [the stdin/stdout transport](external-sleep-step.md) for callers in
 another process or language.
+
+For an evaluation-only comparison of a second model reviewer, see
+[the synthetic paired benchmark](sleep-critic-evaluation.md). It is not part of this SDK.

@@ -29,6 +29,7 @@ make those private artifacts available to a fresh clone.
 | [Context inspection](2026-10-context-inspection.md) | Deterministic source/lifecycle inspection; invalid instruments and corrections are retained. |
 | [Memory scale](2026-10-memory-scale.md) | One bounded synthetic scale/restart/forget run; not autonomous-agent quality. |
 | [Native caller](2026-10-native-caller-memory.md) | A bounded synthetic owner-assistant panel passed its frozen gate; not general readiness. |
+| [Paired local sleep critic](2026-12-sleep-critic.md) | Synthetic candidate decisions with the same durable memory path; no admission-policy change. |
 | [Reader controls](2026-10-reader-controls.md) | Five simple constrained controls passed once; broader product admission remains separate. |
 
 Machine-readable companion summaries:
