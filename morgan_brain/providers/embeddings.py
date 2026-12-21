@@ -125,6 +125,7 @@ class OpenAICompatEmbedder:
         key_setting: str,
         api_key: str | None = None,
         headers: dict[str, str] | None = None,
+        trust_env: bool = True,
     ) -> None:
         self._url = endpoint.rstrip("/") + "/embeddings"
         self._model = model
@@ -137,6 +138,7 @@ class OpenAICompatEmbedder:
             self._headers["Authorization"] = f"Bearer {api_key}"
         self._setting = setting
         self._key_setting = key_setting
+        self._trust_env = trust_env
 
     async def embed(self, text: str) -> list[float]:
         return (await self.embed_batch([text]))[0]
@@ -154,7 +156,7 @@ class OpenAICompatEmbedder:
             # One client for every attempt of the call. Building it loads a TLS context,
             # 0.2-0.5 s on a loaded Windows machine, which is no part of waiting for an answer:
             # the retry budget's own clock starts once it is built, in `_retried`.
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(trust_env=self._trust_env) as client:
                 result = await self._retried(client, texts, attempts)
         except ProviderRefused:
             outcome = "refused"

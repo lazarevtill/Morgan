@@ -116,6 +116,7 @@ def build_embedder(
     conn: sqlite3.Connection | None = None,
     budget: Budget = "interactive",
     headers: dict[str, str] | None = None,
+    trust_env: bool = True,
 ) -> Embedder:
     """The single decision between the live embedding endpoint and the deterministic stub.
 
@@ -149,6 +150,7 @@ def build_embedder(
         key_setting=key.setting,
         api_key=key.api_key,
         headers=headers,
+        trust_env=trust_env,
     )
     if conn is None:
         return inner

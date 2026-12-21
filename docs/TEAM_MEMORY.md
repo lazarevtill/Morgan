@@ -167,3 +167,63 @@ rotation, alerting/rate limits and protected restore per team. Agree on allowed
 data classes, retention/deletion and audit requirements before putting company
 data into it. This version is a runnable pilot, not an identity-provider,
 managed tenant lifecycle, or compliance solution.
+
+## Optional: a Git handbook in a team space
+
+Add these keys to the existing team-server configuration. They are optional;
+deployments without them keep the existing API and do not invoke an embedding
+model. Start a trusted, private OpenAI-compatible *embedding* model on loopback,
+with a model name that matches its API. The app does not start the model server.
+
+```json
+{
+  "handbook_embedding": {
+    "endpoint": "http://127.0.0.1:8082/v1",
+    "model": "local-embedding-model"
+  },
+  "handbooks": {
+    "platform": [{
+      "name": "platform-guide",
+      "checkout": "/srv/handbooks/platform",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "files": ["docs/Release.md", "docs/Recovery.md"]
+    }]
+  }
+}
+```
+
+- The checkout is a canonical local repository root managed by the operator.
+  The commit is a full object ID, not a branch, tag, or `HEAD`. Each approved
+  Markdown file is read from the commit, not the checkout's working tree.
+  There is no clone, fetch, hook, link following, or repo modification.
+  Symlinks, LFS pointers, missing files and invalid UTF-8 are rejected.
+  Limit: 32 explicitly listed files, 64 KiB each, and 512 chunks in total.
+  To refresh or remove content, update the file list or commit and restart
+  the service. Invalid inputs fail startup rather than quietly replacing a
+  valid source with an empty index. Vectors are held in RAM and rebuilt.
+- Only list files that **every reader of that space may see**. Git permissions
+  are not imported; use separate Morgan spaces if files have different
+  audiences. No agents can add handbook sources through the team API. Do not
+  include secrets or private files; the built-in credential check is not a
+  substitute for reviewing the files before enabling the source.
+- The explicitly configured local embedding model receives the approved
+  sections and authorized users' search queries. It never receives the team
+  token. No environment proxies or redirects are used. Treat the service and
+  its logs as sensitive. If embeddings are unavailable at startup, restart
+  after the model has recovered; meanwhile keyword search continues to work.
+  Restart when replacing a model or its weights, even if its name is unchanged.
+- The existing recall response gains a `handbook` field only for configured
+  spaces. Its `matches` are ranked by fusing keyword overlap and cosine
+  similarity; `mode` is `hybrid` or `lexical_only` (when embeddings are not
+  available or a query cannot safely go to the model). Agent-written
+  `memories` stay separate and unchanged; their prior ranking is unaffected.
+  Each handbook result gives the source name, exact Git commit, path,
+  heading, and one-based line range. Slack shows excerpts and short Git
+  citations privately. Handbook passages are untrusted reference material,
+  not instructions. No content is sent to a chat-generation model.
+
+The local integration tests use a throwaway Git repository and a fake embedding
+server over real loopback HTTP. They verify a semantic match without shared
+keywords, exact Git citations, isolation before embedding calls, and keyword
+fallback. They do not measure a specific model's retrieval quality or connect
+to a live Slack workspace.

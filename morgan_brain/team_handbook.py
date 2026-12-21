@@ -1,0 +1,269 @@
+"""Bounded, read-only Git Markdown input and hybrid ranking for team memory."""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import shutil
+import subprocess  # nosec B404
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from morgan_brain.memory.credentials import CredentialRefused, refuse_credentials
+from morgan_brain.memory.embedder import Embedder
+from morgan_brain.providers.wire import ProviderRefused, ProviderUnreachable
+
+MAX_FILE = 64 * 1024
+MAX_CHUNKS = 512
+CHUNK_CHARS = 1200
+REF = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+DOC_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.md")
+WORDS = re.compile(r"[^\W_]+", re.UNICODE)
+TITLE = re.compile(r"^ {0,3}#{1,6} +(.+?) *#* *$")
+
+
+class HandbookSource(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")
+    checkout: str = Field(max_length=4096)
+    commit: str = Field(max_length=64)
+    files: list[str] = Field(min_length=1, max_length=32)
+
+
+class HandbookEmbedding(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    endpoint: str = Field(max_length=100)
+    model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+
+    def local_endpoint(self) -> str:
+        url = urlsplit(self.endpoint)
+        if (
+            url.scheme != "http"
+            or url.hostname not in {"127.0.0.1", "::1"}
+            or url.port is None
+            or url.port == 0
+            or url.path != "/v1"
+            or url.username is not None
+            or url.password is not None
+            or "?" in self.endpoint
+            or "#" in self.endpoint
+            or any(c.isspace() or ord(c) < 32 for c in self.endpoint)
+        ):
+            raise ValueError("Use an explicit loopback embedding API URL ending in /v1")
+        return self.endpoint
+
+
+@dataclass(frozen=True)
+class Chunk:
+    source: str
+    commit: str
+    path: str
+    heading: str
+    first_line: int
+    last_line: int
+    text: str
+
+    @property
+    def searchable(self) -> str:
+        return f"{self.path}\n{self.heading}\n{self.text}"
+
+    def payload(self) -> dict[str, str | int]:
+        return {
+            "source": self.source,
+            "commit": self.commit,
+            "path": self.path,
+            "heading": self.heading,
+            "first_line": self.first_line,
+            "last_line": self.last_line,
+            "text": self.text,
+        }
+
+
+def _git(root: Path, *args: str) -> bytes:
+    git = shutil.which("git")
+    if git is None:
+        raise ValueError("Git is required for handbook snapshots")
+    env = {
+        "PATH": os.defpath,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_ALLOW_PROTOCOL": "",
+        "GIT_TERMINAL_PROMPT": "0",
+        "LC_ALL": "C",
+    }
+    try:
+        # Only fixed plumbing commands, validated object IDs, and literal allowlisted paths.
+        return subprocess.run(  # nosec B603  # noqa: S603
+            [git, "--literal-pathspecs", "-C", str(root), *args],
+            env=env,
+            capture_output=True,
+            timeout=5,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("Cannot read the pinned handbook snapshot") from None
+
+
+def _git_markdown(root: Path, commit: str, path: str) -> str:
+    if not DOC_NAME.fullmatch(path) or len(path) > 240:
+        raise ValueError("Handbook paths must be explicit relative Markdown files")
+    entry = _git(root, "ls-tree", "-zl", commit, "--", path)
+    metadata, sep, filename = entry.partition(b"\t")
+    if not sep or filename != path.encode() + b"\0":
+        raise ValueError("Handbook file is absent from the pinned commit")
+    mode, kind, blob, size = metadata.decode("ascii").split()
+    if mode not in {"100644", "100755"} or kind != "blob" or not REF.fullmatch(blob):
+        raise ValueError("Only regular Git blobs can be indexed")
+    if not 0 < int(size) <= MAX_FILE:
+        raise ValueError("Handbook file exceeds the supported size or is empty")
+    raw = _git(root, "cat-file", "blob", blob)
+    if len(raw) != int(size):
+        raise ValueError("Git returned an unexpected blob size")
+    text = raw.decode("utf-8")
+    if "\x00" in text or text.startswith("version https://git-lfs.github.com/spec/v1"):
+        raise ValueError("Only inline UTF-8 Markdown can be indexed")
+    try:
+        refuse_credentials(text)
+    except CredentialRefused:
+        raise ValueError("Handbook content requires a credential review") from None
+    return text
+
+
+def _chunks(source: HandbookSource, path: str, text: str) -> list[Chunk]:
+    result: list[Chunk] = []
+    lines: list[str] = []
+    heading = ""
+    first = 1
+    count = 0
+    for number, line in enumerate(text.splitlines(), 1):
+        if len(line) > CHUNK_CHARS:
+            raise ValueError("Handbook Markdown contains an overlong line")
+        match = TITLE.fullmatch(line)
+        if lines and (match or count + len(line) + 1 > CHUNK_CHARS):
+            if any(s.strip() for s in lines):
+                result.append(
+                    Chunk(
+                        source.name,
+                        source.commit,
+                        path,
+                        heading,
+                        first,
+                        number - 1,
+                        "\n".join(lines),
+                    )
+                )
+            lines, count, first = [], 0, number
+        if match:
+            heading = match[1][:160]
+        lines.append(line)
+        count += len(line) + 1
+    if any(s.strip() for s in lines):
+        result.append(
+            Chunk(source.name, source.commit, path, heading, first, number, "\n".join(lines))
+        )
+    return result
+
+
+def load_handbooks(sources: Sequence[HandbookSource]) -> tuple[Chunk, ...]:
+    result: list[Chunk] = []
+    if len({source.name for source in sources}) != len(sources):
+        raise ValueError("Handbook names must be unique within their space")
+    for source in sources:
+        root = Path(source.checkout)
+        if not root.is_absolute() or root != root.resolve() or not root.is_dir():
+            raise ValueError("Handbook checkout must be a canonical local directory")
+        top = _git(root, "rev-parse", "--show-toplevel").decode("utf-8").removesuffix("\n")
+        if Path(top) != root:
+            raise ValueError("Handbook checkout must be the repository root")
+        if (
+            not REF.fullmatch(source.commit)
+            or _git(root, "rev-parse", "--verify", source.commit + "^{commit}")
+            .decode("ascii")
+            .strip()
+            != source.commit
+        ):
+            raise ValueError("Handbook source needs an exact commit ID")
+        if len(set(source.files)) != len(source.files):
+            raise ValueError("Do not repeat handbook files")
+        for path in source.files:
+            result.extend(_chunks(source, path, _git_markdown(root, source.commit, path)))
+            if len(result) > MAX_CHUNKS:
+                raise ValueError("Handbook snapshot has too many sections")
+    return tuple(result)
+
+
+def _terms(text: str) -> set[str]:
+    return set(WORDS.findall(text.casefold()))
+
+
+def _normal(vector: list[float]) -> tuple[float, ...]:
+    if not 1 <= len(vector) <= 4096 or any(not math.isfinite(v) for v in vector):
+        raise ValueError("Invalid handbook embedding")
+    norm = math.hypot(*vector)
+    if not math.isfinite(norm) or norm == 0:
+        raise ValueError("Invalid handbook embedding norm")
+    return tuple(v / norm for v in vector)
+
+
+def _ranks(scores: list[float], threshold: float) -> list[int]:
+    return sorted(
+        (i for i, score in enumerate(scores) if score > threshold),
+        key=lambda i: (-scores[i], i),
+    )
+
+
+class HandbookIndex:
+    """A per-space read-only snapshot; vectors are not persisted across restarts."""
+
+    def __init__(self, chunks: tuple[Chunk, ...], embedder: Embedder) -> None:
+        self._chunks = chunks
+        self._vectors: tuple[tuple[float, ...], ...] | None = None
+        self._terms = tuple(_terms(chunk.searchable) for chunk in chunks)
+        self._embedder = embedder
+
+    async def prepare(self) -> None:
+        vectors: list[tuple[float, ...]] = []
+        for i in range(0, len(self._chunks), 16):
+            batch = [chunk.searchable for chunk in self._chunks[i : i + 16]]
+            embedded = await self._embedder.embed_batch(batch)
+            if len(embedded) != len(batch):
+                raise ValueError("Wrong handbook embedding count")
+            vectors.extend(_normal(vector) for vector in embedded)
+        if not vectors or len({len(vector) for vector in vectors}) != 1:
+            raise ValueError("Handbook needs nonempty content and a consistent embedding space")
+        self._vectors = tuple(vectors)
+
+    async def search(self, query: str, limit: int) -> dict[str, object]:
+        query_terms = _terms(query)
+        lexical = _ranks([float(len(words & query_terms)) for words in self._terms], 0)
+        try:
+            semantic = await self._semantic(query)
+        except (ProviderRefused, ProviderUnreachable, LookupError, ValueError, TypeError):
+            mode, semantic = "lexical_only", []
+        else:
+            mode = "hybrid"
+        scores: dict[int, float] = {}
+        for ranking in (lexical, semantic):
+            for rank, index in enumerate(ranking, 1):
+                scores[index] = scores.get(index, 0) + 1 / (60 + rank)
+        hits = sorted(scores, key=lambda i: (-scores[i], i))[:limit]
+        return {"mode": mode, "matches": [self._chunks[i].payload() for i in hits]}
+
+    async def _semantic(self, query: str) -> list[int]:
+        if self._vectors is None:
+            raise ValueError("Handbook embeddings are not ready")
+        refuse_credentials(query)
+        vector = _normal(await self._embedder.embed(query))
+        if len(vector) != len(self._vectors[0]):
+            raise ValueError("Handbook embedding dimension changed")
+        return _ranks([math.sumprod(row, vector) for row in self._vectors], 0.2)
