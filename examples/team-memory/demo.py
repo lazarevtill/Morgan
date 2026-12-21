@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import secrets
 import socket
-import sys
 import tempfile
 import time
 from collections.abc import Iterator
@@ -13,9 +12,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Thread
 
-import structlog
 import uvicorn
 
+from morgan_brain.logging_setup import configure_logging
 from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app
 from morgan_brain.team_client import (
     SlackMemoryAccessDenied,
@@ -163,6 +162,6 @@ def demo(directory: Path) -> dict[str, object]:
 
 
 if __name__ == "__main__":
-    structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
+    configure_logging()
     with tempfile.TemporaryDirectory(prefix="morgan-team-demo-") as scratch:
         print(json.dumps(demo(Path(scratch).resolve()), indent=2))

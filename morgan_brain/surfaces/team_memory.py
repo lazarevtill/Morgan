@@ -30,6 +30,8 @@ from starlette.routing import Route
 
 from morgan_brain.composition import build_memory_context
 from morgan_brain.config import Settings
+from morgan_brain.logging_setup import configure_logging
+from morgan_brain.memory.credentials import CredentialRefused
 from morgan_brain.memory.store.episodic import EventIdentityConflict
 from morgan_brain.models import Memory, MemoryQuery, OriginKind, Scope
 
@@ -38,6 +40,25 @@ SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
 TOKEN_ENV = re.compile(r"MORGAN_TEAM_KEY_[A-Z][A-Z0-9_]{0,70}")
 MAX_BODY = 65536
+DEFAULT_PAGE_BUDGET = 16_384
+INSTRUCTION_PREFIXES = (
+    "system:",
+    "assistant:",
+    "instruction:",
+    "instructions:",
+    "ignore ",
+    "always ",
+    "never ",
+    "do not ",
+    "run ",
+    "execute ",
+    "инструкция:",
+    "игнорируй ",
+    "всегда ",
+    "никогда ",
+    "запусти ",
+    "выполни ",
+)
 MARKER = ".morgan-team-v1"
 MARKER_CONTENT = "morgan team memory v1\n"
 log = structlog.get_logger("team_memory")
@@ -55,6 +76,7 @@ class _AgentConfig(_Strict):
 class _Config(_Strict):
     version: Literal[1]
     data_dir: str
+    max_db_pages_per_space: int = Field(default=DEFAULT_PAGE_BUDGET, ge=64, le=1_048_576)
     spaces: list[str] = Field(min_length=1, max_length=128)
     agents: dict[str, _AgentConfig] = Field(min_length=1, max_length=256)
 
@@ -174,11 +196,27 @@ def _team_root(path: Path) -> None:
             raise ValueError("Unrecognized team data directory")
 
 
+class _SpaceCapacity(ValueError):
+    pass
+
+
+def _limit_database(conn: sqlite3.Connection, pages: int) -> None:
+    # SQLite never lowers max_page_count below the size of an existing database.
+    # In that case reject writes rather than silently accepting the larger ceiling.
+    actual = conn.execute(f"PRAGMA max_page_count={pages}").fetchone()[0]
+    if actual != pages:
+        raise _SpaceCapacity("Team database exceeds its configured page budget")
+    conn.execute("PRAGMA journal_size_limit=1048576")
+
+
 class TeamMemory:
-    def __init__(self, root: Path, spaces: frozenset[str], agents: tuple[_Agent, ...]) -> None:
+    def __init__(
+        self, root: Path, spaces: frozenset[str], agents: tuple[_Agent, ...], *, page_budget: int
+    ) -> None:
         self.root = root
         self.spaces = spaces
         self._agents = agents
+        self._page_budget = page_budget
 
     @classmethod
     def from_file(cls, path: Path, env: Mapping[str, str]) -> TeamMemory:
@@ -218,7 +256,7 @@ class TeamMemory:
                 )
             )
         _team_root(root)
-        return cls(root, spaces, tuple(agents))
+        return cls(root, spaces, tuple(agents), page_budget=config.max_db_pages_per_space)
 
     def principal(self, header: str) -> _Agent | None:
         scheme, separator, candidate = header.partition(" ")
@@ -269,6 +307,7 @@ class TeamMemory:
         )
         ctx = build_memory_context(self._store_settings(space))
         try:
+            _limit_database(ctx.conn, self._page_budget)
             memory_id = await ctx.gate.store(
                 Memory(
                     user_id="team",
@@ -278,9 +317,14 @@ class TeamMemory:
                     origin_kind=OriginKind.REMEMBER,
                     client=agent,
                     scope=Scope.SHARED,
+                    instruction_like=text.lstrip().casefold().startswith(INSTRUCTION_PREFIXES),
                     id=identity,
                 )
             )
+        except sqlite3.Error as exc:
+            if exc.sqlite_errorcode == sqlite3.SQLITE_FULL:
+                raise _SpaceCapacity("Team storage cannot accept additional data") from None
+            raise
         finally:
             ctx.conn.close()
         return {"space": space, "memory_id": memory_id}
@@ -339,12 +383,51 @@ def _text(value: str) -> None:
     value.encode("utf-8")
 
 
-def build_team_app(service: TeamMemory) -> Starlette:
-    locks = {space: asyncio.Lock() for space in service.spaces}
+async def _team_operation(
+    service: TeamMemory,
+    lock: asyncio.Lock,
+    space: str,
+    agent: str,
+    body: _Remember | _Recall,
+) -> JSONResponse:
+    try:
+        async with lock:
+            if isinstance(body, _Remember):
+                saved = await service.remember(
+                    space, body.text, agent=agent, request_id=body.request_id
+                )
+                return _reply(201, saved)
+            return _reply(200, await service.recall(space, body.query, limit=body.limit))
+    except CredentialRefused:
+        return _reply(400, {"error": "credential_refused"})
+    except EventIdentityConflict:
+        return _reply(409, {"error": "request_conflict"})
+    except _SpaceCapacity:
+        return _reply(507, {"error": "team_storage_capacity"})
+    except Exception as exc:  # noqa: BLE001 -- sanitize service failures at HTTP boundary
+        log.warning("team-memory.store-unavailable", error_type=type(exc).__name__)
+        return _reply(503, {"error": "team_store_unavailable"})
 
-    async def handle(request: Request, *, permission: Permission) -> JSONResponse:
+
+async def _validated_body(request: Request, permission: Permission) -> _Remember | _Recall:
+    data = await _body(request)
+    if permission == "write":
+        write = _Remember.model_validate(data)
+        _text(write.text)
+        return write
+    read = _Recall.model_validate(data)
+    _text(read.query)
+    return read
+
+
+class _TeamRoutes:
+    def __init__(self, service: TeamMemory) -> None:
+        self._service = service
+        self._locks = {space: asyncio.Lock() for space in service.spaces}
+
+    async def handle(self, request: Request, permission: Permission) -> JSONResponse:
         authorization = request.headers.getlist("authorization")
-        agent = service.principal(authorization[0]) if len(authorization) == 1 else None
+        agent = self._service.principal(authorization[0]) if len(authorization) == 1 else None
         if agent is None:
             return _reply(401, {"error": "authentication_required"})
         space = str(request.path_params["space"])
@@ -355,42 +438,26 @@ def build_team_app(service: TeamMemory) -> Starlette:
         if content_type != "application/json":
             return _reply(415, {"error": "json_required"})
         try:
-            data = await _body(request)
-            if permission == "write":
-                valid = _Remember.model_validate(data)
-                _text(valid.text)
-            else:
-                read = _Recall.model_validate(data)
-                _text(read.query)
+            body = await _validated_body(request, permission)
         except _LargeBody:
             return _reply(413, {"error": "request_too_large"})
         except (ValidationError, ValueError, RecursionError, ClientDisconnect):
             return _reply(400, {"error": "invalid_request"})
+        return await _team_operation(self._service, self._locks[space], space, agent.name, body)
 
-        try:
-            async with locks[space]:
-                if permission == "write":
-                    result = await service.remember(
-                        space, valid.text, agent=agent.name, request_id=valid.request_id
-                    )
-                    return _reply(201, result)
-                return _reply(200, await service.recall(space, read.query, limit=read.limit))
-        except EventIdentityConflict:
-            return _reply(409, {"error": "request_conflict"})
-        except Exception as exc:  # noqa: BLE001 -- sanitize service failures at HTTP boundary
-            log.warning("team-memory.store-unavailable", error_type=type(exc).__name__)
-            return _reply(503, {"error": "team_store_unavailable"})
+    async def remember(self, request: Request) -> JSONResponse:
+        return await self.handle(request, "write")
 
-    async def remember(request: Request) -> JSONResponse:
-        return await handle(request, permission="write")
+    async def recall(self, request: Request) -> JSONResponse:
+        return await self.handle(request, "read")
 
-    async def recall(request: Request) -> JSONResponse:
-        return await handle(request, permission="read")
 
+def build_team_app(service: TeamMemory) -> Starlette:
+    routes = _TeamRoutes(service)
     app = Starlette(
         routes=[
-            Route("/v1/spaces/{space}/remember", remember, methods=["POST"]),
-            Route("/v1/spaces/{space}/recall", recall, methods=["POST"]),
+            Route("/v1/spaces/{space}/remember", routes.remember, methods=["POST"]),
+            Route("/v1/spaces/{space}/recall", routes.recall, methods=["POST"]),
         ],
     )
     app.router.redirect_slashes = False
@@ -404,6 +471,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535")
+    configure_logging()
     os.umask(0o077)
     try:
         service = TeamMemory.from_file(args.config, os.environ)

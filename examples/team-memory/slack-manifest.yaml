@@ -8,7 +8,7 @@ features:
   slash_commands:
     - command: /morgan-remember
       description: Save a note in this channel's configured team memory.
-      usage_hint: <one approved note>
+      usage_hint: --receipt <id> <one approved note>
       should_escape: false
     - command: /morgan-recall
       description: Search this channel's configured team memory privately.

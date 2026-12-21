@@ -29,7 +29,10 @@ _RECALL = "/morgan-recall"
 _WORKSPACE = re.compile(r"T[A-Z0-9]{1,63}")
 _CHANNEL = re.compile(r"[CG][A-Z0-9]{1,63}")
 _USER = re.compile(r"[UW][A-Z0-9]{1,63}")
-_TRIGGER = re.compile(r"[A-Za-z0-9_.:-]{1,256}")
+_RECEIPT = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+_MEMORY_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_RECEIPT_USAGE = "Usage: /morgan-remember --receipt <id> <note>."
+_RETRY = "Write not confirmed. Retry with the same --receipt and exact same note."
 _MAX_CONFIG = 64 * 1024
 
 
@@ -111,9 +114,9 @@ def _context(command: Mapping[str, object]) -> VerifiedSlackContext:
     )
 
 
-def _write_id(ctx: VerifiedSlackContext, command: Mapping[str, object]) -> str:
-    trigger = _valid(command.get("trigger_id"), _TRIGGER)
-    bound = "\x00".join((ctx.workspace_id, ctx.channel_id, ctx.user_id, trigger))
+def _write_id(ctx: VerifiedSlackContext, receipt: str) -> str:
+    # The author already knows the receipt even when a Slack response never arrives.
+    bound = "\x00".join((ctx.workspace_id, ctx.channel_id, ctx.user_id, receipt))
     return "slack:" + hashlib.sha256(bound.encode()).hexdigest()
 
 
@@ -182,39 +185,71 @@ def _command_text(command: Mapping[str, object], *, limit: int) -> str | None:
     return None
 
 
+def _receipt_and_note(command: Mapping[str, object]) -> tuple[str, str] | None:
+    raw = _command_text(command, limit=16_128)
+    parts = raw.split(maxsplit=2) if raw is not None else []
+    if len(parts) != 3 or parts[0] != "--receipt":
+        return None
+    _, receipt, note = parts
+    if _RECEIPT.fullmatch(receipt) is None or not 1 <= len(note) <= 16_000:
+        return None
+    return receipt, note
+
+
+def _remember_failure(error: TeamMemoryRequestError) -> str:
+    if error.status == 409:
+        return "This receipt already belongs to a different note. Nothing was changed."
+    if error.status == 507:
+        return (
+            "Team memory has no space for more notes. Contact the operator; "
+            "if you retry, use the same --receipt and exact same note."
+        )
+    if error.status in {400, 401, 403, 413}:
+        return "Team memory rejected this note. No retry was sent."
+    return _RETRY
+
+
+def _send_receipt(
+    respond: Callable[..., object], receipt: str, result: Mapping[str, object]
+) -> None:
+    memory_id = result.get("memory_id")
+    if not isinstance(memory_id, str) or _MEMORY_ID.fullmatch(memory_id) is None:
+        _private(respond, fallback=_RETRY)
+        return
+    _private(
+        respond,
+        fallback="Saved to the team memory mapped to this channel.",
+        content=(f"Receipt: {receipt}\nMemory ID: {memory_id}",),
+    )
+
+
 def _remember_command(
     bridge: _Bridge,
     respond: Callable[..., object],
     command: Mapping[str, object],
 ) -> None:
     if not _has_private_response(command):
-        return  # Do not write if the private receipt channel is absent.
-    text = _command_text(command, limit=16_000)
-    if text is None:
-        _private(respond, fallback="Usage: /morgan-remember <one note>.")
+        return  # Do not write if a private Slack response was not supplied.
+    proposal = _receipt_and_note(command)
+    if proposal is None:
+        _private(respond, fallback=_RECEIPT_USAGE)
         return
+    receipt, note = proposal
     try:
         ctx = _context(command)
-        request_id = _write_id(ctx, command)
     except ValueError:
         _private(respond, fallback="This Slack request is not authorized for team memory.")
         return
     try:
-        bridge.remember(ctx, text, request_id=request_id)
+        result = bridge.remember(ctx, note, request_id=_write_id(ctx, receipt))
     except SlackMemoryAccessDenied:
         _private(respond, fallback="This Slack request is not authorized for team memory.")
     except ValueError:
         _private(respond, fallback="Team memory rejected this note. Check its size and text.")
     except TeamMemoryRequestError as exc:
-        if exc.status in {400, 401, 403, 409, 413}:
-            _private(respond, fallback="Team memory rejected this note. No retry was sent.")
-        else:
-            _private(
-                respond,
-                fallback="Could not confirm the write. Check recall before resubmitting.",
-            )
+        _private(respond, fallback=_remember_failure(exc))
     else:
-        _private(respond, fallback="Saved to the team memory mapped to this channel.")
+        _send_receipt(respond, receipt, result)
 
 
 def _recall_command(

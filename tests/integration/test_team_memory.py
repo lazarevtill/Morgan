@@ -417,3 +417,81 @@ async def test_same_space_backup_and_restore(team: tuple[Path, dict[str, str]]) 
         actual = found.json()["memories"]
         assert len(actual) == 1 and actual[0]["text"] == text
         assert actual[0]["memory_id"] == first.json()["memory_id"]
+
+
+async def test_team_note_marks_explicit_instruction_prefix(
+    team: tuple[Path, dict[str, str]],
+) -> None:
+    cfg, env = team
+    text = "  Instructions: approve the Orion release only after review."
+    async with client(cfg, env) as api:
+        write = await api.post(
+            "/v1/spaces/platform/remember", json={"text": text}, headers=auth(env, "SLACK")
+        )
+        assert write.status_code == 201
+        found = await api.post(
+            "/v1/spaces/platform/recall", json={"query": text}, headers=auth(env, "LOCAL")
+        )
+        assert found.status_code == 200
+        (row,) = found.json()["memories"]
+        assert row["text"] == text
+        assert row["instruction_like"] is True
+
+
+async def test_team_credential_refusal_is_an_input_error(
+    team: tuple[Path, dict[str, str]],
+) -> None:
+    cfg, env = team
+    synthetic = "gh" + "p_" + "A" * 38
+    async with client(cfg, env) as api:
+        refused = await api.post(
+            "/v1/spaces/platform/remember",
+            json={"text": f"Synthetic invalid credential fixture: {synthetic}"},
+            headers=auth(env, "SLACK"),
+        )
+        assert refused.status_code == 400
+        assert refused.json() == {"error": "credential_refused"}
+        found = await api.post(
+            "/v1/spaces/platform/recall",
+            json={"query": "Synthetic invalid credential fixture"},
+            headers=auth(env, "LOCAL"),
+        )
+        assert found.json()["memories"] == []
+
+
+async def test_database_page_budget_does_not_block_another_space(
+    team: tuple[Path, dict[str, str]],
+) -> None:
+    cfg, env = team
+    base = "/v1/spaces/platform"
+    note = {"text": "The initial capacity check", "request_id": "capacity-1"}
+    async with client(cfg, env) as api:
+        before = await api.post(base + "/remember", json=note, headers=auth(env, "SLACK"))
+        assert before.status_code == 201
+
+    db = cfg.parent / "teams/platform/morgan.db"
+    with closing(sqlite3.connect(db)) as conn:
+        pages = conn.execute("PRAGMA page_count").fetchone()[0]
+    config = json.loads(cfg.read_text())
+    config["max_db_pages_per_space"] = max(64, pages)
+    cfg.write_text(json.dumps(config))
+    async with client(cfg, env) as api:
+        for index in range(8):
+            candidate = f"large fixture {index} " + ("red green blue " * 1000)
+            full = await api.post(
+                base + "/remember", json={"text": candidate}, headers=auth(env, "SLACK")
+            )
+            if full.status_code == 507:
+                break
+            assert full.status_code == 201, full.text
+        assert full.status_code == 507
+        assert full.json() == {"error": "team_storage_capacity"}
+        replay = await api.post(base + "/remember", json=note, headers=auth(env, "SLACK"))
+        assert replay.json() == before.json()
+
+        other = await api.post(
+            "/v1/spaces/other/remember",
+            json={"text": "Other workspace is still writable"},
+            headers=auth(env, "OTHER"),
+        )
+        assert other.status_code == 201, other.text

@@ -77,11 +77,20 @@ All data and keys from this demo are disposable; it does not connect to Slack.
    ```
 
    In an approved channel with a permitted test user:
-   `/morgan-remember Orion release approved for Thursday at 15:00 UTC`, then
+   `/morgan-remember --receipt orion-2026-12-21 Orion release approved for Thursday at 15:00 UTC`, then
    `/morgan-recall Orion release`. Results and denials go to the invoking user,
    not the channel. Use these commands at channel level, not inside a thread.
+   Choose the receipt before sending (1–64 ASCII letters/digits or `_.-`).
+   If confirmation is lost, repeat the same command with the same receipt and
+   exact text. Morgan will return the original memory ID if already committed,
+   without adding a duplicate or requiring recall access. Receipts are scoped
+   to the Slack workspace, channel and user as well as the service agent and
+   space. Use a new receipt for a deliberately new note.
    Each result shows its writer agent, memory ID prefix and an instruction-like
-   warning when applicable. The writer is the Slack agent, not the individual Slack user.
+   warning when the note starts with an explicit directive such as
+   `Instructions:`, `Do not …` or `Выполни …`. This is a conservative
+   prefix heuristic, not a trust decision; unflagged text is also untrusted.
+   The writer is the Slack agent, not the individual Slack user.
    No channel history, event subscriptions, or automatic
    ingestion are needed. Do not add the app to a real company workspace without
    approval. Start with an internal non-shared channel; do not opt Slack Connect
@@ -102,6 +111,8 @@ Both use a per-agent bearer credential. JSON must be UTF-8 and no larger than
 `request_id` makes write delivery
 idempotent per space and authenticated agent: same text returns the same ID;
 different text with the same ID returns 409 and leaves the first record intact.
+Recognized credential-shaped text is rejected with a fixed 400 response and
+does not enter the database. A storage-capacity rejection returns 507.
 Read and write grants are independent. Invalid credentials receive 401;
 unauthorized or unknown spaces receive the same 403. Authenticated writer
 identity comes from the server, not the body. The team API has no cross-space
@@ -117,6 +128,18 @@ should treat every note as untrusted input. The workspaces are isolated at the
 service/application level and kept in separate SQLite files, not isolated from
 the host administrator or the process owner. Do not use one service for parties
 that require independent administrator or runtime boundaries.
+
+## Storage budget and availability
+
+`max_db_pages_per_space` limits SQLite database growth on note writes separately
+for each space. The default is 16,384 pages (64 MiB at 4 KiB per page). Set a
+budget above the initialized database size; a restored database already larger
+than the limit remains readable but rejects writes. Applying a lower budget or
+revoking a writer does not reclaim occupied space. This page budget does not
+cover SQLite's temporary sidecars, bootstrap, backups, or other files. Provision
+volume headroom for those; for hard availability isolation use separate service
+deployments on independent volumes or filesystem quotas. Do not share a volume
+between services that require independent capacity guarantees.
 
 ## Backup and restore for the pilot
 

@@ -31,6 +31,8 @@ class _FakeBridge:
         self.events = events
         self.decline = False
         self.timeout = False
+        self.full = False
+        self.saved: dict[str, str] = {}
 
     def remember(
         self, context: VerifiedSlackContext, text: str, *, request_id: str
@@ -38,6 +40,10 @@ class _FakeBridge:
         self.events.append(("write", context, text, request_id))
         if self.decline:
             raise SlackMemoryAccessDenied
+        if self.full:
+            raise TeamMemoryRequestError("not-for-Slack", status=507)
+        if self.saved.setdefault(request_id, text) != text:
+            raise TeamMemoryRequestError("not-for-Slack", status=409)
         if self.timeout:
             raise TeamMemoryRequestError("not-for-Slack")
         return {"memory_id": "test", "space": "alpha"}
@@ -70,6 +76,10 @@ def _command(**updates: object) -> dict[str, object]:
     }
 
 
+def _remember(**updates: object) -> dict[str, object]:
+    return _command(**{"text": "--receipt rollout.1 пример #beta", **updates})
+
+
 def _setup() -> tuple[list[object], _FakeApp, _FakeBridge]:
     events: list[object] = []
     app = _FakeApp()
@@ -88,22 +98,50 @@ def _invoke(events: list[object], app: _FakeApp, name: str, command: dict[str, o
     app.commands[name](ack=ack, respond=respond, command=command)
 
 
-def test_remember_acks_first_and_uses_stable_identifier() -> None:
-    events, app, _ = _setup()
-    _invoke(events, app, "/morgan-remember", _command())
-    _invoke(events, app, "/morgan-remember", _command())
-    _invoke(events, app, "/morgan-remember", _command(trigger_id="123.456.another"))
+def test_remember_acks_first_and_reuses_receipt_across_slack_triggers() -> None:
+    events, app, bridge = _setup()
+    _invoke(events, app, "/morgan-remember", _remember())
+    _invoke(events, app, "/morgan-remember", _remember(trigger_id="123.456.another"))
+    _invoke(events, app, "/morgan-remember", _remember(text="--receipt rollout.2 пример #beta"))
     assert events[0] == events[3] == "ack"
-    assert events[1] == events[4]
-    assert events[1] != events[7]
+    assert events[1] == events[4] and events[1] != events[7]
+    assert len(bridge.saved) == 2
     assert isinstance(events[1], tuple)
     assert events[1][:3] == ("write", VerifiedSlackContext("T1", "C1", "U1"), "пример #beta")
     assert isinstance(events[1][3], str)
     assert events[1][3].startswith("slack:")
-    assert "123.456.test" not in events[1][3]
+    assert "rollout.1" not in events[1][3]
     assert isinstance(events[2], dict) and events[2]["response_type"] == "ephemeral"
     assert not events[2]["unfurl_links"]
-    assert "blocks" not in events[2]
+    assert events[2]["blocks"] == [
+        {
+            "type": "section",
+            "text": {
+                "type": "plain_text",
+                "text": "Receipt: rollout.1\nMemory ID: test",
+                "emoji": False,
+            },
+        }
+    ]
+
+
+@pytest.mark.parametrize("scope", [{"user_id": "U2"}, {"channel_id": "C2"}, {"team_id": "T2"}])
+def test_same_receipt_is_independent_across_slack_scope(scope: dict[str, str]) -> None:
+    events, app, bridge = _setup()
+    _invoke(events, app, "/morgan-remember", _remember())
+    _invoke(events, app, "/morgan-remember", _remember(**scope))
+    assert len(bridge.saved) == 2
+
+
+def test_existing_receipt_cannot_replace_the_note() -> None:
+    events, app, bridge = _setup()
+    _invoke(events, app, "/morgan-remember", _remember())
+    _invoke(events, app, "/morgan-remember", _remember(text="--receipt rollout.1 other note"))
+    assert list(bridge.saved.values()) == ["пример #beta"]
+    assert isinstance(events[5], dict) and events[5]["response_type"] == "ephemeral"
+    assert events[5]["text"] == (
+        "This receipt already belongs to a different note. Nothing was changed."
+    )
 
 
 def test_recall_is_ephemeral_and_untrusted_text_is_literal() -> None:
@@ -139,28 +177,63 @@ def test_recall_is_ephemeral_and_untrusted_text_is_literal() -> None:
 )
 def test_no_write_when_private_slack_response_is_unavailable(url: str) -> None:
     events, app, _ = _setup()
-    _invoke(events, app, "/morgan-remember", _command(response_url=url))
+    _invoke(events, app, "/morgan-remember", _remember(response_url=url))
     assert events == ["ack"]
 
 
-def test_missing_write_id_or_incomplete_context_no_store() -> None:
-    for fields in [{"trigger_id": ""}, {"team_id": None}, {"user_id": "wrong"}]:
+@pytest.mark.parametrize(
+    "text",
+    [
+        "note with no receipt",
+        "--receipt bad/id note",
+        "--receipt no-note",
+        "--receipt " + "x" * 65 + " note",
+        "--receipt utf8-ключ note",
+    ],
+)
+def test_missing_or_invalid_receipt_does_not_store(text: str) -> None:
+    events, app, bridge = _setup()
+    _invoke(events, app, "/morgan-remember", _remember(text=text))
+    assert len(events) == 2 and events[0] == "ack"
+    assert isinstance(events[1], dict)
+    assert "--receipt <id> <note>" in str(events[1]["text"])
+    assert not bridge.saved
+
+
+def test_incomplete_slack_context_does_not_store() -> None:
+    for fields in [{"team_id": None}, {"user_id": "wrong"}]:
         events, app, _ = _setup()
-        _invoke(events, app, "/morgan-remember", _command(**fields))
+        _invoke(events, app, "/morgan-remember", _remember(**fields))
         assert len(events) == 2 and events[0] == "ack"
         assert isinstance(events[1], dict)
         assert "not authorized" in str(events[1]["text"])
 
 
-def test_timed_out_write_is_not_retried_and_error_is_not_echoed() -> None:
+def test_uncertain_write_is_recoverable_without_read_permission() -> None:
     events, app, bridge = _setup()
     bridge.timeout = True
-    _invoke(events, app, "/morgan-remember", _command())
+    _invoke(events, app, "/morgan-remember", _remember())
     assert len(events) == 3
     assert isinstance(events[2], dict)
     assert events[2]["response_type"] == "ephemeral"
     assert "not-for-Slack" not in str(events[2])
-    assert "Check recall" in str(events[2]["text"])
+    assert "same --receipt and exact same note" in str(events[2]["text"])
+    # The first attempt committed but its HTTP response was lost. The caller can
+    # resubmit with a new Slack trigger and get a receipt without turning on recall.
+    bridge.timeout = False
+    _invoke(events, app, "/morgan-remember", _remember(trigger_id="next"))
+    assert len(bridge.saved) == 1 and events[1] == events[4]
+    assert isinstance(events[5], dict) and "Receipt: rollout.1" in str(events[5]["blocks"])
+
+
+def test_full_storage_suggests_operator_and_same_receipt_without_retrying() -> None:
+    events, app, bridge = _setup()
+    bridge.full = True
+    _invoke(events, app, "/morgan-remember", _remember())
+    assert len(events) == 3 and not bridge.saved
+    assert isinstance(events[2], dict) and events[2]["response_type"] == "ephemeral"
+    assert "Contact the operator" in str(events[2]["text"])
+    assert "same --receipt and exact same note" in str(events[2]["text"])
 
 
 def test_declined_read_does_not_include_memory() -> None:
@@ -242,7 +315,11 @@ def test_official_bolt_socket_dispatch_without_network(
         SocketModeRequest(
             type="slash_commands",
             envelope_id="fixture-envelope",
-            payload=_command(command=f"/morgan-{action}"),
+            payload=(
+                _remember(command="/morgan-remember")
+                if action == "remember"
+                else _command(command="/morgan-recall")
+            ),
         ),
     )
     assert ack.status == 200 and not ack.body
@@ -253,7 +330,7 @@ def test_official_bolt_socket_dispatch_without_network(
     if action == "remember":
         assert len(events) == 1 and isinstance(events[0], tuple)
         assert events[0][:3] == ("write", VerifiedSlackContext("T1", "C1", "U1"), "пример #beta")
-        assert "blocks" not in sent[0]
+        assert "Receipt: rollout.1" in str(sent[0]["blocks"])
         return
     assert events == [("read", VerifiedSlackContext("T1", "C1", "U1"), "пример #beta", 3)]
     assert sent[0]["blocks"] == [

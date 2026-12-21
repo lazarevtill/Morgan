@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "max_db_pages_per_space": 16384,
   "data_dir": "/srv/morgan-team/team-data",
   "spaces": ["platform", "data-science"],
   "agents": {
