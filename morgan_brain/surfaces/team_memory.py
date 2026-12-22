@@ -34,6 +34,14 @@ from morgan_brain.logging_setup import configure_logging
 from morgan_brain.memory.credentials import CredentialRefused
 from morgan_brain.memory.store.episodic import EventIdentityConflict
 from morgan_brain.models import Memory, MemoryQuery, OriginKind, Scope
+from morgan_brain.providers.factory import build_embedder
+from morgan_brain.team_handbook import (
+    MAX_CHUNKS,
+    HandbookEmbedding,
+    HandbookIndex,
+    HandbookSource,
+    load_handbooks,
+)
 
 Permission = Literal["read", "write"]
 SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}")
@@ -89,6 +97,8 @@ class _Config(_Strict):
     max_db_pages_per_space: PageBudget = 16_384
     spaces: list[str] = Field(min_length=1, max_length=128)
     agents: dict[str, _AgentConfig] = Field(min_length=1, max_length=256)
+    handbooks: dict[str, list[HandbookSource]] = Field(default_factory=dict, max_length=16)
+    handbook_embedding: HandbookEmbedding | None = None
 
 
 class _Remember(_Strict):
@@ -219,14 +229,59 @@ def _limit_database(conn: sqlite3.Connection, pages: int) -> None:
     conn.execute("PRAGMA journal_size_limit=1048576")
 
 
+def _handbook_indexes(config: _Config, spaces: frozenset[str]) -> dict[str, HandbookIndex]:
+    if not config.handbooks.keys() <= spaces:
+        raise ValueError("Handbooks must be assigned to an existing space")
+    if not config.handbooks and config.handbook_embedding is None:
+        return {}
+    if not config.handbooks or config.handbook_embedding is None:
+        raise ValueError("Handbook sources and a local embedding model must be configured together")
+    if (
+        any(not sources for sources in config.handbooks.values())
+        or sum(len(source.files) for sources in config.handbooks.values() for source in sources)
+        > 32
+    ):
+        raise ValueError("Configure between 1 and 32 total handbook files")
+    model = config.handbook_embedding
+    embedder = build_embedder(
+        _StoreSettings(
+            embedding_backend="provider",
+            embedding_endpoint=model.local_endpoint(),
+            embedding_model=model.model,
+            embedding_timeout_seconds=1.25,
+            embedding_retry_budget_seconds=2,
+            embedding_unreachable_budget_seconds=0.5,
+            embedding_retry_backoff_seconds=0.1,
+        ),
+        trust_env=False,
+        max_response_bytes=2 * 1024 * 1024,
+    )
+    indexes = {}
+    total = 0
+    for space, sources in config.handbooks.items():
+        chunks = load_handbooks(sources)
+        total += len(chunks)
+        if total > MAX_CHUNKS or not chunks:
+            raise ValueError("Handbook snapshot is empty or exceeds the total section limit")
+        indexes[space] = HandbookIndex(chunks, embedder)
+    return indexes
+
+
 class TeamMemory:
     def __init__(
-        self, root: Path, spaces: frozenset[str], agents: tuple[_Agent, ...], *, page_budget: int
+        self,
+        root: Path,
+        spaces: frozenset[str],
+        agents: tuple[_Agent, ...],
+        *,
+        page_budget: int,
+        handbooks: Mapping[str, HandbookIndex] | None = None,
     ) -> None:
         self.root = root
         self.spaces = spaces
         self._agents = agents
         self._page_budget = page_budget
+        self._handbooks = dict(handbooks or {})
 
     @classmethod
     def from_file(cls, path: Path, env: Mapping[str, str]) -> TeamMemory:
@@ -265,8 +320,15 @@ class TeamMemory:
                     {space: frozenset(permissions) for space, permissions in agent.grants.items()},
                 )
             )
+        handbooks = _handbook_indexes(config, spaces)
         _team_root(root)
-        return cls(root, spaces, tuple(agents), page_budget=config.max_db_pages_per_space)
+        return cls(
+            root,
+            spaces,
+            tuple(agents),
+            page_budget=config.max_db_pages_per_space,
+            handbooks=handbooks,
+        )
 
     def principal(self, header: str) -> _Agent | None:
         scheme, separator, candidate = header.partition(" ")
@@ -352,7 +414,7 @@ class TeamMemory:
             )
         finally:
             ctx.conn.close()
-        return {
+        response: dict[str, Any] = {
             "space": space,
             "memories": [
                 {
@@ -364,6 +426,12 @@ class TeamMemory:
                 for row in result.memories
             ],
         }
+        return response
+
+    async def recall_handbook(self, space: str, query: str, limit: int) -> dict[str, object] | None:
+        if (handbook := self._handbooks.get(space)) is None:
+            return None
+        return await handbook.search(query, limit, prepare_if_needed=True)
 
 
 def _reply(status: int, content: dict[str, Any]) -> JSONResponse:
@@ -407,7 +475,12 @@ async def _team_operation(
                     space, body.text, agent=agent, request_id=body.request_id
                 )
                 return _reply(201, saved)
-            return _reply(200, await service.recall(space, body.query, limit=body.limit))
+            response = await service.recall(space, body.query, limit=body.limit)
+        # The note database is closed and writers are no longer blocked.
+        handbook = await service.recall_handbook(space, body.query, body.limit)
+        if handbook is not None:
+            response["handbook"] = handbook
+        return _reply(200, response)
     except CredentialRefused:
         return _reply(400, {"error": "credential_refused"})
     except EventIdentityConflict:
@@ -464,6 +537,7 @@ class _TeamRoutes:
 
 def build_team_app(service: TeamMemory) -> Starlette:
     routes = _TeamRoutes(service)
+
     app = Starlette(
         routes=[
             Route("/v1/spaces/{space}/remember", routes.remember, methods=["POST"]),

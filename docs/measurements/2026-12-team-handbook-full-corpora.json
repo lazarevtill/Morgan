@@ -1,0 +1,134 @@
+{
+  "implementation_basis": "6e8ef795224e9e66034df73e42c1873989a9df46",
+  "measurement": "full public corpora, offline ranking; no service limit change",
+  "runs": [
+    {
+      "dataset": "arguana",
+      "archive_sha256": "cfdf79adce27a401b3cd3ea267903134dbfab2c6afeb95d7fe5724a00bf7557b",
+      "model": "paraphrase-MiniLM-L3-v2",
+      "model_sha256": "7b411e18f5974428b388be5667cf76d57c2a52968e1d6b0153a30a8ccfb34204",
+      "vocabulary_file_sha256": "a9576e4dadfe7f78f071a1c00ba6902cc83ec6ed7e9b590ee974950bd4d54393",
+      "documents": 8674,
+      "queries": 1406,
+      "qrels_outside_corpus": 5,
+      "lexical_build_seconds": 1.5956160839998574,
+      "embed_all_seconds": 41.92860746800011,
+      "modes": {
+        "bm25": {
+          "hit_at_1": 0.2233285917496444,
+          "hit_at_3": 0.4395448079658606,
+          "hit_at_10": 0.7105263157894737,
+          "ndcg_at_10": 0.447398553571879,
+          "recall_at_10": 0.7105263157894737,
+          "mrr_at_10": 0.3651250874935081,
+          "median_ranking_ms": 2.508906000002753
+        },
+        "hybrid": {
+          "hit_at_1": 0.23968705547652916,
+          "hit_at_3": 0.4822190611664296,
+          "hit_at_10": 0.7745376955903271,
+          "ndcg_at_10": 0.4850961040573684,
+          "recall_at_10": 0.7745376955903271,
+          "mrr_at_10": 0.39507580889159827,
+          "median_ranking_ms": 3.484206140601742
+        }
+      }
+    },
+    {
+      "dataset": "arguana",
+      "archive_sha256": "cfdf79adce27a401b3cd3ea267903134dbfab2c6afeb95d7fe5724a00bf7557b",
+      "model": "paraphrase-multilingual-MiniLM-L12-v2",
+      "model_sha256": "98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f",
+      "vocabulary_file_sha256": "2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8",
+      "documents": 8674,
+      "queries": 1406,
+      "qrels_outside_corpus": 5,
+      "lexical_build_seconds": 1.601265746000081,
+      "embed_all_seconds": 116.4037349749999,
+      "modes": {
+        "bm25": {
+          "hit_at_1": 0.2233285917496444,
+          "hit_at_3": 0.4395448079658606,
+          "hit_at_10": 0.7105263157894737,
+          "ndcg_at_10": 0.447398553571879,
+          "recall_at_10": 0.7105263157894737,
+          "mrr_at_10": 0.3651250874935081,
+          "median_ranking_ms": 1.5573975000506834
+        },
+        "hybrid": {
+          "hit_at_1": 0.2702702702702703,
+          "hit_at_3": 0.5256045519203414,
+          "hit_at_10": 0.8079658605974396,
+          "ndcg_at_10": 0.5193325695526616,
+          "recall_at_10": 0.8079658605974396,
+          "mrr_at_10": 0.4291381607171077,
+          "median_ranking_ms": 2.359173859421304
+        }
+      }
+    },
+    {
+      "dataset": "fiqa",
+      "archive_sha256": "32c7df99ed21252fdfb2cf3f5673502a8d245ee0c44c4a133570d92ce2b3ad02",
+      "model": "paraphrase-MiniLM-L3-v2",
+      "model_sha256": "7b411e18f5974428b388be5667cf76d57c2a52968e1d6b0153a30a8ccfb34204",
+      "vocabulary_file_sha256": "a9576e4dadfe7f78f071a1c00ba6902cc83ec6ed7e9b590ee974950bd4d54393",
+      "documents": 57638,
+      "queries": 648,
+      "lexical_build_seconds": 6.111429663000081,
+      "embed_all_seconds": 156.04367643799992,
+      "modes": {
+        "bm25": {
+          "hit_at_1": 0.2052469135802469,
+          "hit_at_3": 0.3132716049382716,
+          "hit_at_10": 0.46141975308641975,
+          "ndcg_at_10": 0.2206373422720039,
+          "recall_at_10": 0.2779786186036187,
+          "mrr_at_10": 0.2773497207524985,
+          "median_ranking_ms": 8.067311499985408
+        },
+        "hybrid": {
+          "hit_at_1": 0.20987654320987653,
+          "hit_at_3": 0.35648148148148145,
+          "hit_at_10": 0.5077160493827161,
+          "ndcg_at_10": 0.24064159620504502,
+          "recall_at_10": 0.3104632593058521,
+          "mrr_at_10": 0.3021127278071722,
+          "median_ranking_ms": 13.508484999874781
+        }
+      },
+      "qrels_outside_corpus": 0
+    },
+    {
+      "dataset": "fiqa",
+      "archive_sha256": "32c7df99ed21252fdfb2cf3f5673502a8d245ee0c44c4a133570d92ce2b3ad02",
+      "model": "paraphrase-multilingual-MiniLM-L12-v2",
+      "model_sha256": "98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f",
+      "documents": 57638,
+      "queries": 648,
+      "qrels_outside_corpus": 0,
+      "lexical_build_seconds": 8.322204243999977,
+      "embed_all_seconds": 359.3074661600001,
+      "modes": {
+        "bm25": {
+          "hit_at_1": 0.2052469135802469,
+          "hit_at_3": 0.3132716049382716,
+          "hit_at_10": 0.46141975308641975,
+          "ndcg_at_10": 0.2206373422720039,
+          "recall_at_10": 0.2779786186036187,
+          "mrr_at_10": 0.2773497207524985,
+          "median_ranking_ms": 7.468829499885032
+        },
+        "hybrid": {
+          "hit_at_1": 0.24691358024691357,
+          "hit_at_3": 0.37962962962962965,
+          "hit_at_10": 0.5246913580246914,
+          "ndcg_at_10": 0.26112202265303447,
+          "recall_at_10": 0.32612563191266913,
+          "mrr_at_10": 0.32711885165588866,
+          "median_ranking_ms": 13.087584406385133
+        }
+      },
+      "vocabulary_file_sha256": "2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8"
+    }
+  ]
+}

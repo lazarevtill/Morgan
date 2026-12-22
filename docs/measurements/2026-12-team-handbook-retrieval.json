@@ -1,0 +1,888 @@
+{
+  "date": "2026-12-22",
+  "probes": [
+    {
+      "name": "ticket-case",
+      "kind": "exact",
+      "query": "ops-142",
+      "expected": "ingress"
+    },
+    {
+      "name": "ticket-distractor",
+      "kind": "exact",
+      "query": "OPS-142 packet loss report obsolete gateway",
+      "expected": "ingress"
+    },
+    {
+      "name": "ticket-longer",
+      "kind": "exact",
+      "query": "OPS-1420",
+      "expected": "ingress-archive"
+    },
+    {
+      "name": "restore",
+      "kind": "literal",
+      "query": "rollback release marker",
+      "expected": "rollback"
+    },
+    {
+      "name": "expenses",
+      "kind": "literal",
+      "query": "itemized receipts",
+      "expected": "expenses"
+    },
+    {
+      "name": "handover",
+      "kind": "literal",
+      "query": "передача дежурства инциденты",
+      "expected": "handover"
+    },
+    {
+      "name": "deployment",
+      "kind": "paraphrase",
+      "query": "who can authorize a production rollout?",
+      "expected": "deploy"
+    },
+    {
+      "name": "undo",
+      "kind": "paraphrase",
+      "query": "undo a bad rollout",
+      "expected": "rollback"
+    },
+    {
+      "name": "replace-key",
+      "kind": "paraphrase",
+      "query": "how do I replace an API secret without downtime?",
+      "expected": "rotation"
+    },
+    {
+      "name": "db-failure",
+      "kind": "paraphrase",
+      "query": "how to bring back lost rows after a crash?",
+      "expected": "backup"
+    },
+    {
+      "name": "closures",
+      "kind": "paraphrase",
+      "query": "when is the company closed for vacation?",
+      "expected": "calendar"
+    },
+    {
+      "name": "review",
+      "kind": "paraphrase",
+      "query": "who must approve documentation changes?",
+      "expected": "branch"
+    },
+    {
+      "name": "language-ru-en",
+      "kind": "cross_language",
+      "query": "Как вернуть прошлый релиз?",
+      "expected": "rollback"
+    },
+    {
+      "name": "language-en-ru",
+      "kind": "cross_language",
+      "query": "What do I check when taking over on-call?",
+      "expected": "handover"
+    },
+    {
+      "name": "missing",
+      "kind": "unanswerable",
+      "query": "celestial telescope focal calibration",
+      "expected": null
+    },
+    {
+      "name": "near-miss",
+      "kind": "unanswerable",
+      "query": "how do I buy a cafeteria meal subscription?",
+      "expected": null
+    },
+    {
+      "name": "unknown-ticket",
+      "kind": "unanswerable",
+      "query": "OPS-8195",
+      "expected": null
+    },
+    {
+      "name": "missing-language",
+      "kind": "unanswerable",
+      "query": "Как оформить компенсацию за перелёт?",
+      "expected": null
+    }
+  ],
+  "runs": [
+    {
+      "model": "paraphrase-MiniLM-L3-v2",
+      "pages": 14,
+      "limit": 5,
+      "modes": {
+        "lexical_only": {
+          "overall": {
+            "answerable": 14,
+            "unanswerable": 4,
+            "hit_at_1": 6,
+            "hit_at_3": 6,
+            "mrr_at_5": 0.44642857142857145,
+            "false_returns": 1,
+            "median_ms": 0.013981499932924635
+          },
+          "by_kind": {
+            "cross_language": {
+              "answerable": 2,
+              "unanswerable": 0,
+              "hit_at_1": 0,
+              "hit_at_3": 0,
+              "mrr_at_5": 0.0,
+              "false_returns": 0,
+              "median_ms": 0.009844500027611502
+            },
+            "exact": {
+              "answerable": 3,
+              "unanswerable": 0,
+              "hit_at_1": 3,
+              "hit_at_3": 3,
+              "mrr_at_5": 1.0,
+              "false_returns": 0,
+              "median_ms": 0.03681499993035686
+            },
+            "literal": {
+              "answerable": 3,
+              "unanswerable": 0,
+              "hit_at_1": 3,
+              "hit_at_3": 3,
+              "mrr_at_5": 1.0,
+              "false_returns": 0,
+              "median_ms": 0.016054999832704198
+            },
+            "paraphrase": {
+              "answerable": 6,
+              "unanswerable": 0,
+              "hit_at_1": 0,
+              "hit_at_3": 0,
+              "mrr_at_5": 0.041666666666666664,
+              "false_returns": 0,
+              "median_ms": 0.012894500059701386
+            },
+            "unanswerable": {
+              "answerable": 0,
+              "unanswerable": 4,
+              "hit_at_1": 0,
+              "hit_at_3": 0,
+              "mrr_at_5": null,
+              "false_returns": 1,
+              "median_ms": 0.009423999927093973
+            }
+          },
+          "rows": {
+            "ticket-case": {
+              "matches": [
+                "ingress"
+              ],
+              "duration_ms": 0.0700959999448969
+            },
+            "ticket-distractor": {
+              "matches": [
+                "ingress",
+                "ingress-archive"
+              ],
+              "duration_ms": 0.03681499993035686
+            },
+            "ticket-longer": {
+              "matches": [
+                "ingress-archive"
+              ],
+              "duration_ms": 0.019118999716738472
+            },
+            "restore": {
+              "matches": [
+                "rollback",
+                "deploy"
+              ],
+              "duration_ms": 0.016806000076030614
+            },
+            "expenses": {
+              "matches": [
+                "expenses"
+              ],
+              "duration_ms": 0.013541000043915119
+            },
+            "handover": {
+              "matches": [
+                "handover"
+              ],
+              "duration_ms": 0.016054999832704198
+            },
+            "deployment": {
+              "matches": [
+                "parallel",
+                "rotation",
+                "backup"
+              ],
+              "duration_ms": 0.01442199982193415
+            },
+            "undo": {
+              "matches": [
+                "parallel",
+                "rotation",
+                "backup"
+              ],
+              "duration_ms": 0.011367000297468621
+            },
+            "replace-key": {
+              "matches": [],
+              "duration_ms": 0.010505999853194226
+            },
+            "db-failure": {
+              "matches": [
+                "region",
+                "parallel",
+                "rotation",
+                "backup"
+              ],
+              "duration_ms": 0.016676000086590648
+            },
+            "closures": {
+              "matches": [
+                "parallel",
+                "ingress",
+                "ingress-archive",
+                "rollback",
+                "cafe"
+              ],
+              "duration_ms": 0.02228399989689933
+            },
+            "review": {
+              "matches": [],
+              "duration_ms": 0.008513000011589611
+            },
+            "language-ru-en": {
+              "matches": [],
+              "duration_ms": 0.007270999958564062
+            },
+            "language-en-ru": {
+              "matches": [
+                "ingress"
+              ],
+              "duration_ms": 0.012418000096658943
+            },
+            "missing": {
+              "matches": [],
+              "duration_ms": 0.007060999905661447
+            },
+            "near-miss": {
+              "matches": [
+                "cafe",
+                "parallel",
+                "rotation",
+                "backup"
+              ],
+              "duration_ms": 0.014852000276732724
+            },
+            "unknown-ticket": {
+              "matches": [],
+              "duration_ms": 0.010395000117568998
+            },
+            "missing-language": {
+              "matches": [],
+              "duration_ms": 0.008452999736618949
+            }
+          }
+        },
+        "hybrid": {
+          "overall": {
+            "answerable": 14,
+            "unanswerable": 4,
+            "hit_at_1": 9,
+            "hit_at_3": 10,
+            "mrr_at_5": 0.6785714285714286,
+            "false_returns": 2,
+            "median_ms": 5.436035000229822
+          },
+          "by_kind": {
+            "cross_language": {
+              "answerable": 2,
+              "unanswerable": 0,
+              "hit_at_1": 0,
+              "hit_at_3": 0,
+              "mrr_at_5": 0.0,
+              "false_returns": 0,
+              "median_ms": 4.7020224999414495
+            },
+            "exact": {
+              "answerable": 3,
+              "unanswerable": 0,
+              "hit_at_1": 3,
+              "hit_at_3": 3,
+              "mrr_at_5": 1.0,
+              "false_returns": 0,
+              "median_ms": 5.852423000305862
+            },
+            "literal": {
+              "answerable": 3,
+              "unanswerable": 0,
+              "hit_at_1": 3,
+              "hit_at_3": 3,
+              "mrr_at_5": 1.0,
+              "false_returns": 0,
+              "median_ms": 5.488284999955795
+            },
+            "paraphrase": {
+              "answerable": 6,
+              "unanswerable": 0,
+              "hit_at_1": 3,
+              "hit_at_3": 4,
+              "mrr_at_5": 0.5833333333333334,
+              "false_returns": 0,
+              "median_ms": 5.002621000130603
+            },
+            "unanswerable": {
+              "answerable": 0,
+              "unanswerable": 4,
+              "hit_at_1": 0,
+              "hit_at_3": 0,
+              "mrr_at_5": null,
+              "false_returns": 2,
+              "median_ms": 4.900522500065563
+            }
+          },
+          "rows": {
+            "ticket-case": {
+              "matches": [
+                "ingress"
+              ],
+              "duration_ms": 7.077842999933637
+            },
+            "ticket-distractor": {
+              "matches": [
+                "ingress",
+                "ingress-archive",
+                "parallel",
+                "cafe",
+                "rollback"
+              ],
+              "duration_ms": 5.852423000305862
+            },
+            "ticket-longer": {
+              "matches": [
+                "ingress-archive"
+              ],
+              "duration_ms": 5.626532999940537
+            },
+            "restore": {
+              "matches": [
+                "rollback",
+                "deploy",
+                "ingress-archive"
+              ],
+              "duration_ms": 5.488284999955795
+            },
+            "expenses": {
+              "matches": [
+                "expenses",
+                "calendar"
+              ],
+              "duration_ms": 5.409555000369437
+            },
+            "handover": {
+              "matches": [
+                "handover",
+                "policies"
+              ],
+              "duration_ms": 11.119403999600763
+            },
+            "deployment": {
+              "matches": [
+                "rollback",
+                "parallel",
+                "rotation",
+                "branch",
+                "backup"
+              ],
+              "duration_ms": 5.555474999709986
+            },
+            "undo": {
+              "matches": [
+                "rollback",
+                "parallel",
+                "rotation",
+                "backup"
+              ],
+              "duration_ms": 5.462515000090207
+            },
+            "replace-key": {
+              "matches": [
+                "parallel",
+                "region"
+              ],
+              "duration_ms": 5.569692999870313
+            },
+            "db-failure": {
+              "matches": [
+                "parallel",
+                "backup",
+                "rollback",
+                "region",
+                "rotation"
+              ],
+              "duration_ms": 4.274883000107366
+            },
+            "closures": {
+              "matches": [
+                "calendar",
+                "parallel",
+                "ingress",
+                "ingress-archive",
+                "rollback"
+              ],
+              "duration_ms": 4.037143999994441
+            },
+            "review": {
+              "matches": [
+                "branch",
+                "expenses",
+                "rollback",
+                "calendar",
+                "rotation"
+              ],
+              "duration_ms": 4.5427270001709985
+            },
+            "language-ru-en": {
+              "matches": [
+                "handover",
+                "policies"
+              ],
+              "duration_ms": 4.6573999998145155
+            },
+            "language-en-ru": {
+              "matches": [
+                "rotation",
+                "ingress"
+              ],
+              "duration_ms": 4.7466450000683835
+            },
+            "missing": {
+              "matches": [],
+              "duration_ms": 10.388050000074145
+            },
+            "near-miss": {
+              "matches": [
+                "cafe",
+                "parallel",
+                "region",
+                "rotation",
+                "backup"
+              ],
+              "duration_ms": 4.762559000027977
+            },
+            "unknown-ticket": {
+              "matches": [],
+              "duration_ms": 4.389286000332504
+            },
+            "missing-language": {
+              "matches": [
+                "handover",
+                "policies"
+              ],
+              "duration_ms": 5.038486000103148
+            }
+          }
+        }
+      }
+    },
+    {
+      "model": "paraphrase-multilingual-MiniLM-L12-v2",
+      "pages": 14,
+      "limit": 5,
+      "modes": {
+        "lexical_only": {
+          "overall": {
+            "answerable": 14,
+            "unanswerable": 4,
+            "hit_at_1": 6,
+            "hit_at_3": 6,
+            "mrr_at_5": 0.44642857142857145,
+            "false_returns": 1,
+            "median_ms": 0.014040999758435646
+          },
+          "by_kind": {
+            "cross_language": {
+              "answerable": 2,
+              "unanswerable": 0,
+              "hit_at_1": 0,
+              "hit_at_3": 0,
+              "mrr_at_5": 0.0,
+              "false_returns": 0,
+              "median_ms": 0.00981000016508915
+            },
+            "exact": {
+              "answerable": 3,
+              "unanswerable": 0,
+              "hit_at_1": 3,
+              "hit_at_3": 3,
+              "mrr_at_5": 1.0,
+              "false_returns": 0,
+              "median_ms": 0.03711600038514007
+            },
+            "literal": {
+              "answerable": 3,
+              "unanswerable": 0,
+              "hit_at_1": 3,
+              "hit_at_3": 3,
+              "mrr_at_5": 1.0,
+              "false_returns": 0,
+              "median_ms": 0.01656499989621807
+            },
+            "paraphrase": {
+              "answerable": 6,
+              "unanswerable": 0,
+              "hit_at_1": 0,
+              "hit_at_3": 0,
+              "mrr_at_5": 0.041666666666666664,
+              "false_returns": 0,
+              "median_ms": 0.013229999922259594
+            },
+            "unanswerable": {
+              "answerable": 0,
+              "unanswerable": 4,
+              "hit_at_1": 0,
+              "hit_at_3": 0,
+              "mrr_at_5": null,
+              "false_returns": 1,
+              "median_ms": 0.00965449999057455
+            }
+          },
+          "rows": {
+            "ticket-case": {
+              "matches": [
+                "ingress"
+              ],
+              "duration_ms": 0.03678500024761888
+            },
+            "ticket-distractor": {
+              "matches": [
+                "ingress",
+                "ingress-archive"
+              ],
+              "duration_ms": 0.03711600038514007
+            },
+            "ticket-longer": {
+              "matches": [
+                "ingress-archive"
+              ],
+              "duration_ms": 0.037307000184227945
+            },
+            "restore": {
+              "matches": [
+                "rollback",
+                "deploy"
+              ],
+              "duration_ms": 0.017175999801111175
+            },
+            "expenses": {
+              "matches": [
+                "expenses"
+              ],
+              "duration_ms": 0.013179999768908601
+            },
+            "handover": {
+              "matches": [
+                "handover"
+              ],
+              "duration_ms": 0.01656499989621807
+            },
+            "deployment": {
+              "matches": [
+                "parallel",
+                "rotation",
+                "backup"
+              ],
+              "duration_ms": 0.015133000033529243
+            },
+            "undo": {
+              "matches": [
+                "parallel",
+                "rotation",
+                "backup"
+              ],
+              "duration_ms": 0.011326999810989946
+            },
+            "replace-key": {
+              "matches": [],
+              "duration_ms": 0.011246999747527298
+            },
+            "db-failure": {
+              "matches": [
+                "region",
+                "parallel",
+                "rotation",
+                "backup"
+              ],
+              "duration_ms": 0.017035999917425215
+            },
+            "closures": {
+              "matches": [
+                "parallel",
+                "ingress",
+                "ingress-archive",
+                "rollback",
+                "cafe"
+              ],
+              "duration_ms": 0.02247399970656261
+            },
+            "review": {
+              "matches": [],
+              "duration_ms": 0.008984000032796757
+            },
+            "language-ru-en": {
+              "matches": [],
+              "duration_ms": 0.007251000170072075
+            },
+            "language-en-ru": {
+              "matches": [
+                "ingress"
+              ],
+              "duration_ms": 0.012369000160106225
+            },
+            "missing": {
+              "matches": [],
+              "duration_ms": 0.007310999990295386
+            },
+            "near-miss": {
+              "matches": [
+                "cafe",
+                "parallel",
+                "rotation",
+                "backup"
+              ],
+              "duration_ms": 0.014901999747962691
+            },
+            "unknown-ticket": {
+              "matches": [],
+              "duration_ms": 0.010295999800291611
+            },
+            "missing-language": {
+              "matches": [],
+              "duration_ms": 0.009013000180857489
+            }
+          }
+        },
+        "hybrid": {
+          "overall": {
+            "answerable": 14,
+            "unanswerable": 4,
+            "hit_at_1": 8,
+            "hit_at_3": 12,
+            "mrr_at_5": 0.7202380952380952,
+            "false_returns": 2,
+            "median_ms": 6.234273999780271
+          },
+          "by_kind": {
+            "cross_language": {
+              "answerable": 2,
+              "unanswerable": 0,
+              "hit_at_1": 1,
+              "hit_at_3": 2,
+              "mrr_at_5": 0.75,
+              "false_returns": 0,
+              "median_ms": 6.05290099974809
+            },
+            "exact": {
+              "answerable": 3,
+              "unanswerable": 0,
+              "hit_at_1": 3,
+              "hit_at_3": 3,
+              "mrr_at_5": 1.0,
+              "false_returns": 0,
+              "median_ms": 7.095835000200168
+            },
+            "literal": {
+              "answerable": 3,
+              "unanswerable": 0,
+              "hit_at_1": 3,
+              "hit_at_3": 3,
+              "mrr_at_5": 1.0,
+              "false_returns": 0,
+              "median_ms": 6.261935999646084
+            },
+            "paraphrase": {
+              "answerable": 6,
+              "unanswerable": 0,
+              "hit_at_1": 1,
+              "hit_at_3": 4,
+              "mrr_at_5": 0.4305555555555556,
+              "false_returns": 0,
+              "median_ms": 6.26466500011702
+            },
+            "unanswerable": {
+              "answerable": 0,
+              "unanswerable": 4,
+              "hit_at_1": 0,
+              "hit_at_3": 0,
+              "mrr_at_5": null,
+              "false_returns": 2,
+              "median_ms": 6.305467499942097
+            }
+          },
+          "rows": {
+            "ticket-case": {
+              "matches": [
+                "ingress"
+              ],
+              "duration_ms": 11.674097999730293
+            },
+            "ticket-distractor": {
+              "matches": [
+                "ingress",
+                "ingress-archive",
+                "rollback",
+                "parallel",
+                "backup"
+              ],
+              "duration_ms": 7.095835000200168
+            },
+            "ticket-longer": {
+              "matches": [
+                "ingress-archive"
+              ],
+              "duration_ms": 5.869774000075267
+            },
+            "restore": {
+              "matches": [
+                "rollback",
+                "deploy",
+                "backup",
+                "ingress-archive",
+                "parallel"
+              ],
+              "duration_ms": 5.991598000036902
+            },
+            "expenses": {
+              "matches": [
+                "expenses",
+                "cafe",
+                "calendar",
+                "backup",
+                "handover"
+              ],
+              "duration_ms": 6.261935999646084
+            },
+            "handover": {
+              "matches": [
+                "handover",
+                "deploy",
+                "ingress-archive",
+                "policies",
+                "parallel"
+              ],
+              "duration_ms": 10.551602999839815
+            },
+            "deployment": {
+              "matches": [
+                "deploy",
+                "parallel",
+                "rotation",
+                "policies",
+                "backup"
+              ],
+              "duration_ms": 6.322718000319583
+            },
+            "undo": {
+              "matches": [
+                "parallel",
+                "rotation",
+                "backup",
+                "rollback",
+                "ingress-archive"
+              ],
+              "duration_ms": 6.042375000106404
+            },
+            "replace-key": {
+              "matches": [
+                "parallel",
+                "ingress-archive",
+                "backup",
+                "rollback"
+              ],
+              "duration_ms": 6.4853630001380225
+            },
+            "db-failure": {
+              "matches": [
+                "parallel",
+                "backup",
+                "rollback",
+                "region",
+                "rotation"
+              ],
+              "duration_ms": 6.2066119999144576
+            },
+            "closures": {
+              "matches": [
+                "cafe",
+                "rollback",
+                "calendar",
+                "deploy",
+                "parallel"
+              ],
+              "duration_ms": 6.677943999875424
+            },
+            "review": {
+              "matches": [
+                "policies",
+                "branch",
+                "handover",
+                "expenses",
+                "deploy"
+              ],
+              "duration_ms": 6.167684000047302
+            },
+            "language-ru-en": {
+              "matches": [
+                "rollback",
+                "backup",
+                "ingress-archive",
+                "parallel"
+              ],
+              "duration_ms": 6.005599999753031
+            },
+            "language-en-ru": {
+              "matches": [
+                "ingress",
+                "handover",
+                "policies",
+                "rollback",
+                "cafe"
+              ],
+              "duration_ms": 6.100201999743149
+            },
+            "missing": {
+              "matches": [],
+              "duration_ms": 12.497541999891837
+            },
+            "near-miss": {
+              "matches": [
+                "cafe",
+                "parallel",
+                "rotation",
+                "backup"
+              ],
+              "duration_ms": 6.477211999936117
+            },
+            "unknown-ticket": {
+              "matches": [],
+              "duration_ms": 5.587196999840671
+            },
+            "missing-language": {
+              "matches": [
+                "handover",
+                "expenses",
+                "cafe",
+                "deploy"
+              ],
+              "duration_ms": 6.133722999948077
+            }
+          }
+        }
+      }
+    }
+  ]
+}

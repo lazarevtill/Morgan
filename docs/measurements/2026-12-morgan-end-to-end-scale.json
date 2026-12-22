@@ -1,0 +1,86 @@
+{
+  "service_revision": "5ad6d6cf656bb1df88c7d2adf759f1642c50849a",
+  "team_http": {
+    "files": 32,
+    "chunks": 512,
+    "notes_committed": 1025,
+    "worker_threads": 8,
+    "cold_attempts": [
+      {
+        "mode": "lexical_only",
+        "ms": 4012.24
+      },
+      {
+        "mode": "hybrid",
+        "ms": 2513.08
+      }
+    ],
+    "recalls": {
+      "n": 64,
+      "median_ms": 52.68,
+      "p95_ms": 187.41,
+      "max_ms": 199.09,
+      "hybrid": 7,
+      "lexical_only": 57
+    },
+    "writes": {
+      "n": 1024,
+      "median_ms": 41.77,
+      "p95_ms": 61.23,
+      "max_ms": 135.84
+    },
+    "unrelated_agent": {
+      "read": 403,
+      "write": 403
+    },
+    "idempotent_receipt_and_restart": "passed",
+    "storage_files_bytes": 10235926
+  },
+  "core_cli_and_mcp": {
+    "sdk_seeded": 10000,
+    "stdio_written": 1,
+    "stdio_evidence_repetitions": 30,
+    "stdio_p50_ms": 3.18,
+    "seed_seconds": 12.69,
+    "forgotten": 8001,
+    "retained": 2000,
+    "restored": 10001,
+    "other_project_and_owner_filtered": true
+  },
+  "team_http_repeat": {
+    "files": 32,
+    "chunks": 512,
+    "notes_committed": 1025,
+    "worker_threads": 8,
+    "cold_attempts": [
+      {
+        "mode": "lexical_only",
+        "ms": 4006.9
+      },
+      {
+        "mode": "hybrid",
+        "ms": 432.9
+      }
+    ],
+    "recalls": {
+      "n": 64,
+      "median_ms": 41.32,
+      "p95_ms": 129.04,
+      "max_ms": 161.2,
+      "hybrid": 7,
+      "lexical_only": 57
+    },
+    "writes": {
+      "n": 1024,
+      "median_ms": 32.57,
+      "p95_ms": 45.31,
+      "max_ms": 76.94
+    },
+    "unrelated_agent": {
+      "read": 403,
+      "write": 403
+    },
+    "idempotent_receipt_and_restart": "passed",
+    "storage_files_bytes": 10235926
+  }
+}

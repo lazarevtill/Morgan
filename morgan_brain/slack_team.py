@@ -158,7 +158,27 @@ def _render_results(result: Mapping[str, object]) -> list[str]:
         excerpts.append(
             f"{index}. Agent: {writer} · ID: {identifier}{notice}\n{_excerpt(row['text'])}"
         )
+    if isinstance(handbook := result.get("handbook"), dict):
+        excerpts.extend(_render_handbook(handbook))
     return excerpts or ["No matching team memories."]
+
+
+def _render_handbook(handbook: Mapping[str, object]) -> list[str]:
+    found = handbook.get("matches")
+    if not isinstance(found, list):
+        raise TeamMemoryRequestError("Unexpected handbook response.")
+    mode = " (keyword only)" if handbook.get("mode") == "lexical_only" else ""
+    sections = []
+    for row in found[:3]:
+        if not isinstance(row, dict) or not isinstance(row.get("text"), str):
+            raise TeamMemoryRequestError("Unexpected handbook entry.")
+        citation = f"{row.get('path')}:{row.get('first_line')}-{row.get('last_line')}"
+        source = str(row.get("source", ""))[:48]
+        rev = str(row.get("commit", ""))[:12]
+        sections.append(
+            f"Handbook{mode}: {source} · {citation[:260]} @ {rev}\n{_excerpt(row['text'])}"
+        )
+    return sections
 
 
 def _private(respond: Callable[..., object], *, fallback: str, content: Sequence[str] = ()) -> None:
