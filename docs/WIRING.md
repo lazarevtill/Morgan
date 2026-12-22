@@ -69,7 +69,7 @@ MORGAN_EMBEDDING_DIM=1024
 | `MORGAN_DATA_DIR` | Memory directory; defaults to `~/.local/share/morgan`. |
 | `MORGAN_TEMPORAL_DB_URL` | Explicit SQLite URL; otherwise derived from the data directory. |
 | `MORGAN_SNAPSHOT_DIR` | Snapshot directory; otherwise `snapshots/` under the data directory. |
-| `MORGAN_RECALL_FLOOR_MARGIN` | Optional model-specific relevance threshold. |
+| `MORGAN_RECALL_FLOOR_MARGIN` | Optional model-specific relevance threshold; [calibrate it](DIAGNOSTICS.md#calibrate-the-relevance-floor). |
 | `MORGAN_EMBEDDING_BACKEND` | `provider` for semantic embeddings; `hash` for offline plumbing checks. |
 
 Without a separate embedding endpoint, embeddings go to the chat endpoint and use its key.
@@ -200,6 +200,12 @@ morgan-mcp --transport http
 HTTP defaults to loopback on port 8090. A non-loopback bind requires a real `MORGAN_API_KEY`.
 For client configuration, transport protection and explicit remote binding, see
 [operations](OPERATIONS.md#mcp-clients). No service is installed by these commands.
+
+`recall` and `facts` return bounded results over MCP. `recall` takes `top_k` 1 to 20 (default 8);
+`facts` takes `limit` 1 to 200 (default 50), newest recorded first, and reports `remaining`.
+A text over 800 characters is cut and marked `truncated: true`; `evidence` returns it whole.
+Records keep ID, project, source, author, dates, conflict and support state. CLI `--json`
+returns every field and the whole text.
 
 ## 7. Teach your agents: `morgan install-skill`
 

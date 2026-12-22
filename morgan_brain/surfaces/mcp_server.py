@@ -61,6 +61,7 @@ from morgan_brain.surfaces.cli.commands import (
     cmd_recall,
     cmd_remember,
 )
+from morgan_brain.surfaces.cli.payloads import compact_facts, compact_record
 from morgan_brain.surfaces.network import (
     api_key_is_configured,
     assert_safe_bind,
@@ -95,6 +96,16 @@ def _client_name(ctx: _ToolContext | None) -> str:
     # infers the chain down to ``clientInfo.name`` as ``Any`` even though it is a ``str`` at
     # runtime.
     return str(ctx.session.client_params.clientInfo.name)
+
+
+#: The most one call may bring into an agent's context.
+MAX_TOP_K = 20
+MAX_FACTS = 200
+
+
+def _require_within(name: str, value: int, most: int) -> None:
+    if not 1 <= value <= most:
+        raise ValueError(f"{name} must be between 1 and {most}, got {value}")
 
 
 class _SessionIds:
@@ -312,13 +323,15 @@ def build_server(settings: Settings | None = None) -> MorganMcpServer:
         they answered. Optional effective_at is a timezone-aware effective-time cutoff,
         not a knowledge-as-of-recorded-time snapshot. Returned revision metadata exposes
         eligible branch references even when only one branch ranks in the results."""
+        _require_within("top_k", top_k, MAX_TOP_K)
         args = argparse.Namespace(
             query=query,
             all_projects=all_projects,
             top_k=top_k,
             effective_at=effective_at,
         )
-        return await cmd_recall(args, settings, project or PERSONAL_PROJECT)
+        found = await cmd_recall(args, settings, project or PERSONAL_PROJECT)
+        return {**found, "results": [compact_record(record) for record in found["results"]]}
 
     async def inspect_context(
         ids: list[str],
@@ -360,10 +373,13 @@ def build_server(settings: Settings | None = None) -> MorganMcpServer:
         project: str | None = None,
         subject: str | None = None,
         all_projects: bool = False,
+        limit: int = 50,
     ) -> dict[str, Any]:
         """Currently-valid temporal facts for a project, optionally filtered by subject."""
+        _require_within("limit", limit, MAX_FACTS)
         args = argparse.Namespace(subject=subject, all_projects=all_projects)
-        return await cmd_facts(args, settings, project or PERSONAL_PROJECT)
+        found = await cmd_facts(args, settings, project or PERSONAL_PROJECT)
+        return compact_facts(found, limit=limit)
 
     async def forget(project: str | None = None, all_projects: bool = False) -> dict[str, Any]:
         """Cascading erasure of everything stored under a project -- the same honest report

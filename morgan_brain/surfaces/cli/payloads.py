@@ -62,6 +62,61 @@ def recall_result(outcome: RecallOutcome, *, project: str, all_projects: bool) -
     }
 
 
+#: What one record's text may take in an agent's context; ``evidence`` returns all of it.
+_COMPACT_CHARS = 800
+#: Every compact record carries these, so an absent author or date is seen to be absent.
+_COMPACT_ALWAYS = (
+    "id",
+    "project",
+    "kind",
+    "content",
+    "source",
+    "author_id",
+    "effective_at",
+    "recorded_at",
+)
+#: Carried only when they say something: a conflict, a support state, an unusual status.
+_COMPACT_WHEN_SET = (
+    "instruction_like",
+    "revises_event_ids",
+    "revision_state",
+    "support_state",
+    "support_event_ids",
+    "valid_from",
+    "valid_to",
+    "confidence",
+)
+_COMPACT_CONFLICT = ("eligible_leaf_ids", "eligible_leaf_count", "revision_truncated")
+
+
+def _cut(record: dict[str, Any], key: str) -> dict[str, Any]:
+    """*record* with a long *key* visibly cut: ``truncated`` is present only when it was."""
+    text = record[key]
+    if len(text) <= _COMPACT_CHARS:
+        return record
+    return {**record, key: text[:_COMPACT_CHARS], "truncated": True}
+
+
+def compact_record(record: dict[str, Any]) -> dict[str, Any]:
+    """One recalled record for an agent's context, from its full ``memory_to_dict`` form."""
+    compact = {key: record[key] for key in _COMPACT_ALWAYS}
+    compact |= {key: record[key] for key in _COMPACT_WHEN_SET if record[key]}
+    if record["revision_state"] == "conflicted":
+        compact |= {key: record[key] for key in _COMPACT_CONFLICT}
+    return _cut(compact, "content")
+
+
+def compact_facts(result: dict[str, Any], *, limit: int) -> dict[str, Any]:
+    """A ``facts`` result bounded to the *limit* most recently recorded, with a count of the
+    rest."""
+    newest = sorted(result["facts"], key=lambda f: f["recorded_at"] or "", reverse=True)
+    kept = [
+        _cut({key: value for key, value in fact.items() if value not in (None, [])}, "object")
+        for fact in newest[:limit]
+    ]
+    return {**result, "facts": kept, "remaining": len(newest) - len(kept)}
+
+
 def fact_to_dict(f: TemporalFact) -> dict[str, Any]:
     return {
         "id": f.id,
