@@ -103,7 +103,9 @@ Nothing embeds at open. A process's first embedding call carries the check
 (`CheckedEmbedder`): the five strings ride on the request that was being sent anyway, and the
 answer is compared with the recorded fingerprint. A model answering outside the tolerance is
 `EmbeddingSpaceMismatch`, named, never a silently wrong search, so a model of the same width
-is caught like one of another width. While no fingerprint is recorded, the same request
+is caught like one of another width. Every later answer is still checked for count, width,
+finite components and a nonzero length, and a failure ends the process's proof. While no
+fingerprint is recorded, the same request
 re-embeds a sample of stored memories, and the fingerprint is recorded only when their fresh
 vectors match the stored ones. `morgan migrate` makes the same check once its wave has
 committed.
