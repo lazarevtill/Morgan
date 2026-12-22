@@ -31,8 +31,6 @@ from morgan_brain.memory.knowledge.fact_ops import FactOp, FactOpBatch, FactOpKi
 from morgan_brain.memory.knowledge.surprise import keep_surprising
 from morgan_brain.models import (
     Memory,
-    MemoryKind,
-    MemoryQuery,
     MemorySource,
     Scope,
     TemporalFact,
@@ -277,26 +275,14 @@ class MemoryConsolidator:
     async def consolidate(self, user_id: str, *, project: str) -> list[FactOp]:
         """Orchestrate propose → apply for *user_id*, scoped to *project*.
 
-        Pulls recent episodics via the gate and current facts from the temporal
-        store, then runs propose + apply.
+        Reads the most recently recorded eligible episodics and the current facts, without an
+        embedding call, then runs propose + apply.
         """
         generation = self._gate.capture_erasure_generation()
-        # Capture before embedding awaits, then revalidate the exact source inputs.
-        recalled = await self._gate.recall(
-            MemoryQuery(user_id=user_id, project=project, text="", top_k=50)
-        )
-        # Filter to episodic kind only (fact_memories are also returned by recall).
-        episodics = [
-            m
-            for m in recalled.memories
-            if m.kind is MemoryKind.EPISODIC
-            and m.source in (MemorySource.USER_STATED, MemorySource.TOOL_OBSERVED)
-            and m.revision_state == "active"
-        ]
         inputs = await self._gate.capture_consolidation_basis(
             user_id=user_id,
             project=project,
-            event_ids=[event.id for event in episodics],
+            event_ids=self._gate.newest_consolidation_sources(user_id=user_id, project=project),
             generation=generation,
         )
         existing_facts = [fact for fact in inputs.facts if fact.predicate != CHECKPOINT_PREDICATE]

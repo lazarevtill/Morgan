@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import fcntl
 import hashlib
 import json
 import os
@@ -40,6 +39,7 @@ from morgan_brain.memory.continuation_context import ineligible
 from morgan_brain.memory.credentials import refuse_credentials
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.model_cycle import ModelCycle, managed_model
+from morgan_brain.posix_locks import fcntl
 from morgan_brain.providers.note_probe import ProbeFailure
 from morgan_brain.surfaces.cli.commands import cmd_remember
 from morgan_brain.surfaces.cli.proposal_review import Proposal, _read_note, _read_proposal

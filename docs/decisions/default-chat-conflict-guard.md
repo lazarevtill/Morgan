@@ -19,8 +19,7 @@ assistant memory is `agent_inferred` with reported author `morgan:conflict-guard
 model generated it. Normal generated answers retain `model:<configured model>` attribution.
 `Chat.ask` retains its string return. The per-call immutable `ask_with_provenance` result
 lets CLI/MCP report the program author and `model_used: null` for notices without shared state.
-Default nonconflict prompts/options and the strict answer contract retain their existing
-behavior.
+The strict answer contract retains its existing behavior.
 
 This is a conservative whole-turn guard: even an unrelated fork among recalled records blocks
 the answer. Morgan does not have reliable claim-to-question relevance validation in the default

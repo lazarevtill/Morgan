@@ -94,6 +94,43 @@ async def _record_the_repository(
         log.warning("project.not-recorded", project=project, error=str(exc))
 
 
+def _refuse_another_repository(
+    ctx: MemoryContext, settings: Settings, project: str, repository: Repository | None
+) -> None:
+    """Refuse a write that would mix two repositories whose folders share a name.
+
+    Before the write and any model call. What is already stored stays as it is: only the
+    owner can say which repository a memory belongs to. The message names neither repository,
+    whose paths and remotes are the owner's data.
+    """
+    if repository is None:
+        return
+    ctx.gate.require_writable()
+    recorded = ctx.gate.recorded_project(user_id=settings.owner_user_id, project=project)
+    if recorded is None or repository.is_recorded_as(remote=recorded.remote, root=recorded.root):
+        return
+    raise ValueError(
+        f"project {project!r} is recorded for another repository with the same folder name; "
+        "nothing was stored. Give this repository a name of its own with "
+        "MORGAN_PROJECT_IDS=ROOT=NAME, or pass --project"
+    )
+
+
+def _adopt_capture_context(
+    memory: Memory, captured: Memory, *, timed: bool, attributed: bool
+) -> None:
+    """Take from the stored event what a retry of it left out.
+
+    Retry capture context is historical metadata, not caller identity. The core still checks
+    every assertion field before accepting replay, so nothing the retry did state is replaced.
+    """
+    memory.cwd = captured.cwd
+    if memory.revises_event_ids and not timed:
+        memory.created_at = captured.created_at
+    if not attributed and not captured.author_id:
+        memory.author_id = ""
+
+
 async def cmd_remember(
     args: argparse.Namespace,
     settings: Settings,
@@ -104,7 +141,7 @@ async def cmd_remember(
     repository: Repository | None = None,
 ) -> dict[str, Any]:
     """*client* and *session_id* default to the CLI's own values; the MCP server passes its
-    caller's ``clientInfo.name`` and its own per-process session id instead.
+    caller's ``clientInfo.name`` and the MCP session's id instead.
 
     *project* is ``None`` exactly when the caller named none: an MCP call with no ``project``
     argument, or the CLI run outside a git repository (``surfaces.cli.__main__`` passes the
@@ -116,17 +153,22 @@ async def cmd_remember(
     project_defaulted = project is None
     resolved_project = project if project is not None else PERSONAL_PROJECT
     source = MemorySource(getattr(args, "source", "unknown"))
-    author_id = getattr(args, "author_id", "")
+    reported_author = getattr(args, "author_id", "")
+    # In the owner's own database an unattributed user statement is the owner's, so it can be
+    # corrected later. No other source has a default author, and the source has no default.
+    author_id = reported_author or (
+        settings.owner_user_id if source is MemorySource.USER_STATED else ""
+    )
     identity = event_identity(getattr(args, "event_id", None))
     effective_at = effective_time(getattr(args, "effective_at", None))
     parents = revision_parents(getattr(args, "revises_event_ids", None))
     if parents and (
-        source is MemorySource.UNKNOWN
-        or not isinstance(author_id, str)
-        or not author_id.strip()
-        or effective_at is None
+        source is MemorySource.UNKNOWN or not isinstance(author_id, str) or not author_id.strip()
     ):
-        raise ValueError("Corrections require known source, reported author and effective_at")
+        raise ValueError("Corrections require a known source and a reported author")
+    timed = effective_at is not None
+    if parents and effective_at is None:
+        effective_at = utcnow()
     event_fields: dict[str, Any] = {"revises_event_ids": parents}
     if identity is not None:
         event_fields["id"] = identity
@@ -134,6 +176,7 @@ async def cmd_remember(
         event_fields["created_at"] = effective_at
     ctx = build_memory_context(settings)
     try:
+        _refuse_another_repository(ctx, settings, resolved_project, repository)
         memory = Memory(
             user_id=settings.owner_user_id,
             project=resolved_project,
@@ -155,13 +198,13 @@ async def cmd_remember(
             if existing.records:
                 captured = existing.records[0]
                 if captured.origin_kind is OriginKind.REMEMBER and captured.client == client:
-                    # Retry capture context is historical metadata, not caller identity.
-                    # The core still checks every assertion field before accepting replay.
                     # Reviewed intake asserts its session digest as immutable provenance.
                     # Other capture clients keep treating the session as historical context.
                     if not getattr(args, "assert_session_id", False):
                         memory.session_id = captured.session_id
-                    memory.cwd = captured.cwd
+                    _adopt_capture_context(
+                        memory, captured, timed=timed, attributed=bool(reported_author)
+                    )
         memory_id = await ctx.gate.store(memory)
         stored_memory = await ctx.gate.get(memory_id, user_id=settings.owner_user_id)
         await _record_the_repository(ctx, settings, resolved_project, repository)
@@ -192,6 +235,9 @@ async def cmd_remember(
 
 async def cmd_recall(args: argparse.Namespace, settings: Settings, project: str) -> dict[str, Any]:
     effective_at = effective_time(getattr(args, "effective_at", None))
+    include_personal = getattr(args, "include_personal", False)
+    if include_personal and args.all_projects:
+        raise ValueError("include_personal adds one project; all_projects already covers it")
     ctx = build_memory_context(settings)
     try:
         outcome = await ctx.gate.recall(
@@ -201,6 +247,7 @@ async def cmd_recall(args: argparse.Namespace, settings: Settings, project: str)
                 all_projects=args.all_projects,
                 text=args.query,
                 top_k=args.top_k,
+                include_personal=include_personal,
                 effective_at=effective_at,
             )
         )
@@ -208,6 +255,8 @@ async def cmd_recall(args: argparse.Namespace, settings: Settings, project: str)
         ctx.conn.close()
     result = recall_result(outcome, project=project, all_projects=args.all_projects)
     result["effective_at"] = effective_at.isoformat() if effective_at else None
+    if include_personal:
+        result["include_personal"] = True
     return result
 
 
@@ -348,8 +397,11 @@ async def cmd_ask(
     repository: Repository | None = None,
 ) -> dict[str, Any]:
     """*client* and *session_id* default to the CLI's own values; the MCP server passes its
-    caller's ``clientInfo.name`` and its own per-process session id instead -- the same
-    convention ``cmd_remember`` uses, and so is *repository* (``_record_the_repository``)."""
+    caller's ``clientInfo.name`` and the MCP session's id instead -- the same convention
+    ``cmd_remember`` uses, and so is *repository* (``_record_the_repository``).
+
+    *session_id* also names the conversation whose earlier turns reach the model. The CLI has
+    none, so every ``morgan ask`` in a project continues that project's one CLI conversation."""
     source = MemorySource(getattr(args, "source", "unknown"))
     author_id = getattr(args, "author_id", "")
     strict_context = getattr(args, "strict_context", False)
@@ -360,6 +412,7 @@ async def cmd_ask(
         raise StrictContextError("token_counter_unavailable")
     ctx = build_app_context(settings)
     try:
+        _refuse_another_repository(ctx, settings, project, repository)
         detailed = None
         if strict_context:
             detailed = await ctx.chat.ask_evidence(
@@ -367,6 +420,7 @@ async def cmd_ask(
                     user_id=settings.owner_user_id,
                     project=project,
                     text=args.text,
+                    session_id=session_id or None,
                     caller_client=client,
                     caller_session_id=session_id,
                     source=source,
@@ -380,6 +434,7 @@ async def cmd_ask(
                     user_id=settings.owner_user_id,
                     project=project,
                     text=args.text,
+                    session_id=session_id or None,
                     caller_client=client,
                     caller_session_id=session_id,
                     source=source,
@@ -440,6 +495,7 @@ async def cmd_consolidate(
             ]
         else:
             projects = [project]
+        _refuse_another_repository(ctx, settings, project, repository)
         applied: dict[str, list[dict[str, Any]]] = {}
         for p in projects:
             ops = await ctx.consolidator.consolidate(settings.owner_user_id, project=p)

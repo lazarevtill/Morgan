@@ -19,9 +19,10 @@ Optional planning and task workflows use separate journals and require explicit 
 
 The CLI derives the project from the enclosing Git repository, or uses `personal` outside one.
 MCP cannot infer the client's repository. Pass the intended project explicitly: an omitted
-project uses `personal`, including for the destructive `forget` tool.
-`--all-projects` enables cross-project reads where supported. Two repositories with the same
-folder name share a project unless the caller chooses distinct names.
+project uses `personal`, and the destructive `forget` tool refuses to run without one.
+`--include-personal` adds personal memory to a project's recall; `--all-projects` enables
+cross-project reads where supported. A CLI write from a second repository with the same folder
+name is refused until you [name it](docs/WIRING.md#5-the-cli).
 
 ## Local development quick start
 
@@ -38,6 +39,9 @@ mkdir -p "$config_dir"
 test -e "$config_dir/.env" || cp .env.example "$config_dir/.env"
 ```
 
+On native Windows, activate with `.venv\Scripts\activate`. The `morgan` CLI and `morgan-mcp` run
+there; the optional task, note, planning and owner workflows need macOS or Linux and say so.
+
 Edit that file before running Morgan. Set the endpoint URLs, served model IDs and embedding
 dimension to match your server. Separate chat and embedding servers require
 `MORGAN_EMBEDDING_ENDPOINT`. See [configuration and model setup](docs/WIRING.md).
@@ -49,10 +53,19 @@ morgan recall "Which database does the demo use?" --project demo
 morgan evidence SOURCE_ID --project demo --json
 ```
 
-Replace `SOURCE_ID` with the ID returned by `remember`. Capture and recall call the embedding
-endpoint. `evidence` reads an existing database without model calls. To start without a model
-server, set `MORGAN_EMBEDDING_BACKEND=none`: recall then matches words, and `morgan reembed`
-adds semantic search once a model is configured.
+Replace `SOURCE_ID` with the ID returned by `remember`. When the statement changes, correct it
+instead of storing a second one, which would leave the first current:
+
+```bash
+morgan remember "The demo uses SQLite" --project demo --source user_stated \
+  --revises-event-id SOURCE_ID
+```
+
+Recall then returns the new statement, and `evidence` still reads the old one. See
+[corrections](docs/REVISION_CLIENT.md). Capture and recall call the embedding endpoint.
+`evidence` reads an existing database without model calls. To start without a model server, set
+`MORGAN_EMBEDDING_BACKEND=none`: recall then matches words, and `morgan reembed` adds semantic
+search once a model is configured.
 
 The default database is `~/.local/share/morgan/morgan.db`. An editable installation follows
 checkout changes. For a deployed pilot, build a [pinned runtime](docs/decisions/pinned-runtime.md)
@@ -85,7 +98,7 @@ Configure your client to launch the installed executable. With the virtual envir
 ```
 
 Replace the executable path with your installation. Pass the intended project on each call;
-omitting it selects `personal`, including for `forget`.
+omitting it selects `personal`, except for `forget`, which refuses.
 For HTTP authentication and remote access, see [operations](docs/OPERATIONS.md).
 `morgan install-skill` previews and installs usage guidance for supported local coding agents.
 

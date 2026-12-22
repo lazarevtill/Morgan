@@ -7,7 +7,6 @@ against code running as that account. All cooperating runners must use the works
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import hashlib
 import json
 import os
@@ -23,6 +22,7 @@ from uuid import uuid4
 
 from morgan_brain.local_recurrence import Occurrence
 from morgan_brain.local_worker_state import RunObservation
+from morgan_brain.posix_locks import fcntl
 from morgan_brain.task_batches import TaskPermissionDenied, TaskPermissions, TaskPermit
 from morgan_brain.task_receipts import (
     ReceiptAccess,

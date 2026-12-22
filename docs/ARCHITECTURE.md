@@ -70,14 +70,16 @@ that an answer is true or that all relevant evidence was retrieved.
    (`recall/floor.py`), before anything else is gathered: recall declines unless the best one
    stands that far above the background the same query pulled up, or an exact entity match
    lands on a memory the vector search ranked in its top k. A decline returns nothing, facts
-   included. Fewer than five vector hits are no background to judge against, so they go on
-   unjudged. Without a floor, eligible results are returned without that relevance check.
+   included. The floor compares at least five vector hits whatever the requested k. A scope
+   holding fewer has no background to judge against, so its hits go on unjudged. Without a floor,
+   eligible results are returned without that relevance check.
 3. FTS5 search returns its top 2k over the same scope, and reciprocal rank fusion merges the
    two rankings. The entity index is not a third: a stored name is in the memory's text,
    which the keyword search already matches.
-4. Currently-valid facts for the project are placed first, but budgeted: episodics keep half
-   the window whenever they have hits, and the facts that survive a narrow budget are the
-   ones the query mentions. Facts fill the whole window only when little else came back.
+4. Currently-valid facts that share a content word with the query are placed first, best match
+   first. Function words do not count, and a word of four letters or more matches one it begins.
+   Facts have no vectors, so a fact stated in other words than the question is not placed; its
+   source memory can be. Episodics keep half the window whenever they have hits.
 
 Recall returns a `RecallOutcome`: the memories, `abstained`, and a `reason`, which the CLI's
 `--json`, the MCP result and the `recall.done` log line all carry. An empty result is
@@ -114,7 +116,9 @@ Nothing embeds at open. A process's first embedding call carries the check
 (`CheckedEmbedder`): the five strings ride on the request that was being sent anyway, and the
 answer is compared with the recorded fingerprint. A model answering outside the tolerance is
 `EmbeddingSpaceMismatch`, named, never a silently wrong search, so a model of the same width
-is caught like one of another width. While no fingerprint is recorded, the same request
+is caught like one of another width. Every later answer is still checked for count, width,
+finite components and a nonzero length, and a failure ends the process's proof. While no
+fingerprint is recorded, the same request
 re-embeds a sample of stored memories, and the fingerprint is recorded only when their fresh
 vectors match the stored ones. `morgan migrate` makes the same check once its wave has
 committed.
@@ -160,7 +164,8 @@ Preparation records the source/fact basis; application revalidates it under the 
 A correction, conflicting update or forget invalidates stale proposals. See the
 [preparation-basis contract](decisions/0012-consolidation-preparation-basis.md).
 
-Episodics read through recall, minus those current facts already cover → the model proposes
+The 50 most recently recorded eligible episodics, read without an embedding call, minus those
+current facts already cover → the model proposes
 fact operations as JSON validated against `FactOpBatch` → applied through the gate, in one
 write transaction that re-reads the current facts first, so two runs at once see each other's
 result. UPDATE closes the old interval and opens a new one (`valid_to`, `superseded_by`);

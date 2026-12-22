@@ -110,6 +110,8 @@ come in" are answered by the directory names.
 - `models.py` — the domain models. Everything that persists is `user_id`- and
   `project`-keyed. `Memory` carries a `MemorySource`; `TemporalFact` carries
   `valid_from`/`valid_to`/`superseded_by`.
+- `posix_locks.py` — the one import of `fcntl`, for the optional workflows. The CLI and
+  `morgan-mcp` start without it, on native Windows too.
 - `logging_setup.py` — process output. stdout is UTF-8 because the protocols on it are; logs
   go to stderr. One call per entrypoint.
 - `composition.py` — opens the database and wires the above. `build_memory_context` needs no
@@ -221,11 +223,18 @@ come in" are answered by the directory names.
   supersession is assembled deterministically
   (`docs/decisions/0001-fact-key-and-forget-reach.md`). Author/scope metadata does not yet
   partition fact timelines; source-protection checks are a separate safeguard.
-- **Facts share the recall budget with episodics.** At `top_k >= 2`, recall reserves slots
+- **Facts share the recall budget with episodics.** Only a fact that shares a content word with
+  the query is placed, best match first (`knowledge/extract.py::shared_words`); a fact stated in
+  other words than the question is not. At `top_k >= 2`, recall reserves slots
   for matching episodics. At `top_k=1`, integer rounding leaves no episodic reservation and a
   fact can fill the only slot.
 - **Actor attribution.** Every memory records its `MemorySource`. The reply to `ask` is
-  stored as `agent_inferred`; never treat an inference as a user statement.
+  stored as `agent_inferred`; never treat an inference as a user statement. A `user_stated`
+  `remember` that names no author records the owner, and only another `user_stated` event can
+  correct it. No other source gets a default author.
+- **Stored text never enters a system message.** Default and strict chat render memories and
+  history through `app/strict_context.py::render_messages`, as untrusted JSON beside a constant
+  instruction. Each MCP session has its own transcript; the CLI continues one per project.
 - **One embedding space is active, and it is fingerprinted.** `embedding_spaces` records
   model, width, prefixes and the vectors of five fixed strings; a model that answers outside
   the measured tolerance of that fingerprint is a named error, never a silently wrong search. A
@@ -255,7 +264,9 @@ come in" are answered by the directory names.
 - **A project is a repository.** The CLI names it after the enclosing git repository; a linked
   worktree belongs to the repository it was created from, a submodule is its own. Outside one,
   the project is `personal`. One resolution answers the name and the repository together, so
-  the two can never come from different checkouts.
+  the two can never come from different checkouts. `MORGAN_PROJECT_IDS` gives a repository root
+  another name, and a write from a repository the project is not recorded for is refused before
+  the write and before any model call.
 - **Every project written to has a row, and a CLI write from inside a repository says what
   that repository is.** A memory, a fact and a turn of session history each register their
   project in `projects` in their own write transaction (`INSERT OR IGNORE`, `unclassified`),
@@ -295,10 +306,10 @@ task journals remain outside it. See `docs/decisions/credential-admission.md`.
   Qwen3-Embedding-0.6B is recorded in the real-archive fit preserved in
   `docs/measurements/historical-retrieval-summary.md`. Its raw run artifacts were not located
   in this repository. Other models are unmeasured.
-- `consolidate` reads a project's episodics with `recall(text="", top_k=50)`: the memories
-  nearest an empty query's embedding, not the most recent, and fewer than 50 when the project
-  holds facts, which take up to half of those places. With `MORGAN_RECALL_FLOOR_MARGIN` set,
-  the floor can decline that query, and consolidate then has nothing to read.
+- `consolidate` reads the 50 most recently recorded eligible sources of a project (active
+  `user_stated` or `tool_observed` episodics, conflicts excluded) without an embedding call, and
+  shows the model at most 30 of them. An older source that no run has covered is not reached
+  while 50 newer ones exist.
 - The import canary catches a model that is still answering wrong when a check runs; a single
   transient wrong vector between two checks passes it. Suspect memories stay stored, a re-run
   of the import skips them, and `doctor --vectors` samples rather than checks every row.
@@ -312,11 +323,12 @@ task journals remain outside it. See `docs/decisions/credential-admission.md`.
   is not applied, and `include`/`includeIf` files are not followed. A work host reached only
   through a rewrite is classified by the URL as written, and a remote declared in an included
   file is not seen at all, leaving the project `unclassified`.
-- `projects` is keyed by the project's name, and a project is named after its folder, so two
-  checkouts called the same thing share one row: each CLI write from either rewrites the
-  other's classification, remote and root. Nothing acts on the label yet, and recall
-  and consolidation are unaffected -- they are keyed by that same name, so the two checkouts
-  share their memories as well.
+- `projects` is keyed by the project's name, and a project is named after its folder. A CLI
+  write from a repository with another root and another remote than the recorded one is refused
+  before anything is stored; `MORGAN_PROJECT_IDS` (`ROOT=NAME`) names the second repository's
+  project. A read is not checked, `morgan-mcp` never sees a checkout, and a project whose
+  repository was never recorded takes the first one that writes to it. Data that two
+  repositories already share is not split.
 - A project written to only through `morgan-mcp` has a row and stays `unclassified`. The
   server may run on another machine than the client, so it never sees the repository a call
   came from, and its `project` argument is a name, not a checkout. The classification, remote

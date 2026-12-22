@@ -16,11 +16,25 @@ MCP `remember` accepts optional `event_id`, `effective_at` (timezone-aware ISO s
 `--revises-event-id` to name multiple parents explicitly. `recall` and `evidence` accept
 the same optional effective-time cutoff. An empty parent list is an independent assertion.
 Invalid IDs, naive timestamps, unknown correction source, or missing reported author are
-refused before opening the database or preparing embeddings.
+refused before opening the database or preparing embeddings. A correction without
+`effective_at` takes effect when it is stored.
+
+A `user_stated` memory stored without an author records the configured owner
+(`MORGAN_OWNER_USER_ID`) as its author, so the shortest correction names only its parent:
+
+```sh
+morgan remember "I prefer PostgreSQL" --source user_stated            # prints the stored ID
+morgan remember "I prefer SQLite" --source user_stated --revises-event-id STORED_ID
+```
+
+No other source has a default author, and the source itself has no default. `ask` input keeps
+the author it was given.
 
 Parents must already be stored in the same owner/context/source/author/scope and revision
-family, except that a `shared` event may be revised by any reported author; effective time
-cannot precede them. Unknown legacy attribution requires a new independent assertion.
+family, with two author exceptions: a `shared` event may be revised by any reported author, and a stored
+`user_stated` event that names no author may be revised by any attributed `user_stated`
+correction of the same owner. Effective time cannot precede the parents. An inference never
+revises a user statement. An event of unknown source requires a new independent assertion.
 Reusing an event ID with identical source content is an idempotent
 retry. Changing source content or parents under an existing ID is refused. Server-derived
 recorded time and revision root are not client permissions or editable history.

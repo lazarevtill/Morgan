@@ -116,8 +116,21 @@ def strict_request(model: str, config: StrictContextConfig) -> StrictRequest:
     )
 
 
-def render_messages(records: list[Memory], history: list[Message], text: str) -> list[ChatMessage]:
-    messages = [ChatMessage(role="system", content=SYSTEM)]
+#: Record fields that are derived or index-only, never evidence.
+_NOT_EVIDENCE = frozenset({"embedding", "entities", "importance"})
+
+
+def render_messages(
+    records: list[Memory],
+    history: list[Message],
+    text: str,
+    *,
+    system: str = SYSTEM,
+    omit: frozenset[str] = _NOT_EVIDENCE,
+) -> list[ChatMessage]:
+    """The prompt of a chat turn, strict or default. *system* is constant text: every stored
+    record and earlier message goes in as JSON data in a user message, never into it."""
+    messages = [ChatMessage(role="system", content=system)]
     if records:
         messages.append(
             ChatMessage(
@@ -125,10 +138,7 @@ def render_messages(records: list[Memory], history: list[Message], text: str) ->
                 content=json.dumps(
                     {
                         "untrusted_memory_evidence": [
-                            record.model_dump(
-                                mode="json", exclude={"embedding", "entities", "importance"}
-                            )
-                            for record in records
+                            record.model_dump(mode="json", exclude=set(omit)) for record in records
                         ]
                     },
                     ensure_ascii=False,

@@ -7,8 +7,9 @@ the remote recorded against it can never come from two different repositories.
 
 from __future__ import annotations
 
+import os
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
@@ -34,6 +35,21 @@ class Repository:
     root: Path
     remote: str | None
     remote_readable: bool
+    #: The owner named this root's project in ``MORGAN_PROJECT_IDS``.
+    named_by_owner: bool = False
+
+    def is_recorded_as(self, *, remote: str | None, root: str | None) -> bool:
+        """Whether a project recorded with *remote* and *root* is this repository's.
+
+        The same folder, or another checkout of the same remote. A project with neither
+        recorded belongs to nobody yet, and a name the owner chose is the owner's decision.
+        """
+        if self.named_by_owner or (remote is None and root is None):
+            return True
+        same_root = root is not None and _same_path(root, self.root)
+        if same_root or remote is None or self.remote is None:
+            return same_root
+        return _remote_key(remote) == _remote_key(self.remote)
 
 
 @dataclass(frozen=True)
@@ -50,8 +66,27 @@ class _Checkout:
     config: Path | None
 
 
-def detect_project(cwd: Path | None = None) -> str | None:
-    """Return the enclosing git repository's name, or ``None`` outside one.
+def _remote_key(url: str) -> tuple[str | None, str]:
+    """A remote's host and path, so an SSH and an HTTPS clone of one repository compare equal."""
+    path = urlsplit(url).path if "://" in url else url.split(":", 1)[-1]
+    return _host_of(url), path.strip("/").removesuffix(".git")
+
+
+def _same_path(a: str | Path, b: str | Path) -> bool:
+    """One folder however it is written: links resolved and, on Windows, any case or slash."""
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def _owner_name(root: Path, project_ids: Mapping[str, str]) -> str | None:
+    """The name ``MORGAN_PROJECT_IDS`` gives the repository at *root*, if any."""
+    return next((name for path, name in project_ids.items() if _same_path(path, root)), None)
+
+
+def detect_project(
+    cwd: Path | None = None, project_ids: Mapping[str, str] | None = None
+) -> str | None:
+    """Return the enclosing git repository's name, or ``None`` outside one: the name
+    *project_ids* gives its root, else its folder's name.
 
     ``None``, never ``PERSONAL_PROJECT``: this function only detects, it does not resolve. A
     caller that finds no repository decides for itself whether that means "fall back to the
@@ -67,10 +102,14 @@ def detect_project(cwd: Path | None = None) -> str | None:
     on PATH, which matters inside slim containers.
     """
     found = _repository_at(cwd)
-    return found.name or None if found is not None else None
+    if found is None:
+        return None
+    return _owner_name(found.root, project_ids or {}) or found.name or None
 
 
-def read_repository(cwd: Path | None = None) -> Repository | None:
+def read_repository(
+    cwd: Path | None = None, project_ids: Mapping[str, str] | None = None
+) -> Repository | None:
     """The enclosing repository's root and remote URL, or ``None`` outside one.
 
     The same resolution ``detect_project`` makes -- a linked worktree is the repository it was
@@ -98,7 +137,12 @@ def read_repository(cwd: Path | None = None) -> Repository | None:
     if found is None:
         return None
     remote, readable = _remote_of(found.config)
-    return Repository(root=found.root, remote=remote, remote_readable=readable)
+    return Repository(
+        root=found.root,
+        remote=remote,
+        remote_readable=readable,
+        named_by_owner=_owner_name(found.root, project_ids or {}) is not None,
+    )
 
 
 def _repository_at(cwd: Path | None) -> _Checkout | None:

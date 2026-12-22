@@ -403,7 +403,7 @@ async def test_colliding_session_keys_do_not_leak_foreign_history_into_native_pr
             user_id="foo", session_id="bar:baz", project="personal", text="Synthetic current input"
         )
         assert not any("foreign private" in message.content for message in client.messages)
-        assert any(message.content == "Synthetic own earlier turn" for message in client.messages)
+        assert any("Synthetic own earlier turn" in message.content for message in client.messages)
         rows = conn.execute(
             "SELECT user_id FROM session_history ORDER BY id DESC LIMIT 2"
         ).fetchall()

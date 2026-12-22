@@ -29,8 +29,8 @@ claude mcp add -s user morgan -- morgan-mcp --transport stdio
 ```
 
 Registration scope controls where Claude Code sees the server. It does not select Morgan's
-memory project. Pass the intended project on each tool call; omitting it selects `personal`,
-including for `forget`, which erases that scope after taking its undo snapshot.
+memory project. Pass the intended project on each tool call; omitting it selects `personal`.
+`forget` refuses a call that names no scope; it takes an undo snapshot before it erases one.
 
 ### Remote HTTP
 

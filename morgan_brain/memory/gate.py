@@ -29,6 +29,7 @@ from morgan_brain.memory.continuation_context import assemble, validate_request
 from morgan_brain.memory.knowledge.basis import ConsolidationBasis, ConsolidationInput
 from morgan_brain.memory.migrations import DatabaseNeedsMigration
 from morgan_brain.memory.store.history import SessionHistoryStore
+from morgan_brain.memory.store.projects import Project
 from morgan_brain.models import (
     PERSONAL_PROJECT,
     Memory,
@@ -252,6 +253,11 @@ class MemoryGate:
         """
         await self._store.check_embedding_space()
 
+    def newest_consolidation_sources(self, *, user_id: str, project: str) -> list[str]:
+        """The IDs of the newest sources ``capture_consolidation_basis`` accepts."""
+        self._require_scope(user_id, project)
+        return self._store.newest_consolidation_sources(user_id=user_id, project=project)
+
     async def capture_consolidation_basis(
         self, *, user_id: str, project: str, event_ids: list[str], generation: int
     ) -> ConsolidationInput:
@@ -393,6 +399,12 @@ class MemoryGate:
     async def distinct_projects(self, user_id: str) -> list[str]:
         self._require_scope(user_id)
         return await self._store.distinct_projects(user_id)
+
+    def recorded_project(self, *, user_id: str, project: str) -> Project | None:
+        """What is recorded about *project*'s repository, or ``None`` when nothing was ever
+        written under it. Like ``record_project``, *user_id* scopes the caller, not the row."""
+        self._require_scope(user_id, project)
+        return self._store.recorded_project(project)
 
     async def consolidate_enabled(self, *, user_id: str, project: str) -> bool:
         """Whether ``consolidate --all-projects`` reaches *project*: ``False`` only when its

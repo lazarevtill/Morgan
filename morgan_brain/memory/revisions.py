@@ -9,11 +9,20 @@ from datetime import UTC, datetime, timedelta
 from morgan_brain.memory.store.episodic import EpisodicStore
 from morgan_brain.models import Memory, MemoryKind, MemorySource, MemoryStatus, Scope, TemporalFact
 
+#: What a caller can do about the refusals a correct-looking correction runs into.
+_HINTS = {
+    "revision_actor_boundary": "a correction needs the corrected event's own source and "
+    "author_id; read them with evidence",
+    "revision_parent_unavailable": "revises_event_ids must name stored source events of the "
+    "same project; for a fact, name its support_event_ids",
+    "revision_effective_time": "a correction cannot take effect before the event it corrects",
+}
+
 
 class RevisionError(ValueError):
     def __init__(self, reason: str) -> None:
         self.reason = reason
-        super().__init__(reason)
+        super().__init__(f"{reason}: {_HINTS[reason]}" if reason in _HINTS else reason)
 
 
 def instant(value: datetime) -> datetime:
@@ -46,9 +55,15 @@ class EventCandidates:
     params: tuple[object, ...]
 
 
-def _revisers(event: Memory) -> tuple[MemorySource, Scope, str | None]:
-    # A shared event belongs to its project, so any reported author may revise it.
-    return event.source, event.scope, None if event.scope is Scope.SHARED else event.author_id
+def _may_revise(parent: Memory, child: Memory) -> bool:
+    """Whether *child* reports an actor that can correct *parent*: the same source and scope,
+    so an inference never revises a user statement, and the same reported author."""
+    if (parent.source, parent.scope) != (child.source, child.scope):
+        return False
+    # A shared event belongs to its project, so any reported author may revise it. A private
+    # user statement that names nobody is its owner's: a correction contradicts no author.
+    unattributed = parent.source is MemorySource.USER_STATED and not parent.author_id.strip()
+    return parent.scope is Scope.SHARED or unattributed or parent.author_id == child.author_id
 
 
 class RevisionResolver:
@@ -62,23 +77,28 @@ class RevisionResolver:
         conn.create_function("morgan_effective_us", 1, _effective_us, deterministic=True)
         self._columns = {row["name"] for row in conn.execute("PRAGMA table_info(memories)")}
 
-    def ranked_candidates(self, *, user_id: str, project: str | None) -> EventCandidates:
-        """Select eligible IDs inside SQLite before KNN/FTS limits, never source text."""
+    def ranked_candidates(
+        self, *, user_id: str, project: str | None, beside: str | None = None
+    ) -> EventCandidates:
+        """Select eligible IDs inside SQLite before KNN/FTS limits, never source text.
+
+        *project* and, when given, *beside* are the only projects reached; no *project*
+        reaches every one of the user's."""
         sql = """
             SELECT candidate.id FROM memories AS candidate
-            WHERE candidate.user_id=? AND (? IS NULL OR candidate.project=?)
+            WHERE candidate.user_id=? AND (? IS NULL OR candidate.project IN (?, ?))
             AND (candidate.created_at IS NULL OR
                 morgan_effective_us(candidate.created_at)<=?)
         """
         cutoff_us = (self.at - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1)
-        params: tuple[object, ...] = (user_id, project, project, cutoff_us)
+        params: tuple[object, ...] = (user_id, project, project, beside, cutoff_us)
         if "status" in self._columns:
             sql += " AND candidate.status='stored'"
         if "revision_root_id" in self._columns:
             sql = """
                 WITH activated AS MATERIALIZED (
                     SELECT id,user_id,project,revision_root_id,revises_event_ids FROM memories
-                    WHERE user_id=? AND (? IS NULL OR project=?) AND status='stored'
+                    WHERE user_id=? AND (? IS NULL OR project IN (?, ?)) AND status='stored'
                     AND (created_at IS NULL OR
                         morgan_effective_us(created_at)<=?)
                 ), suppressed AS MATERIALIZED (
@@ -136,7 +156,7 @@ class RevisionResolver:
                 or parent.kind is not MemoryKind.EPISODIC
             ):
                 raise RevisionError("revision_parent_unavailable")
-            if _revisers(parent) != _revisers(memory):
+            if not _may_revise(parent, memory):
                 raise RevisionError("revision_actor_boundary")
             if parent.created_at is None or instant(memory.created_at) < instant(parent.created_at):
                 raise RevisionError("revision_effective_time")

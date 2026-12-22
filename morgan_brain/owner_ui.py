@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import os
 import sqlite3
 import time
@@ -19,6 +18,7 @@ from morgan_brain.local_notes import NoteWorkspace, StopRequested
 from morgan_brain.model_cycle import ModelCycle
 from morgan_brain.native_dialog import DialogClosed, Dialogs, NativeDialogs
 from morgan_brain.owner_model import OwnerModel
+from morgan_brain.posix_locks import fcntl
 from morgan_brain.tasks import TaskConflict
 
 

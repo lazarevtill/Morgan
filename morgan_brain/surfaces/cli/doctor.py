@@ -674,8 +674,7 @@ async def _client_pass(
             try:
                 fresh.append(await embedder.embed(text))
             except ProviderReplyInvalid:
-                # The answer to this row is no vector: that row fails, and the audit goes on.
-                fresh.append([])
+                fresh.append([])  # compares with nothing, so the row is reported failing
     except Exception as exc:  # noqa: BLE001 -- report the failing client, never crash the audit
         return None, time.monotonic() - started, f"{type(exc).__name__}: {exc}"
     return fresh, time.monotonic() - started, None

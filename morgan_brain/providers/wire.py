@@ -214,9 +214,9 @@ class EmbeddingSpaceMismatch(Exception):
     ``check()`` on demand (`morgan import`'s canary, re-run every
     ``MORGAN_IMPORT_CANARY_EVERY`` memories and once more at the end), when the model's
     answers fall outside the measured tolerance of the active space's fingerprint, or of the
-    vectors already stored, come back at another width, the wrong count, or with a non-finite
-    component, or cannot be checked at all -- no fingerprint recorded yet, or no active space
-    (``established`` is then false).
+    vectors already stored, come back at another width, the wrong count, all zeros or with a
+    non-finite component, or cannot be checked at all -- no fingerprint recorded yet, or no
+    active space (``established`` is then false).
     The message names the space, the setting that addresses the model, what went wrong, what
     it means and what to check -- and, where a different model is the cause, what to do when
     the model was changed on purpose (*on_purpose*): a database keeps the model its vectors
@@ -307,6 +307,14 @@ class EmbeddingSpaceMismatch(Exception):
     ) -> EmbeddingSpaceMismatch:
         """The model answered with a NaN or infinite component: no vector the space holds."""
         detail = f"it returned a vector with a non-finite component ({value})"
+        return cls(space_id=space_id, model=model, dims=dims, setting=setting, detail=detail)
+
+    @classmethod
+    def zero_vector(
+        cls, *, space_id: int, model: str, dims: int, setting: str
+    ) -> EmbeddingSpaceMismatch:
+        """The model answered with a vector of no length, which points nowhere to compare."""
+        detail = "it returned a zero vector"
         return cls(space_id=space_id, model=model, dims=dims, setting=setting, detail=detail)
 
     @classmethod
