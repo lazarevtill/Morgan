@@ -1,0 +1,173 @@
+"""Reviewed decision metadata: strict where it exists, and never guessed where it does not."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, date, datetime
+from typing import Any
+
+import pytest
+
+from morgan_brain.slack_team import _render_results
+from morgan_brain.team_decisions import DecisionLog, read_decision
+from morgan_brain.team_handbook import Chunk, HandbookIndex
+
+
+def page(**fields: str) -> str:
+    return "---\n" + "".join(f"{k}: {v}\n" for k, v in fields.items()) + "---\n# Title\nBody\n"
+
+
+def adr(name: str, effective: str, *supersedes: str, status: str = "accepted") -> Any:
+    return read_decision(
+        page(decision=name, status=status, effective=effective, supersedes=", ".join(supersedes))
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["# Title\n", "---\ntitle: A page\ntags:\n  - x\n---\n# T\n", "---\n", "---\nno end\n", ""],
+)
+def test_other_front_matter_is_left_alone(text: str) -> None:
+    assert read_decision(text) is None
+
+
+def test_a_decision_is_read() -> None:
+    found = read_decision(
+        "---\r\ndecision: ADR-3\r\nstatus: accepted\r\neffective: 2026-05-01\r\n"
+        "supersedes: [ADR-1, ADR-2]\r\n---\r\n"
+    )
+    assert found is not None
+    assert (found.id, found.effective) == ("ADR-3", date(2026, 5, 1))
+    assert found.supersedes == ("ADR-1", "ADR-2")
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"status": "accepted"},
+        {"status": "agreed", "effective": "2026-05-01"},
+        {"status": "accepted", "effective": "May 2026"},
+        {"status": "accepted", "effective": "20260501"},
+        {"status": "accepted", "effective": "2026-02-30"},
+        {"status": "accepted", "effective": "2026-05-01", "supercedes": "ADR-1"},
+        {"status": "accepted", "effective": "2026-05-01", "supersedes": "ADR-1, ADR-1"},
+        {"status": "accepted", "effective": "2026-05-01", "supersedes": "see below"},
+    ],
+)
+def test_wrong_decision_metadata_is_refused(fields: dict[str, str]) -> None:
+    with pytest.raises(ValueError):
+        read_decision(page(decision="ADR-3", **fields))
+
+
+@pytest.mark.parametrize(
+    "decisions",
+    [
+        [adr("A", "2026-01-01"), adr("A", "2026-02-01")],
+        [adr("A", "2026-01-01", "B"), adr("B", "2026-01-01", "A")],
+        [adr("A", "2026-03-01"), adr("B", "2026-02-01", "A")],
+    ],
+)
+def test_contradicting_decisions_are_refused(decisions: list[Any]) -> None:
+    with pytest.raises(ValueError):
+        DecisionLog(decisions)
+
+
+def test_force_is_derived_from_dates_and_unknown_ends_are_not_guessed() -> None:
+    first = adr("A", "2026-01-10", status="superseded")
+    second = adr("B", "2026-03-10", "A")
+    lost = adr("C", "2026-01-10", status="superseded")  # Its successor is not in the snapshot.
+    draft = adr("D", "2026-01-10", "B", status="proposed")
+    log = DecisionLog([first, second, lost, draft])
+    cases = {
+        (first, date(2026, 1, 9)): "not_in_force",
+        (first, date(2026, 3, 9)): None,
+        (first, date(2026, 3, 10)): "not_in_force",
+        (second, date(2026, 3, 9)): "not_in_force",
+        (second, date(2026, 12, 1)): None,
+        (lost, date(2026, 2, 1)): "end_unknown",
+        (draft, date(2026, 12, 1)): "not_in_force",
+    }
+    assert {case: log.withheld(*case) for case in cases} == cases
+
+
+class _Same:
+    """No meaning: every text gets one vector, so the words decide."""
+
+    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        return [[1.0, 0.0] for _ in texts]
+
+    async def embed(self, text: str) -> list[float]:
+        return [1.0, 0.0]
+
+
+def index() -> HandbookIndex:
+    def section(name: str, text: str, decision: Any) -> list[Chunk]:
+        path = f"{name}.md"
+        return [
+            Chunk("guide", "c", path, "", 1, 3, f"decision: {name}", decision),
+            Chunk("guide", "c", path, f"{name} title", 4, 9, text, decision),
+        ]
+
+    return HandbookIndex(
+        (
+            *section("ADR-1", "timeout timeout OPS-7", adr("ADR-1", "2026-01-01")),
+            *section("ADR-2", "timeout, second", adr("ADR-2", "2026-02-01", "ADR-1")),
+            *section("ADR-3", "limit is ten", adr("ADR-3", "2026-03-01", "ADR-2")),
+            *section("ADR-4", "from next age", adr("ADR-4", "2999-01-01", "ADR-3")),
+            Chunk("guide", "c", "Plain.md", "", 1, 1, "timeout " + "filler " * 20),
+        ),
+        _Same(),
+    )
+
+
+def search(query: str, **extra: Any) -> dict[str, Any]:
+    return asyncio.run(index().search(query, **{"limit": 20} | extra))
+
+
+def paths(found: dict[str, Any]) -> list[str]:
+    return [match["path"] for match in found["matches"]]
+
+
+def test_a_replaced_decision_comes_after_its_successors() -> None:
+    found = search("timeout")  # ADR-3 shares no word with the question.
+    assert paths(found) == ["ADR-3.md", "ADR-2.md", "ADR-1.md", "Plain.md"]
+    assert found["matches"][0]["heading"] == "ADR-3 title"
+    assert found["matches"][2]["superseded_by"] == [
+        {"decision": "ADR-2", "effective": "2026-02-01"}
+    ]
+    assert found["matches"][0]["superseded_by"] == []  # Its successor is not in effect yet.
+    assert "decision" not in found["matches"][3]
+    assert paths(search("timeout", limit=1)) == ["ADR-3.md"]
+
+
+def test_a_question_naming_the_old_decision_or_its_incident_gets_it_first() -> None:
+    assert paths(search("timeout in adr-1"))[0] == "ADR-1.md"
+    assert paths(search("timeout after OPS-7"))[0] == "ADR-1.md"
+    assert paths(search("OPS-7")) == ["ADR-1.md"]
+
+
+def test_a_past_question_gets_only_what_was_provably_in_force() -> None:
+    found = search("timeout", as_of=datetime(2026, 2, 15, tzinfo=UTC))
+    assert paths(found) == ["ADR-2.md"]
+    assert found["as_of"] == "2026-02-15T00:00:00+00:00"
+    assert found["withheld_documents"] == {
+        "no_decision_metadata": 1,
+        "not_in_force": 3,
+        "end_unknown": 0,
+    }
+
+
+def test_the_newest_decisions_are_listed_by_effective_date() -> None:
+    listed: Any = index().decisions(2)
+    assert [row["decision"] for row in listed["decisions"]] == ["ADR-3", "ADR-2"]
+    assert listed["not_listed"] == {"not_adopted": 0, "not_yet_effective": 1}
+    row = listed["decisions"][0]
+    assert (row["title"], row["supersedes"]) == ("ADR-3 title", ["ADR-2"])
+    assert (row["first_line"], row["last_line"], row["truncated"]) == (1, 9, False)
+    assert row["text"].endswith("limit is ten")
+
+
+def test_slack_names_the_decision_and_what_replaced_it() -> None:
+    shown = _render_results({"memories": [], "handbook": search("timeout", limit=3)})
+    assert "Decision ADR-3 · accepted · effective 2026-03-01" in shown[1]
+    assert "WARNING: superseded by ADR-2" in shown[3]

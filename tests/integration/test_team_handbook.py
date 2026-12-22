@@ -520,3 +520,48 @@ def test_a_slow_model_still_finishes_the_handbook_index(
             ).json()
         model.shutdown()
     assert found["handbook"]["mode"] == "hybrid"
+
+
+def test_decisions_are_listed_and_dated_through_the_access_boundary(
+    tmp_path: Path,
+    handbook: tuple[Path, str],
+    provider: tuple[str, list[str], list[int]],
+) -> None:
+    root, _ = handbook
+    header = "---\ndecision: {}\nstatus: accepted\neffective: {}\nsupersedes: {}\n---\n"
+    pages = [("DEC-1", "2026-03-01", ""), ("DEC-2", "2026-05-01", "DEC-1")]
+    for name, effective, old in pages:
+        (root / f"{name}.md").write_text(
+            header.format(name, effective, old) + f"# Review rule {name}\nReview by two people.\n",
+            encoding="utf-8",
+        )
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "Two decisions")
+    cfg, env = configure(tmp_path, (root, git(root, "rev-parse", "HEAD")), provider[0])
+    body = json.loads(cfg.read_text(encoding="utf-8"))
+    body["handbooks"]["alpha"][0]["files"] += ["DEC-1.md", "DEC-2.md"]
+    cfg.write_text(json.dumps(body), encoding="utf-8")
+    alpha, beta = "/v1/spaces/alpha/", "/v1/spaces/beta/"
+    with TestClient(build_team_app(TeamMemory.from_file(cfg, env))) as client:
+        for denied in ("W", "B"):
+            reply = client.post(alpha + "decisions", json={}, headers=headers(env, denied))
+            assert reply.status_code == 403
+        reply = client.post(beta + "decisions", json={}, headers=headers(env, "B"))
+        assert (reply.status_code, reply.json()) == (404, {"error": "no_handbook"})
+        for limit in (0, 21, "3"):
+            reply = client.post(
+                alpha + "decisions", json={"limit": limit}, headers=headers(env, "R")
+            )
+            assert reply.status_code == 400
+        listed = client.post(alpha + "decisions", json={}, headers=headers(env, "R")).json()
+        assert [row["decision"] for row in listed["decisions"]] == ["DEC-2", "DEC-1"]
+        assert listed["decisions"][0]["title"] == "Review rule DEC-2"
+
+        query = {"query": "review rule", "as_of": "2026-04-01T00:00:00Z"}
+        past = client.post(alpha + "recall", json=query, headers=headers(env, "R")).json()
+        assert {row["path"] for row in past["handbook"]["matches"]} == {"DEC-1.md"}
+        assert past["handbook"]["withheld_documents"]["no_decision_metadata"] == 1
+        now = client.post(
+            alpha + "recall", json={"query": "review rule"}, headers=headers(env, "R")
+        ).json()
+        assert now["handbook"]["matches"][0]["path"] == "DEC-2.md"

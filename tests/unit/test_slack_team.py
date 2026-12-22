@@ -367,3 +367,45 @@ def test_route_file_requires_integer_version(tmp_path: Path, version: object) ->
 def test_a_recalled_note_shows_the_day_it_was_written() -> None:
     row = {"text": "note", "agent": "a", "memory_id": "m", "effective_at": "2026-12-22T10:00:00Z"}
     assert _render_results({"memories": [row]}) == ["1. Agent: a · 2026-12-22 · ID: m\nnote"]
+
+
+def test_a_note_with_rival_corrections_carries_a_warning() -> None:
+    row = {
+        "text": "ten seconds",
+        "agent": "a",
+        "memory_id": "m1",
+        "revision_state": "conflicted",
+        "eligible_leaf_ids": ["m1", "m2"],
+        "eligible_leaf_count": 2,
+    }
+    (shown,) = _render_results({"memories": [row]})
+    assert "WARNING: unresolved conflict" in shown
+    assert "2 versions are current. Others: m2\nten seconds" in shown
+
+
+_NOTE = {"text": "note", "agent": "a", "memory_id": "m"}
+_SECTION = {"text": "section", "source": "guide", "path": "a.md", "commit": "c" * 40}
+
+
+@pytest.mark.parametrize("found", [True, False])
+@pytest.mark.parametrize("notes", ["hybrid", "lexical_only"])
+@pytest.mark.parametrize("handbook", ["hybrid", "lexical_only"])
+def test_a_degraded_search_is_stated_with_and_without_results(
+    found: bool, notes: str, handbook: str
+) -> None:
+    shown = _render_results(
+        {
+            "mode": notes,
+            "memories": [_NOTE] if found else [],
+            "handbook": {"mode": handbook, "matches": [_SECTION] if found else []},
+        }
+    )
+    warnings = [line for line in shown if line.startswith("WARNING")]
+    assert any("Team notes: keyword" in line for line in warnings) is (notes == "lexical_only")
+    assert any("handbook: keyword" in line for line in warnings) is (handbook == "lexical_only")
+    results = shown[len(warnings) :]
+    assert len(results) == 2 if found else results == ["No matching team memories."]
+
+
+def test_a_server_without_a_note_model_is_not_degraded() -> None:
+    assert _render_results({"memories": []}) == ["No matching team memories."]

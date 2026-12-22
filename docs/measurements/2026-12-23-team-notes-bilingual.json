@@ -1,0 +1,2798 @@
+{
+ "notes_sha256": "c3a2fc11021859f16823689a7112f6ab343cefcfa930733bb9b7aa26d28c6571",
+ "model": "hotchpotch/bekko-embedding-v1-a8m",
+ "model_sha256": "96d8cc6199e96357b21b2fb12f6d7ffd2d4abc7b182fe94b5468fbd6dc819af7",
+ "vocabulary_file_sha256": "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392",
+ "python": "3.12.12",
+ "load_average_before": [1.6181640625, 2.90576171875, 3.890625],
+ "long_notes": {
+  "late-e-timeout": {
+   "answer_starts": 139,
+   "tokens": 166
+  },
+  "late-e-region": {
+   "answer_starts": 127,
+   "tokens": 153
+  },
+  "late-e-owner": {
+   "answer_starts": 266,
+   "tokens": 296
+  },
+  "late-e-quota": {
+   "answer_starts": 347,
+   "tokens": 372
+  },
+  "late-r-retry": {
+   "answer_starts": 174,
+   "tokens": 210
+  },
+  "late-r-access": {
+   "answer_starts": 161,
+   "tokens": 191
+  },
+  "late-r-mobile": {
+   "answer_starts": 325,
+   "tokens": 351
+  },
+  "late-r-vendor": {
+   "answer_starts": 405,
+   "tokens": 432
+  }
+ },
+ "runs": {
+  "keywords": {
+   "kinds": {
+    "ru_to_en": {
+     "n": 12,
+     "at_1": 0,
+     "at_5": 0,
+     "mrr": 0.0
+    },
+    "en_to_ru": {
+     "n": 12,
+     "at_1": 0,
+     "at_5": 0,
+     "mrr": 0.0
+    },
+    "en_to_en": {
+     "n": 6,
+     "at_1": 3,
+     "at_5": 4,
+     "mrr": 0.542
+    },
+    "ru_to_ru": {
+     "n": 6,
+     "at_1": 3,
+     "at_5": 4,
+     "mrr": 0.583
+    },
+    "mixed": {
+     "n": 8,
+     "at_1": 5,
+     "at_5": 6,
+     "mrr": 0.688
+    },
+    "late_same": {
+     "n": 8,
+     "at_1": 5,
+     "at_5": 8,
+     "mrr": 0.812
+    },
+    "late_cross": {
+     "n": 8,
+     "at_1": 0,
+     "at_5": 0,
+     "mrr": 0.0
+    },
+    "correction": {
+     "n": 8,
+     "at_1": 4,
+     "at_5": 4,
+     "mrr": 0.5
+    },
+    "unanswerable": {
+     "n": 8,
+     "returned_something": 8
+    }
+   },
+   "superseded_returned": 0,
+   "foreign_returned": 0,
+   "modes": ["keywords"],
+   "recall_ms": {
+    "p50": 6.25,
+    "p95": 7.4
+   },
+   "remember_ms_mean": 13.1,
+   "other_team_status": 403,
+   "rows": [
+    {
+     "kind": "ru_to_en",
+     "query": "что делать, если новая версия сломалась",
+     "note": "e-rollback",
+     "rank": null,
+     "returned": ["late-r-access", "late-r-retry", "r-support", "r-alerts", "r-certificate"],
+     "ms": 5.6
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "можно ли выкатывать обновления перед Новым годом",
+     "note": "e-freeze",
+     "rank": null,
+     "returned": ["r-hardware", "late-r-mobile", "late-r-vendor"],
+     "ms": 5.2
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "когда новый сотрудник начинает дежурить",
+     "note": "e-onboard",
+     "rank": null,
+     "returned": ["late-r-access", "late-r-vendor"],
+     "ms": 6.3
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "кто разрешает поездку на конференцию",
+     "note": "e-budget",
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-vendor", "r-holiday", "c-lang-2", "r-support"],
+     "ms": 5.6
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "сколько времени хранятся журналы приложения",
+     "note": "e-logs",
+     "rank": null,
+     "returned": ["late-r-retry"],
+     "ms": 4.8
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "сколько человек проверяют правки в расчётах с клиентами",
+     "note": "e-review",
+     "rank": null,
+     "returned": ["r-backup", "late-r-retry", "r-certificate", "late-r-access", "late-r-mobile"],
+     "ms": 5.9
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "как часто меняем общие пароли",
+     "note": "e-password",
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-retry"],
+     "ms": 4.8
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "у меня украли ноутбук, как быстро сообщить",
+     "note": "e-laptop",
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-vendor", "late-r-retry"],
+     "ms": 5.5
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "когда обновляется тестовая база данных",
+     "note": "e-staging",
+     "rank": null,
+     "returned": ["late-r-access"],
+     "ms": 5.2
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "на каких данных показываем продукт покупателям",
+     "note": "e-demo",
+     "rank": null,
+     "returned": ["c-lang-2", "late-r-mobile", "r-support", "r-backup", "late-r-access"],
+     "ms": 5.5
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "почему новая статья не находится поиском",
+     "note": "e-search",
+     "rank": null,
+     "returned": ["r-meeting", "r-flags", "late-r-access", "late-r-vendor", "late-r-retry"],
+     "ms": 5.3
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "кто утверждает возврат крупной суммы",
+     "note": "e-refund",
+     "rank": null,
+     "returned": ["r-holiday", "late-r-mobile", "late-r-vendor"],
+     "ms": 5.6
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "what to do when the same alarm keeps firing at night",
+     "note": "r-alerts",
+     "rank": null,
+     "returned": ["e-staging", "late-e-owner", "late-e-timeout", "late-e-region", "e-budget"],
+     "ms": 5.5
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how early must I ask for time off",
+     "note": "r-vacation",
+     "rank": null,
+     "returned": ["e-onboard", "e-refund", "e-laptop", "late-e-quota", "late-e-owner"],
+     "ms": 5.6
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how do we know that our backups can be restored",
+     "note": "r-backup",
+     "rank": null,
+     "returned": ["e-laptop", "late-e-owner", "late-e-timeout", "late-e-quota", "late-e-region"],
+     "ms": 5.5
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "which day of the week has no meetings",
+     "note": "r-meeting",
+     "rank": null,
+     "returned": ["late-e-region", "late-e-quota", "late-e-timeout", "late-e-owner", "e-freeze"],
+     "ms": 5.9
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "who makes sure the website certificate was renewed",
+     "note": "r-certificate",
+     "rank": null,
+     "returned": ["e-review", "late-e-region", "late-e-owner", "late-e-timeout", "late-e-quota"],
+     "ms": 5.8
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "when do we decide about a job applicant",
+     "note": "r-interview",
+     "rank": null,
+     "returned": ["late-e-owner", "late-e-quota", "late-e-region", "late-e-timeout", "e-onboard"],
+     "ms": 5.4
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "when should an old feature toggle be removed",
+     "note": "r-flags",
+     "rank": null,
+     "returned": ["e-laptop", "c-size-2", "late-e-timeout", "late-e-owner", "e-freeze"],
+     "ms": 5.3
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how long do we have to publish a postmortem",
+     "note": "r-incident",
+     "rank": null,
+     "returned": ["late-e-owner", "late-e-timeout", "late-e-region", "late-e-quota", "e-rollback"],
+     "ms": 6.9
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how fast do we reply to a customer email",
+     "note": "r-support",
+     "rank": null,
+     "returned": ["e-demo", "late-e-owner", "late-e-timeout", "late-e-region", "e-rollback"],
+     "ms": 5.9
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "may I order a second screen myself",
+     "note": "r-hardware",
+     "rank": null,
+     "returned": ["late-e-quota", "c-size-2", "late-e-timeout", "late-e-region", "late-e-owner"],
+     "ms": 5.7
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "what must happen before adding a third-party package",
+     "note": "r-dependency",
+     "rank": null,
+     "returned": ["e-laptop", "late-e-timeout", "late-e-region", "late-e-quota", "late-e-owner"],
+     "ms": 6.8
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "compensation for being on duty on a public holiday",
+     "note": "r-holiday",
+     "rank": null,
+     "returned": ["e-onboard", "late-e-timeout", "e-demo", "late-e-owner", "late-e-quota"],
+     "ms": 6.1
+    },
+    {
+     "kind": "en_to_en",
+     "query": "how long are audit records kept",
+     "note": "e-logs",
+     "rank": 1,
+     "returned": ["e-logs", "e-refund", "e-password", "e-search", "late-e-region"],
+     "ms": 5.8
+    },
+    {
+     "kind": "en_to_en",
+     "query": "who has to approve a change in billing",
+     "note": "e-review",
+     "rank": 1,
+     "returned": ["e-review", "late-e-timeout", "late-e-owner", "late-e-region", "late-e-quota"],
+     "ms": 5.8
+    },
+    {
+     "kind": "en_to_en",
+     "query": "is it allowed to show real customer data in a demo",
+     "note": "e-demo",
+     "rank": 1,
+     "returned": ["e-demo", "late-e-region", "late-e-timeout", "late-e-quota", "late-e-owner"],
+     "ms": 5.3
+    },
+    {
+     "kind": "en_to_en",
+     "query": "how do I undo a bad deployment",
+     "note": "e-rollback",
+     "rank": 4,
+     "returned": ["e-onboard", "late-e-timeout", "late-e-quota", "e-rollback", "e-budget"],
+     "ms": 6.1
+    },
+    {
+     "kind": "en_to_en",
+     "query": "when can I ship again after the winter break",
+     "note": "e-freeze",
+     "rank": null,
+     "returned": ["late-e-owner", "late-e-quota", "e-logs", "e-laptop", "late-e-region"],
+     "ms": 5.7
+    },
+    {
+     "kind": "en_to_en",
+     "query": "who looks after a new colleague",
+     "note": "e-onboard",
+     "rank": null,
+     "returned": ["e-logs", "e-review", "e-search", "late-e-owner", "late-e-quota"],
+     "ms": 5.1
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "за сколько просить отпуск в декабре",
+     "note": "r-vacation",
+     "rank": 1,
+     "returned": ["r-vacation", "late-r-retry", "r-certificate", "late-r-vendor", "late-r-mobile"],
+     "ms": 6.4
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "нужно ли разрешение на кресло",
+     "note": "r-hardware",
+     "rank": 1,
+     "returned": ["r-hardware", "late-r-vendor", "c-lang-2", "late-r-mobile", "r-support"],
+     "ms": 6.5
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "как быстро отвечать клиентам",
+     "note": "r-support",
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-retry"],
+     "ms": 7.3
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "в какой день нельзя ставить созвоны",
+     "note": "r-meeting",
+     "rank": 2,
+     "returned": ["r-interview", "r-meeting", "late-r-retry", "late-r-vendor", "r-vacation"],
+     "ms": 6.6
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "кто смотрит лицензию нового пакета",
+     "note": "r-dependency",
+     "rank": null,
+     "returned": ["r-holiday", "late-r-mobile", "late-r-vendor"],
+     "ms": 7.4
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "сколько дней отдыха за работу в праздник",
+     "note": "r-holiday",
+     "rank": 1,
+     "returned": ["r-holiday", "r-certificate", "r-incident", "r-vacation", "late-r-retry"],
+     "ms": 6.5
+    },
+    {
+     "kind": "mixed",
+     "query": "какой у нас deploy freeze в декабре",
+     "note": "e-freeze",
+     "rank": null,
+     "returned": ["r-vacation", "late-r-vendor", "late-r-mobile", "r-holiday", "c-room-2"],
+     "ms": 7.6
+    },
+    {
+     "kind": "mixed",
+     "query": "feature flag когда удалять из кода",
+     "note": "r-flags",
+     "rank": 1,
+     "returned": ["r-flags", "late-r-access", "late-r-vendor", "late-r-mobile"],
+     "ms": 7.2
+    },
+    {
+     "kind": "mixed",
+     "query": "refund больше 500 евро кто подписывает",
+     "note": "e-refund",
+     "rank": 1,
+     "returned": ["e-refund", "r-holiday", "r-alerts", "late-r-mobile", "late-r-vendor"],
+     "ms": 6.6
+    },
+    {
+     "kind": "mixed",
+     "query": "postmortem по сбою за сколько дней публикуем",
+     "note": "r-incident",
+     "rank": 1,
+     "returned": ["r-incident", "r-certificate", "r-vacation", "late-r-retry", "r-meeting"],
+     "ms": 7.8
+    },
+    {
+     "kind": "mixed",
+     "query": "on-call в праздник сколько days off",
+     "note": "r-holiday",
+     "rank": 2,
+     "returned": ["e-onboard", "r-holiday", "e-refund", "e-password", "e-logs"],
+     "ms": 6.2
+    },
+    {
+     "kind": "mixed",
+     "query": "staging database когда refresh",
+     "note": "e-staging",
+     "rank": 1,
+     "returned": ["e-staging", "late-r-access"],
+     "ms": 5.6
+    },
+    {
+     "kind": "mixed",
+     "query": "нужен ли approval на конференцию от lead",
+     "note": "e-budget",
+     "rank": 1,
+     "returned": ["e-budget", "c-lang-2", "late-r-mobile", "r-support", "r-backup"],
+     "ms": 6.6
+    },
+    {
+     "kind": "mixed",
+     "query": "backup restore check как часто делаем",
+     "note": "r-backup",
+     "rank": null,
+     "returned": ["late-r-mobile", "late-e-timeout", "late-r-retry"],
+     "ms": 7.5
+    },
+    {
+     "kind": "late_same",
+     "query": "how long do we wait for the payment provider",
+     "note": "late-e-timeout",
+     "rank": 2,
+     "returned": ["late-e-owner", "late-e-timeout", "late-e-quota", "late-e-region", "e-onboard"],
+     "ms": 6.9
+    },
+    {
+     "kind": "late_cross",
+     "query": "сколько ждём ответа платёжного шлюза",
+     "note": "late-e-timeout",
+     "rank": null,
+     "returned": ["late-r-retry"],
+     "ms": 5.7
+    },
+    {
+     "kind": "late_same",
+     "query": "where are files of European customers stored",
+     "note": "late-e-region",
+     "rank": 1,
+     "returned": ["late-e-region", "late-e-owner", "e-review", "late-e-timeout", "late-e-quota"],
+     "ms": 7.0
+    },
+    {
+     "kind": "late_cross",
+     "query": "где лежат файлы европейских пользователей",
+     "note": "late-e-region",
+     "rank": null,
+     "returned": [],
+     "ms": 5.3
+    },
+    {
+     "kind": "late_same",
+     "query": "which team is responsible for the mobile app",
+     "note": "late-e-owner",
+     "rank": 2,
+     "returned": ["late-e-region", "late-e-owner", "late-e-quota", "e-staging", "e-onboard"],
+     "ms": 6.6
+    },
+    {
+     "kind": "late_cross",
+     "query": "какая команда отвечает за мобильное приложение",
+     "note": "late-e-owner",
+     "rank": null,
+     "returned": ["r-vacation", "r-certificate", "late-r-access", "late-r-retry", "late-r-mobile"],
+     "ms": 6.7
+    },
+    {
+     "kind": "late_same",
+     "query": "how much data may an analyst read per day",
+     "note": "late-e-quota",
+     "rank": 2,
+     "returned": ["c-size-2", "late-e-quota", "e-demo", "late-e-timeout", "e-freeze"],
+     "ms": 7.1
+    },
+    {
+     "kind": "late_cross",
+     "query": "сколько данных аналитик может прочитать за сутки",
+     "note": "late-e-quota",
+     "rank": null,
+     "returned": ["r-vacation", "late-r-retry", "r-certificate", "late-r-mobile", "late-r-vendor"],
+     "ms": 6.4
+    },
+    {
+     "kind": "late_same",
+     "query": "сколько раз повторяем отправку уведомления",
+     "note": "late-r-retry",
+     "rank": 1,
+     "returned": ["late-r-retry", "r-backup", "late-r-vendor"],
+     "ms": 6.3
+    },
+    {
+     "kind": "late_cross",
+     "query": "how many times is a failed notification sent again",
+     "note": "late-r-retry",
+     "rank": null,
+     "returned": ["e-password", "late-e-quota", "late-e-region", "late-e-owner", "e-staging"],
+     "ms": 7.2
+    },
+    {
+     "kind": "late_same",
+     "query": "на какое время дают права администратора",
+     "note": "late-r-access",
+     "rank": 1,
+     "returned": ["late-r-access", "late-r-vendor", "c-lang-2", "late-r-mobile", "r-support"],
+     "ms": 6.5
+    },
+    {
+     "kind": "late_cross",
+     "query": "how long does admin access last",
+     "note": "late-r-access",
+     "rank": null,
+     "returned": ["e-onboard", "late-e-owner", "late-e-quota", "late-e-region"],
+     "ms": 7.0
+    },
+    {
+     "kind": "late_same",
+     "query": "какие версии Android мы больше не поддерживаем",
+     "note": "late-r-mobile",
+     "rank": 1,
+     "returned": ["late-r-mobile", "late-r-retry", "r-alerts", "r-meeting", "r-flags"],
+     "ms": 6.1
+    },
+    {
+     "kind": "late_cross",
+     "query": "which Android versions are no longer supported",
+     "note": "late-r-mobile",
+     "rank": null,
+     "returned": ["e-freeze", "e-logs", "e-refund", "e-password", "late-e-region"],
+     "ms": 7.1
+    },
+    {
+     "kind": "late_same",
+     "query": "что решили про договор с хостингом",
+     "note": "late-r-vendor",
+     "rank": 1,
+     "returned": ["late-r-vendor", "late-r-retry", "late-r-mobile", "late-r-access", "r-certificate"],
+     "ms": 6.4
+    },
+    {
+     "kind": "late_cross",
+     "query": "are we staying with our hosting provider",
+     "note": "late-r-vendor",
+     "rank": null,
+     "returned": ["late-e-owner", "late-e-timeout", "e-staging", "e-logs", "e-refund"],
+     "ms": 6.1
+    },
+    {
+     "kind": "correction",
+     "query": "which port does the message broker use",
+     "note": "c-port-2",
+     "rank": 1,
+     "returned": ["c-port-2", "e-onboard", "late-e-region", "late-e-owner", "late-e-quota"],
+     "ms": 7.4
+    },
+    {
+     "kind": "correction",
+     "query": "какой порт у брокера сообщений",
+     "note": "c-port-2",
+     "rank": null,
+     "returned": ["late-r-vendor", "late-r-mobile"],
+     "ms": 5.6
+    },
+    {
+     "kind": "correction",
+     "query": "когда общее собрание",
+     "note": "c-room-2",
+     "rank": 1,
+     "returned": ["c-room-2", "late-r-access"],
+     "ms": 5.6
+    },
+    {
+     "kind": "correction",
+     "query": "when is the all-hands meeting",
+     "note": "c-room-2",
+     "rank": null,
+     "returned": ["late-e-region", "e-staging", "late-e-owner", "late-e-quota", "late-e-timeout"],
+     "ms": 6.5
+    },
+    {
+     "kind": "correction",
+     "query": "на каком языке пишем новые сервисы",
+     "note": "c-lang-2",
+     "rank": 1,
+     "returned": ["c-lang-2", "r-incident", "late-r-vendor", "late-r-mobile", "late-r-retry"],
+     "ms": 6.5
+    },
+    {
+     "kind": "correction",
+     "query": "which language do we use for new services",
+     "note": "c-lang-2",
+     "rank": null,
+     "returned": ["late-e-owner", "late-e-quota", "e-search", "late-e-region", "e-freeze"],
+     "ms": 7.0
+    },
+    {
+     "kind": "correction",
+     "query": "maximum size of an uploaded file",
+     "note": "c-size-2",
+     "rank": 1,
+     "returned": ["c-size-2", "e-freeze", "e-laptop", "late-e-quota", "e-review"],
+     "ms": 6.0
+    },
+    {
+     "kind": "correction",
+     "query": "какой максимальный размер файла",
+     "note": "c-size-2",
+     "rank": null,
+     "returned": ["late-r-mobile"],
+     "ms": 5.8
+    },
+    {
+     "kind": "unanswerable",
+     "query": "what is the wifi password for guests",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-region", "late-e-quota", "late-e-owner", "e-staging", "e-onboard"],
+     "ms": 6.3
+    },
+    {
+     "kind": "unanswerable",
+     "query": "какая зарплата у стажёра",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-vendor", "late-r-mobile"],
+     "ms": 5.7
+    },
+    {
+     "kind": "unanswerable",
+     "query": "who won the table tennis tournament",
+     "note": null,
+     "rank": null,
+     "returned": ["e-review", "late-e-quota", "late-e-owner", "late-e-region", "late-e-timeout"],
+     "ms": 6.4
+    },
+    {
+     "kind": "unanswerable",
+     "query": "как подключить принтер на первом этаже к телефону",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-vendor", "late-r-retry", "c-lang-2", "r-support"],
+     "ms": 6.8
+    },
+    {
+     "kind": "unanswerable",
+     "query": "what is the parental leave policy",
+     "note": null,
+     "rank": null,
+     "returned": ["e-staging", "late-e-region", "late-e-quota", "late-e-owner", "late-e-timeout"],
+     "ms": 6.8
+    },
+    {
+     "kind": "unanswerable",
+     "query": "где купить билеты на корпоратив",
+     "note": null,
+     "rank": null,
+     "returned": ["c-lang-2", "late-r-mobile", "r-support", "r-backup", "late-r-access"],
+     "ms": 7.0
+    },
+    {
+     "kind": "unanswerable",
+     "query": "which tax form do contractors sign",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-region", "late-e-timeout", "late-e-quota"],
+     "ms": 6.4
+    },
+    {
+     "kind": "unanswerable",
+     "query": "какой пробег у служебной машины",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-vendor", "late-r-mobile"],
+     "ms": 6.5
+    }
+   ]
+  },
+  "hybrid_128": {
+   "kinds": {
+    "ru_to_en": {
+     "n": 12,
+     "at_1": 0,
+     "at_5": 10,
+     "mrr": 0.281
+    },
+    "en_to_ru": {
+     "n": 12,
+     "at_1": 0,
+     "at_5": 9,
+     "mrr": 0.182
+    },
+    "en_to_en": {
+     "n": 6,
+     "at_1": 5,
+     "at_5": 5,
+     "mrr": 0.833
+    },
+    "ru_to_ru": {
+     "n": 6,
+     "at_1": 3,
+     "at_5": 6,
+     "mrr": 0.694
+    },
+    "mixed": {
+     "n": 8,
+     "at_1": 6,
+     "at_5": 8,
+     "mrr": 0.806
+    },
+    "late_same": {
+     "n": 8,
+     "at_1": 5,
+     "at_5": 6,
+     "mrr": 0.667
+    },
+    "late_cross": {
+     "n": 8,
+     "at_1": 0,
+     "at_5": 3,
+     "mrr": 0.098
+    },
+    "correction": {
+     "n": 8,
+     "at_1": 4,
+     "at_5": 7,
+     "mrr": 0.656
+    },
+    "unanswerable": {
+     "n": 8,
+     "returned_something": 8
+    }
+   },
+   "superseded_returned": 0,
+   "foreign_returned": 0,
+   "modes": ["hybrid"],
+   "recall_ms": {
+    "p50": 16.2,
+    "p95": 19.1
+   },
+   "remember_ms_mean": 27.1,
+   "other_team_status": 403,
+   "rows": [
+    {
+     "kind": "ru_to_en",
+     "query": "что делать, если новая версия сломалась",
+     "note": "e-rollback",
+     "rank": 5,
+     "returned": ["late-r-retry", "late-r-access", "late-r-mobile", "late-r-vendor", "e-rollback"],
+     "ms": 16.1
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "можно ли выкатывать обновления перед Новым годом",
+     "note": "e-freeze",
+     "rank": null,
+     "returned": ["late-r-vendor", "late-r-access", "r-hardware", "late-r-mobile", "late-e-timeout"],
+     "ms": 16.2
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "когда новый сотрудник начинает дежурить",
+     "note": "e-onboard",
+     "rank": 4,
+     "returned": ["late-r-access", "late-r-vendor", "r-holiday", "e-onboard", "r-alerts"],
+     "ms": 16.1
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "кто разрешает поездку на конференцию",
+     "note": "e-budget",
+     "rank": 4,
+     "returned": ["r-holiday", "late-r-access", "late-r-retry", "e-budget", "late-r-mobile"],
+     "ms": 17.7
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "сколько времени хранятся журналы приложения",
+     "note": "e-logs",
+     "rank": 2,
+     "returned": ["late-r-retry", "e-logs", "late-e-owner", "late-e-quota", "r-support"],
+     "ms": 14.8
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "сколько человек проверяют правки в расчётах с клиентами",
+     "note": "e-review",
+     "rank": null,
+     "returned": ["r-backup", "r-certificate", "late-r-retry", "late-r-mobile", "e-demo"],
+     "ms": 15.9
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "как часто меняем общие пароли",
+     "note": "e-password",
+     "rank": 3,
+     "returned": ["late-r-retry", "late-r-mobile", "e-password", "late-e-timeout", "late-r-access"],
+     "ms": 14.7
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "у меня украли ноутбук, как быстро сообщить",
+     "note": "e-laptop",
+     "rank": 3,
+     "returned": ["late-r-mobile", "late-r-retry", "e-laptop", "late-r-vendor", "late-r-access"],
+     "ms": 15.2
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "когда обновляется тестовая база данных",
+     "note": "e-staging",
+     "rank": 2,
+     "returned": ["late-r-access", "e-staging", "late-e-quota", "late-e-owner", "e-rollback"],
+     "ms": 17.1
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "на каких данных показываем продукт покупателям",
+     "note": "e-demo",
+     "rank": 4,
+     "returned": ["late-r-mobile", "r-backup", "late-r-vendor", "e-demo", "c-lang-2"],
+     "ms": 15.9
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "почему новая статья не находится поиском",
+     "note": "e-search",
+     "rank": 4,
+     "returned": ["late-r-retry", "late-r-access", "late-r-vendor", "e-search", "r-meeting"],
+     "ms": 15.8
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "кто утверждает возврат крупной суммы",
+     "note": "e-refund",
+     "rank": 2,
+     "returned": ["late-r-vendor", "e-refund", "r-holiday", "e-review", "late-r-mobile"],
+     "ms": 15.3
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "what to do when the same alarm keeps firing at night",
+     "note": "r-alerts",
+     "rank": 5,
+     "returned": ["e-staging", "late-e-quota", "late-e-timeout", "late-e-region", "r-alerts"],
+     "ms": 18.1
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how early must I ask for time off",
+     "note": "r-vacation",
+     "rank": null,
+     "returned": ["e-onboard", "e-laptop", "late-e-quota", "r-support", "r-alerts"],
+     "ms": 15.7
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how do we know that our backups can be restored",
+     "note": "r-backup",
+     "rank": null,
+     "returned": ["late-e-owner", "late-e-region", "e-laptop", "late-e-timeout", "late-r-access"],
+     "ms": 15.3
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "which day of the week has no meetings",
+     "note": "r-meeting",
+     "rank": 5,
+     "returned": ["late-e-timeout", "e-freeze", "late-e-quota", "e-staging", "r-meeting"],
+     "ms": 15.6
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "who makes sure the website certificate was renewed",
+     "note": "r-certificate",
+     "rank": 4,
+     "returned": ["late-e-owner", "late-e-timeout", "late-e-region", "r-certificate", "e-review"],
+     "ms": 17.3
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "when do we decide about a job applicant",
+     "note": "r-interview",
+     "rank": 4,
+     "returned": ["late-e-quota", "e-onboard", "e-budget", "r-interview", "late-e-owner"],
+     "ms": 15.5
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "when should an old feature toggle be removed",
+     "note": "r-flags",
+     "rank": 4,
+     "returned": ["late-e-timeout", "e-rollback", "e-laptop", "r-flags", "c-size-2"],
+     "ms": 15.8
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how long do we have to publish a postmortem",
+     "note": "r-incident",
+     "rank": 5,
+     "returned": ["late-e-owner", "e-rollback", "e-logs", "late-e-quota", "r-incident"],
+     "ms": 15.9
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how fast do we reply to a customer email",
+     "note": "r-support",
+     "rank": 4,
+     "returned": ["e-demo", "late-e-timeout", "late-e-quota", "r-support", "late-e-owner"],
+     "ms": 16.8
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "may I order a second screen myself",
+     "note": "r-hardware",
+     "rank": 3,
+     "returned": ["late-e-timeout", "late-e-owner", "r-hardware", "late-e-quota", "late-r-mobile"],
+     "ms": 17.0
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "what must happen before adding a third-party package",
+     "note": "r-dependency",
+     "rank": null,
+     "returned": ["late-e-timeout", "e-budget", "e-rollback", "e-review", "e-laptop"],
+     "ms": 18.0
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "compensation for being on duty on a public holiday",
+     "note": "r-holiday",
+     "rank": 4,
+     "returned": ["e-refund", "e-onboard", "late-e-timeout", "r-holiday", "r-incident"],
+     "ms": 17.8
+    },
+    {
+     "kind": "en_to_en",
+     "query": "how long are audit records kept",
+     "note": "e-logs",
+     "rank": 1,
+     "returned": ["e-logs", "late-e-owner", "late-e-region", "late-e-quota", "r-certificate"],
+     "ms": 18.6
+    },
+    {
+     "kind": "en_to_en",
+     "query": "who has to approve a change in billing",
+     "note": "e-review",
+     "rank": 1,
+     "returned": ["e-review", "late-e-region", "late-r-vendor", "late-e-timeout", "e-budget"],
+     "ms": 17.4
+    },
+    {
+     "kind": "en_to_en",
+     "query": "is it allowed to show real customer data in a demo",
+     "note": "e-demo",
+     "rank": 1,
+     "returned": ["e-demo", "late-e-quota", "e-staging", "late-e-region", "r-backup"],
+     "ms": 16.8
+    },
+    {
+     "kind": "en_to_en",
+     "query": "how do I undo a bad deployment",
+     "note": "e-rollback",
+     "rank": 1,
+     "returned": ["e-rollback", "late-e-timeout", "e-freeze", "e-onboard", "late-r-access"],
+     "ms": 17.7
+    },
+    {
+     "kind": "en_to_en",
+     "query": "when can I ship again after the winter break",
+     "note": "e-freeze",
+     "rank": null,
+     "returned": ["late-e-timeout", "late-e-region", "e-rollback", "r-vacation", "late-e-owner"],
+     "ms": 16.2
+    },
+    {
+     "kind": "en_to_en",
+     "query": "who looks after a new colleague",
+     "note": "e-onboard",
+     "rank": 1,
+     "returned": ["e-onboard", "late-e-quota", "late-e-owner", "late-r-vendor", "e-logs"],
+     "ms": 20.2
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "за сколько просить отпуск в декабре",
+     "note": "r-vacation",
+     "rank": 1,
+     "returned": ["r-vacation", "r-holiday", "r-incident", "e-budget", "late-r-retry"],
+     "ms": 16.6
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "нужно ли разрешение на кресло",
+     "note": "r-hardware",
+     "rank": 1,
+     "returned": ["r-hardware", "late-r-access", "e-budget", "late-r-vendor", "r-dependency"],
+     "ms": 17.9
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "как быстро отвечать клиентам",
+     "note": "r-support",
+     "rank": 3,
+     "returned": ["late-r-mobile", "late-r-retry", "r-support", "late-e-quota", "e-demo"],
+     "ms": 18.6
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "в какой день нельзя ставить созвоны",
+     "note": "r-meeting",
+     "rank": 2,
+     "returned": ["r-interview", "r-meeting", "late-r-vendor", "r-holiday", "r-incident"],
+     "ms": 21.9
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "кто смотрит лицензию нового пакета",
+     "note": "r-dependency",
+     "rank": 3,
+     "returned": ["late-r-vendor", "late-r-mobile", "r-dependency", "r-holiday", "r-hardware"],
+     "ms": 19.1
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "сколько дней отдыха за работу в праздник",
+     "note": "r-holiday",
+     "rank": 1,
+     "returned": ["r-holiday", "r-incident", "r-certificate", "r-vacation", "r-interview"],
+     "ms": 15.4
+    },
+    {
+     "kind": "mixed",
+     "query": "какой у нас deploy freeze в декабре",
+     "note": "e-freeze",
+     "rank": 5,
+     "returned": ["r-vacation", "late-r-vendor", "r-interview", "r-holiday", "e-freeze"],
+     "ms": 17.0
+    },
+    {
+     "kind": "mixed",
+     "query": "feature flag когда удалять из кода",
+     "note": "r-flags",
+     "rank": 1,
+     "returned": ["r-flags", "late-r-access", "e-review", "late-r-vendor", "late-r-retry"],
+     "ms": 16.3
+    },
+    {
+     "kind": "mixed",
+     "query": "refund больше 500 евро кто подписывает",
+     "note": "e-refund",
+     "rank": 1,
+     "returned": ["e-refund", "late-r-vendor", "late-r-retry", "r-holiday", "r-incident"],
+     "ms": 19.6
+    },
+    {
+     "kind": "mixed",
+     "query": "postmortem по сбою за сколько дней публикуем",
+     "note": "r-incident",
+     "rank": 1,
+     "returned": ["r-incident", "r-certificate", "late-r-retry", "late-r-vendor", "e-logs"],
+     "ms": 16.9
+    },
+    {
+     "kind": "mixed",
+     "query": "on-call в праздник сколько days off",
+     "note": "r-holiday",
+     "rank": 1,
+     "returned": ["r-holiday", "e-onboard", "e-password", "late-e-quota", "e-refund"],
+     "ms": 16.1
+    },
+    {
+     "kind": "mixed",
+     "query": "staging database когда refresh",
+     "note": "e-staging",
+     "rank": 1,
+     "returned": ["e-staging", "late-r-access", "late-e-quota", "r-backup", "e-search"],
+     "ms": 14.4
+    },
+    {
+     "kind": "mixed",
+     "query": "нужен ли approval на конференцию от lead",
+     "note": "e-budget",
+     "rank": 1,
+     "returned": ["e-budget", "late-r-access", "late-r-retry", "late-r-vendor", "e-review"],
+     "ms": 17.7
+    },
+    {
+     "kind": "mixed",
+     "query": "backup restore check как часто делаем",
+     "note": "r-backup",
+     "rank": 4,
+     "returned": ["late-e-timeout", "late-r-retry", "late-r-mobile", "r-backup", "late-r-access"],
+     "ms": 15.8
+    },
+    {
+     "kind": "late_same",
+     "query": "how long do we wait for the payment provider",
+     "note": "late-e-timeout",
+     "rank": null,
+     "returned": ["late-e-quota", "e-onboard", "late-e-region", "e-refund", "r-support"],
+     "ms": 16.5
+    },
+    {
+     "kind": "late_cross",
+     "query": "сколько ждём ответа платёжного шлюза",
+     "note": "late-e-timeout",
+     "rank": null,
+     "returned": ["late-r-retry", "late-e-quota", "r-support", "e-refund", "late-e-owner"],
+     "ms": 16.5
+    },
+    {
+     "kind": "late_same",
+     "query": "where are files of European customers stored",
+     "note": "late-e-region",
+     "rank": 1,
+     "returned": ["late-e-region", "late-e-timeout", "late-e-owner", "e-demo", "late-e-quota"],
+     "ms": 17.5
+    },
+    {
+     "kind": "late_cross",
+     "query": "где лежат файлы европейских пользователей",
+     "note": "late-e-region",
+     "rank": null,
+     "returned": ["late-e-owner", "late-r-mobile", "late-e-timeout", "c-size-2", "e-demo"],
+     "ms": 15.5
+    },
+    {
+     "kind": "late_same",
+     "query": "which team is responsible for the mobile app",
+     "note": "late-e-owner",
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-timeout", "e-refund", "late-r-mobile", "late-e-region"],
+     "ms": 16.5
+    },
+    {
+     "kind": "late_cross",
+     "query": "какая команда отвечает за мобильное приложение",
+     "note": "late-e-owner",
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-retry", "late-r-access", "r-vacation", "r-certificate"],
+     "ms": 16.4
+    },
+    {
+     "kind": "late_same",
+     "query": "how much data may an analyst read per day",
+     "note": "late-e-quota",
+     "rank": 1,
+     "returned": ["late-e-quota", "c-size-2", "e-demo", "e-staging", "e-logs"],
+     "ms": 18.1
+    },
+    {
+     "kind": "late_cross",
+     "query": "сколько данных аналитик может прочитать за сутки",
+     "note": "late-e-quota",
+     "rank": 3,
+     "returned": ["r-certificate", "late-r-vendor", "late-e-quota", "r-vacation", "e-staging"],
+     "ms": 16.0
+    },
+    {
+     "kind": "late_same",
+     "query": "сколько раз повторяем отправку уведомления",
+     "note": "late-r-retry",
+     "rank": 1,
+     "returned": ["late-r-retry", "r-backup", "late-r-vendor", "late-e-timeout", "e-password"],
+     "ms": 15.5
+    },
+    {
+     "kind": "late_cross",
+     "query": "how many times is a failed notification sent again",
+     "note": "late-r-retry",
+     "rank": 5,
+     "returned": ["e-password", "late-e-timeout", "e-rollback", "e-logs", "late-r-retry"],
+     "ms": 16.4
+    },
+    {
+     "kind": "late_same",
+     "query": "на какое время дают права администратора",
+     "note": "late-r-access",
+     "rank": 3,
+     "returned": ["r-support", "late-r-vendor", "late-r-access", "r-interview", "e-logs"],
+     "ms": 18.1
+    },
+    {
+     "kind": "late_cross",
+     "query": "how long does admin access last",
+     "note": "late-r-access",
+     "rank": null,
+     "returned": ["late-e-owner", "late-e-quota", "e-logs", "e-onboard", "r-certificate"],
+     "ms": 15.7
+    },
+    {
+     "kind": "late_same",
+     "query": "какие версии Android мы больше не поддерживаем",
+     "note": "late-r-mobile",
+     "rank": 1,
+     "returned": ["late-r-mobile", "late-r-retry", "e-freeze", "late-r-access", "c-lang-2"],
+     "ms": 15.0
+    },
+    {
+     "kind": "late_cross",
+     "query": "which Android versions are no longer supported",
+     "note": "late-r-mobile",
+     "rank": 4,
+     "returned": ["e-freeze", "e-password", "e-logs", "late-r-mobile", "late-e-timeout"],
+     "ms": 16.0
+    },
+    {
+     "kind": "late_same",
+     "query": "что решили про договор с хостингом",
+     "note": "late-r-vendor",
+     "rank": 1,
+     "returned": ["late-r-vendor", "late-r-mobile", "late-r-retry", "late-e-region", "e-review"],
+     "ms": 16.1
+    },
+    {
+     "kind": "late_cross",
+     "query": "are we staying with our hosting provider",
+     "note": "late-r-vendor",
+     "rank": null,
+     "returned": ["late-e-region", "late-e-timeout", "e-password", "late-e-quota", "late-e-owner"],
+     "ms": 17.7
+    },
+    {
+     "kind": "correction",
+     "query": "which port does the message broker use",
+     "note": "c-port-2",
+     "rank": 1,
+     "returned": ["c-port-2", "late-e-timeout", "r-hardware", "e-onboard", "late-r-mobile"],
+     "ms": 15.4
+    },
+    {
+     "kind": "correction",
+     "query": "какой порт у брокера сообщений",
+     "note": "c-port-2",
+     "rank": 2,
+     "returned": ["late-r-mobile", "c-port-2", "late-r-vendor", "late-e-timeout", "late-r-retry"],
+     "ms": 16.2
+    },
+    {
+     "kind": "correction",
+     "query": "когда общее собрание",
+     "note": "c-room-2",
+     "rank": 1,
+     "returned": ["c-room-2", "late-e-quota", "late-r-access", "late-e-timeout", "late-e-owner"],
+     "ms": 15.1
+    },
+    {
+     "kind": "correction",
+     "query": "when is the all-hands meeting",
+     "note": "c-room-2",
+     "rank": null,
+     "returned": ["late-e-quota", "e-budget", "e-staging", "late-e-owner", "late-e-timeout"],
+     "ms": 17.6
+    },
+    {
+     "kind": "correction",
+     "query": "на каком языке пишем новые сервисы",
+     "note": "c-lang-2",
+     "rank": 1,
+     "returned": ["c-lang-2", "late-r-retry", "r-incident", "late-r-vendor", "late-e-owner"],
+     "ms": 15.4
+    },
+    {
+     "kind": "correction",
+     "query": "which language do we use for new services",
+     "note": "c-lang-2",
+     "rank": 4,
+     "returned": ["late-e-owner", "late-e-quota", "late-e-timeout", "c-lang-2", "e-password"],
+     "ms": 15.2
+    },
+    {
+     "kind": "correction",
+     "query": "maximum size of an uploaded file",
+     "note": "c-size-2",
+     "rank": 1,
+     "returned": ["c-size-2", "late-e-owner", "e-demo", "late-e-region", "late-e-timeout"],
+     "ms": 15.7
+    },
+    {
+     "kind": "correction",
+     "query": "какой максимальный размер файла",
+     "note": "c-size-2",
+     "rank": 2,
+     "returned": ["late-r-mobile", "c-size-2", "late-e-region", "late-e-timeout", "c-port-2"],
+     "ms": 14.4
+    },
+    {
+     "kind": "unanswerable",
+     "query": "what is the wifi password for guests",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-region", "late-e-owner", "late-e-timeout", "c-port-2", "e-password"],
+     "ms": 18.4
+    },
+    {
+     "kind": "unanswerable",
+     "query": "какая зарплата у стажёра",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-vendor", "e-refund", "late-e-quota", "late-r-mobile", "e-staging"],
+     "ms": 17.1
+    },
+    {
+     "kind": "unanswerable",
+     "query": "who won the table tennis tournament",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-region", "late-e-owner", "late-e-timeout", "e-review"],
+     "ms": 17.9
+    },
+    {
+     "kind": "unanswerable",
+     "query": "как подключить принтер на первом этаже к телефону",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-retry", "late-r-access", "c-lang-2", "r-hardware"],
+     "ms": 16.1
+    },
+    {
+     "kind": "unanswerable",
+     "query": "what is the parental leave policy",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-quota", "e-budget", "e-refund", "late-e-region", "late-e-timeout"],
+     "ms": 17.7
+    },
+    {
+     "kind": "unanswerable",
+     "query": "где купить билеты на корпоратив",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-vendor", "late-r-mobile", "r-hardware", "c-lang-2", "late-e-region"],
+     "ms": 15.6
+    },
+    {
+     "kind": "unanswerable",
+     "query": "which tax form do contractors sign",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-quota", "e-refund", "late-e-region", "e-review", "late-e-timeout"],
+     "ms": 15.2
+    },
+    {
+     "kind": "unanswerable",
+     "query": "какой пробег у служебной машины",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-vendor", "late-r-mobile", "late-e-region", "r-backup", "late-e-quota"],
+     "ms": 15.1
+    }
+   ]
+  },
+  "hybrid_256": {
+   "kinds": {
+    "ru_to_en": {
+     "n": 12,
+     "at_1": 0,
+     "at_5": 10,
+     "mrr": 0.276
+    },
+    "en_to_ru": {
+     "n": 12,
+     "at_1": 0,
+     "at_5": 8,
+     "mrr": 0.193
+    },
+    "en_to_en": {
+     "n": 6,
+     "at_1": 5,
+     "at_5": 5,
+     "mrr": 0.833
+    },
+    "ru_to_ru": {
+     "n": 6,
+     "at_1": 3,
+     "at_5": 6,
+     "mrr": 0.667
+    },
+    "mixed": {
+     "n": 8,
+     "at_1": 6,
+     "at_5": 8,
+     "mrr": 0.8
+    },
+    "late_same": {
+     "n": 8,
+     "at_1": 6,
+     "at_5": 7,
+     "mrr": 0.812
+    },
+    "late_cross": {
+     "n": 8,
+     "at_1": 1,
+     "at_5": 2,
+     "mrr": 0.15
+    },
+    "correction": {
+     "n": 8,
+     "at_1": 4,
+     "at_5": 7,
+     "mrr": 0.635
+    },
+    "unanswerable": {
+     "n": 8,
+     "returned_something": 8
+    }
+   },
+   "superseded_returned": 0,
+   "foreign_returned": 0,
+   "modes": ["hybrid"],
+   "recall_ms": {
+    "p50": 17.05,
+    "p95": 20.5
+   },
+   "remember_ms_mean": 30.1,
+   "other_team_status": 403,
+   "rows": [
+    {
+     "kind": "ru_to_en",
+     "query": "что делать, если новая версия сломалась",
+     "note": "e-rollback",
+     "rank": 5,
+     "returned": ["late-r-access", "late-r-retry", "late-r-mobile", "late-r-vendor", "e-rollback"],
+     "ms": 16.8
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "можно ли выкатывать обновления перед Новым годом",
+     "note": "e-freeze",
+     "rank": null,
+     "returned": ["late-r-vendor", "late-r-mobile", "late-r-access", "r-hardware", "late-e-region"],
+     "ms": 17.6
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "когда новый сотрудник начинает дежурить",
+     "note": "e-onboard",
+     "rank": 4,
+     "returned": ["late-r-access", "late-r-vendor", "r-holiday", "e-onboard", "r-alerts"],
+     "ms": 16.4
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "кто разрешает поездку на конференцию",
+     "note": "e-budget",
+     "rank": 5,
+     "returned": ["r-holiday", "late-r-vendor", "late-r-mobile", "late-r-access", "e-budget"],
+     "ms": 19.1
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "сколько времени хранятся журналы приложения",
+     "note": "e-logs",
+     "rank": 2,
+     "returned": ["late-r-retry", "e-logs", "late-r-access", "late-e-owner", "late-e-quota"],
+     "ms": 16.5
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "сколько человек проверяют правки в расчётах с клиентами",
+     "note": "e-review",
+     "rank": null,
+     "returned": ["r-backup", "r-certificate", "late-r-retry", "late-r-mobile", "late-r-vendor"],
+     "ms": 17.7
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "как часто меняем общие пароли",
+     "note": "e-password",
+     "rank": 3,
+     "returned": ["late-r-retry", "late-r-mobile", "e-password", "late-r-access", "late-e-timeout"],
+     "ms": 17.6
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "у меня украли ноутбук, как быстро сообщить",
+     "note": "e-laptop",
+     "rank": 3,
+     "returned": ["late-r-mobile", "late-r-retry", "e-laptop", "late-r-vendor", "late-r-access"],
+     "ms": 17.9
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "когда обновляется тестовая база данных",
+     "note": "e-staging",
+     "rank": 2,
+     "returned": ["late-r-access", "e-staging", "late-e-timeout", "late-e-quota", "e-rollback"],
+     "ms": 20.5
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "на каких данных показываем продукт покупателям",
+     "note": "e-demo",
+     "rank": 4,
+     "returned": ["late-r-mobile", "r-backup", "late-r-vendor", "e-demo", "c-lang-2"],
+     "ms": 19.4
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "почему новая статья не находится поиском",
+     "note": "e-search",
+     "rank": 4,
+     "returned": ["late-r-access", "late-r-retry", "late-r-vendor", "e-search", "r-meeting"],
+     "ms": 18.5
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "кто утверждает возврат крупной суммы",
+     "note": "e-refund",
+     "rank": 2,
+     "returned": ["late-r-vendor", "e-refund", "r-holiday", "e-review", "late-r-mobile"],
+     "ms": 18.3
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "what to do when the same alarm keeps firing at night",
+     "note": "r-alerts",
+     "rank": 3,
+     "returned": ["e-staging", "late-e-quota", "r-alerts", "late-e-owner", "e-search"],
+     "ms": 20.3
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how early must I ask for time off",
+     "note": "r-vacation",
+     "rank": null,
+     "returned": ["e-onboard", "e-laptop", "r-support", "r-alerts", "e-refund"],
+     "ms": 30.6
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how do we know that our backups can be restored",
+     "note": "r-backup",
+     "rank": null,
+     "returned": ["late-e-region", "late-e-owner", "e-laptop", "late-r-access", "late-r-vendor"],
+     "ms": 17.5
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "which day of the week has no meetings",
+     "note": "r-meeting",
+     "rank": 5,
+     "returned": ["late-e-quota", "e-freeze", "late-e-timeout", "late-e-owner", "r-meeting"],
+     "ms": 16.3
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "who makes sure the website certificate was renewed",
+     "note": "r-certificate",
+     "rank": 4,
+     "returned": ["late-e-region", "late-e-timeout", "late-e-owner", "r-certificate", "e-review"],
+     "ms": 19.4
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "when do we decide about a job applicant",
+     "note": "r-interview",
+     "rank": 4,
+     "returned": ["late-e-quota", "e-budget", "e-onboard", "r-interview", "late-e-owner"],
+     "ms": 17.6
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "when should an old feature toggle be removed",
+     "note": "r-flags",
+     "rank": null,
+     "returned": ["late-e-timeout", "late-r-access", "e-laptop", "e-rollback", "c-size-2"],
+     "ms": 16.7
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how long do we have to publish a postmortem",
+     "note": "r-incident",
+     "rank": 5,
+     "returned": ["late-e-owner", "late-e-quota", "e-logs", "e-rollback", "r-incident"],
+     "ms": 16.8
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how fast do we reply to a customer email",
+     "note": "r-support",
+     "rank": 4,
+     "returned": ["late-e-timeout", "e-demo", "late-e-quota", "r-support", "late-e-owner"],
+     "ms": 18.5
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "may I order a second screen myself",
+     "note": "r-hardware",
+     "rank": 2,
+     "returned": ["late-e-timeout", "r-hardware", "late-e-quota", "late-r-mobile", "c-size-2"],
+     "ms": 16.9
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "what must happen before adding a third-party package",
+     "note": "r-dependency",
+     "rank": null,
+     "returned": ["late-e-timeout", "e-budget", "e-rollback", "e-review", "e-laptop"],
+     "ms": 16.5
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "compensation for being on duty on a public holiday",
+     "note": "r-holiday",
+     "rank": 3,
+     "returned": ["e-refund", "late-e-timeout", "r-holiday", "e-onboard", "r-incident"],
+     "ms": 15.2
+    },
+    {
+     "kind": "en_to_en",
+     "query": "how long are audit records kept",
+     "note": "e-logs",
+     "rank": 1,
+     "returned": ["e-logs", "late-e-region", "late-e-owner", "late-e-quota", "r-certificate"],
+     "ms": 16.7
+    },
+    {
+     "kind": "en_to_en",
+     "query": "who has to approve a change in billing",
+     "note": "e-review",
+     "rank": 1,
+     "returned": ["e-review", "late-e-region", "late-e-timeout", "e-budget", "r-dependency"],
+     "ms": 15.1
+    },
+    {
+     "kind": "en_to_en",
+     "query": "is it allowed to show real customer data in a demo",
+     "note": "e-demo",
+     "rank": 1,
+     "returned": ["e-demo", "late-e-quota", "late-e-timeout", "e-staging", "r-backup"],
+     "ms": 17.1
+    },
+    {
+     "kind": "en_to_en",
+     "query": "how do I undo a bad deployment",
+     "note": "e-rollback",
+     "rank": 1,
+     "returned": ["e-rollback", "late-e-timeout", "e-freeze", "e-onboard", "late-r-retry"],
+     "ms": 18.2
+    },
+    {
+     "kind": "en_to_en",
+     "query": "when can I ship again after the winter break",
+     "note": "e-freeze",
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-region", "late-e-timeout", "e-rollback", "late-r-vendor"],
+     "ms": 17.6
+    },
+    {
+     "kind": "en_to_en",
+     "query": "who looks after a new colleague",
+     "note": "e-onboard",
+     "rank": 1,
+     "returned": ["e-onboard", "late-e-quota", "late-e-owner", "late-r-vendor", "e-logs"],
+     "ms": 16.2
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "за сколько просить отпуск в декабре",
+     "note": "r-vacation",
+     "rank": 1,
+     "returned": ["r-vacation", "late-r-vendor", "late-r-retry", "r-incident", "r-holiday"],
+     "ms": 16.7
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "нужно ли разрешение на кресло",
+     "note": "r-hardware",
+     "rank": 1,
+     "returned": ["r-hardware", "late-r-vendor", "late-r-mobile", "late-r-access", "late-r-retry"],
+     "ms": 16.8
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "как быстро отвечать клиентам",
+     "note": "r-support",
+     "rank": 3,
+     "returned": ["late-r-mobile", "late-r-retry", "r-support", "late-r-access", "e-demo"],
+     "ms": 16.4
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "в какой день нельзя ставить созвоны",
+     "note": "r-meeting",
+     "rank": 3,
+     "returned": ["late-r-vendor", "r-interview", "r-meeting", "r-holiday", "late-r-retry"],
+     "ms": 17.3
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "кто смотрит лицензию нового пакета",
+     "note": "r-dependency",
+     "rank": 3,
+     "returned": ["late-r-mobile", "late-r-vendor", "r-dependency", "r-holiday", "late-r-access"],
+     "ms": 16.0
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "сколько дней отдыха за работу в праздник",
+     "note": "r-holiday",
+     "rank": 1,
+     "returned": ["r-holiday", "r-incident", "r-certificate", "r-vacation", "late-r-vendor"],
+     "ms": 15.8
+    },
+    {
+     "kind": "mixed",
+     "query": "какой у нас deploy freeze в декабре",
+     "note": "e-freeze",
+     "rank": 5,
+     "returned": ["r-vacation", "late-r-vendor", "late-r-mobile", "r-interview", "e-freeze"],
+     "ms": 15.4
+    },
+    {
+     "kind": "mixed",
+     "query": "feature flag когда удалять из кода",
+     "note": "r-flags",
+     "rank": 1,
+     "returned": ["r-flags", "late-r-access", "late-r-vendor", "e-review", "late-r-retry"],
+     "ms": 16.9
+    },
+    {
+     "kind": "mixed",
+     "query": "refund больше 500 евро кто подписывает",
+     "note": "e-refund",
+     "rank": 1,
+     "returned": ["e-refund", "late-r-vendor", "late-r-retry", "r-incident", "r-holiday"],
+     "ms": 16.8
+    },
+    {
+     "kind": "mixed",
+     "query": "postmortem по сбою за сколько дней публикуем",
+     "note": "r-incident",
+     "rank": 1,
+     "returned": ["r-incident", "r-certificate", "late-r-retry", "late-r-vendor", "late-r-access"],
+     "ms": 21.6
+    },
+    {
+     "kind": "mixed",
+     "query": "on-call в праздник сколько days off",
+     "note": "r-holiday",
+     "rank": 1,
+     "returned": ["r-holiday", "e-onboard", "e-password", "late-r-mobile", "late-r-vendor"],
+     "ms": 16.3
+    },
+    {
+     "kind": "mixed",
+     "query": "staging database когда refresh",
+     "note": "e-staging",
+     "rank": 1,
+     "returned": ["e-staging", "late-r-access", "late-r-retry", "late-e-quota", "late-r-vendor"],
+     "ms": 15.7
+    },
+    {
+     "kind": "mixed",
+     "query": "нужен ли approval на конференцию от lead",
+     "note": "e-budget",
+     "rank": 1,
+     "returned": ["e-budget", "late-r-access", "late-r-vendor", "late-r-retry", "c-lang-2"],
+     "ms": 15.1
+    },
+    {
+     "kind": "mixed",
+     "query": "backup restore check как часто делаем",
+     "note": "r-backup",
+     "rank": 5,
+     "returned": ["late-e-timeout", "late-r-retry", "late-r-mobile", "late-r-access", "r-backup"],
+     "ms": 15.6
+    },
+    {
+     "kind": "late_same",
+     "query": "how long do we wait for the payment provider",
+     "note": "late-e-timeout",
+     "rank": 1,
+     "returned": ["late-e-timeout", "e-onboard", "late-e-region", "e-refund", "r-support"],
+     "ms": 19.9
+    },
+    {
+     "kind": "late_cross",
+     "query": "сколько ждём ответа платёжного шлюза",
+     "note": "late-e-timeout",
+     "rank": null,
+     "returned": ["late-r-retry", "late-e-quota", "r-support", "e-refund", "late-r-mobile"],
+     "ms": 17.0
+    },
+    {
+     "kind": "late_same",
+     "query": "where are files of European customers stored",
+     "note": "late-e-region",
+     "rank": 1,
+     "returned": ["late-e-region", "late-e-timeout", "e-demo", "late-e-owner", "late-e-quota"],
+     "ms": 16.1
+    },
+    {
+     "kind": "late_cross",
+     "query": "где лежат файлы европейских пользователей",
+     "note": "late-e-region",
+     "rank": 1,
+     "returned": ["late-e-region", "late-r-mobile", "c-size-2", "e-demo", "late-e-timeout"],
+     "ms": 17.2
+    },
+    {
+     "kind": "late_same",
+     "query": "which team is responsible for the mobile app",
+     "note": "late-e-owner",
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-region", "e-refund", "late-e-timeout", "late-r-access"],
+     "ms": 20.1
+    },
+    {
+     "kind": "late_cross",
+     "query": "какая команда отвечает за мобильное приложение",
+     "note": "late-e-owner",
+     "rank": null,
+     "returned": ["late-r-access", "late-r-mobile", "late-r-retry", "r-vacation", "r-certificate"],
+     "ms": 17.5
+    },
+    {
+     "kind": "late_same",
+     "query": "how much data may an analyst read per day",
+     "note": "late-e-quota",
+     "rank": 2,
+     "returned": ["c-size-2", "late-e-quota", "e-demo", "late-e-region", "e-staging"],
+     "ms": 16.1
+    },
+    {
+     "kind": "late_cross",
+     "query": "сколько данных аналитик может прочитать за сутки",
+     "note": "late-e-quota",
+     "rank": null,
+     "returned": ["r-certificate", "late-r-vendor", "e-staging", "r-vacation", "c-size-2"],
+     "ms": 15.7
+    },
+    {
+     "kind": "late_same",
+     "query": "сколько раз повторяем отправку уведомления",
+     "note": "late-r-retry",
+     "rank": 1,
+     "returned": ["late-r-retry", "r-backup", "late-r-vendor", "late-r-access", "late-e-timeout"],
+     "ms": 15.9
+    },
+    {
+     "kind": "late_cross",
+     "query": "how many times is a failed notification sent again",
+     "note": "late-r-retry",
+     "rank": null,
+     "returned": ["e-password", "late-e-timeout", "e-rollback", "e-logs", "late-r-access"],
+     "ms": 20.5
+    },
+    {
+     "kind": "late_same",
+     "query": "на какое время дают права администратора",
+     "note": "late-r-access",
+     "rank": 1,
+     "returned": ["late-r-access", "late-r-vendor", "r-support", "r-interview", "c-lang-2"],
+     "ms": 17.1
+    },
+    {
+     "kind": "late_cross",
+     "query": "how long does admin access last",
+     "note": "late-r-access",
+     "rank": 5,
+     "returned": ["late-e-owner", "late-e-quota", "e-logs", "e-onboard", "late-r-access"],
+     "ms": 17.4
+    },
+    {
+     "kind": "late_same",
+     "query": "какие версии Android мы больше не поддерживаем",
+     "note": "late-r-mobile",
+     "rank": 1,
+     "returned": ["late-r-mobile", "late-r-retry", "late-r-access", "e-freeze", "c-lang-2"],
+     "ms": 18.1
+    },
+    {
+     "kind": "late_cross",
+     "query": "which Android versions are no longer supported",
+     "note": "late-r-mobile",
+     "rank": null,
+     "returned": ["e-freeze", "e-password", "e-logs", "late-e-timeout", "late-e-region"],
+     "ms": 18.3
+    },
+    {
+     "kind": "late_same",
+     "query": "что решили про договор с хостингом",
+     "note": "late-r-vendor",
+     "rank": 1,
+     "returned": ["late-r-vendor", "late-r-mobile", "late-r-access", "late-r-retry", "late-e-timeout"],
+     "ms": 16.2
+    },
+    {
+     "kind": "late_cross",
+     "query": "are we staying with our hosting provider",
+     "note": "late-r-vendor",
+     "rank": null,
+     "returned": ["late-e-region", "e-password", "late-e-quota", "late-r-mobile", "late-e-owner"],
+     "ms": 18.8
+    },
+    {
+     "kind": "correction",
+     "query": "which port does the message broker use",
+     "note": "c-port-2",
+     "rank": 1,
+     "returned": ["c-port-2", "late-e-timeout", "late-e-quota", "late-r-mobile", "e-onboard"],
+     "ms": 17.5
+    },
+    {
+     "kind": "correction",
+     "query": "какой порт у брокера сообщений",
+     "note": "c-port-2",
+     "rank": 3,
+     "returned": ["late-r-mobile", "late-r-vendor", "c-port-2", "late-e-timeout", "late-r-retry"],
+     "ms": 18.0
+    },
+    {
+     "kind": "correction",
+     "query": "когда общее собрание",
+     "note": "c-room-2",
+     "rank": 1,
+     "returned": ["c-room-2", "late-e-quota", "late-r-access", "late-e-owner", "late-r-vendor"],
+     "ms": 16.5
+    },
+    {
+     "kind": "correction",
+     "query": "when is the all-hands meeting",
+     "note": "c-room-2",
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-owner", "e-budget", "e-staging", "late-e-region"],
+     "ms": 17.6
+    },
+    {
+     "kind": "correction",
+     "query": "на каком языке пишем новые сервисы",
+     "note": "c-lang-2",
+     "rank": 1,
+     "returned": ["c-lang-2", "late-r-retry", "r-incident", "late-r-mobile", "late-r-access"],
+     "ms": 20.8
+    },
+    {
+     "kind": "correction",
+     "query": "which language do we use for new services",
+     "note": "c-lang-2",
+     "rank": 4,
+     "returned": ["late-e-owner", "late-e-region", "late-e-timeout", "c-lang-2", "e-password"],
+     "ms": 16.1
+    },
+    {
+     "kind": "correction",
+     "query": "maximum size of an uploaded file",
+     "note": "c-size-2",
+     "rank": 1,
+     "returned": ["c-size-2", "late-e-region", "late-e-owner", "e-demo", "late-e-timeout"],
+     "ms": 17.1
+    },
+    {
+     "kind": "correction",
+     "query": "какой максимальный размер файла",
+     "note": "c-size-2",
+     "rank": 2,
+     "returned": ["late-r-mobile", "c-size-2", "late-e-region", "late-e-timeout", "c-port-2"],
+     "ms": 16.8
+    },
+    {
+     "kind": "unanswerable",
+     "query": "what is the wifi password for guests",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-region", "late-e-owner", "late-e-quota", "late-e-timeout", "c-port-2"],
+     "ms": 17.0
+    },
+    {
+     "kind": "unanswerable",
+     "query": "какая зарплата у стажёра",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-vendor", "e-refund", "late-e-quota", "late-r-mobile", "late-r-retry"],
+     "ms": 19.1
+    },
+    {
+     "kind": "unanswerable",
+     "query": "who won the table tennis tournament",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-owner", "late-e-region", "late-e-timeout", "e-review"],
+     "ms": 16.8
+    },
+    {
+     "kind": "unanswerable",
+     "query": "как подключить принтер на первом этаже к телефону",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-vendor", "late-r-retry", "late-r-access", "c-lang-2"],
+     "ms": 17.0
+    },
+    {
+     "kind": "unanswerable",
+     "query": "what is the parental leave policy",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-region", "e-budget", "e-refund", "late-e-timeout"],
+     "ms": 16.4
+    },
+    {
+     "kind": "unanswerable",
+     "query": "где купить билеты на корпоратив",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-vendor", "r-hardware", "c-lang-2", "late-e-region"],
+     "ms": 17.1
+    },
+    {
+     "kind": "unanswerable",
+     "query": "which tax form do contractors sign",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-timeout", "e-refund", "late-e-region", "e-review"],
+     "ms": 16.0
+    },
+    {
+     "kind": "unanswerable",
+     "query": "какой пробег у служебной машины",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-vendor", "late-e-region", "r-backup", "late-r-access"],
+     "ms": 19.2
+    }
+   ]
+  },
+  "hybrid_512": {
+   "kinds": {
+    "ru_to_en": {
+     "n": 12,
+     "at_1": 0,
+     "at_5": 10,
+     "mrr": 0.276
+    },
+    "en_to_ru": {
+     "n": 12,
+     "at_1": 0,
+     "at_5": 8,
+     "mrr": 0.168
+    },
+    "en_to_en": {
+     "n": 6,
+     "at_1": 5,
+     "at_5": 5,
+     "mrr": 0.833
+    },
+    "ru_to_ru": {
+     "n": 6,
+     "at_1": 3,
+     "at_5": 6,
+     "mrr": 0.667
+    },
+    "mixed": {
+     "n": 8,
+     "at_1": 6,
+     "at_5": 8,
+     "mrr": 0.8
+    },
+    "late_same": {
+     "n": 8,
+     "at_1": 8,
+     "at_5": 8,
+     "mrr": 1.0
+    },
+    "late_cross": {
+     "n": 8,
+     "at_1": 1,
+     "at_5": 5,
+     "mrr": 0.269
+    },
+    "correction": {
+     "n": 8,
+     "at_1": 4,
+     "at_5": 7,
+     "mrr": 0.635
+    },
+    "unanswerable": {
+     "n": 8,
+     "returned_something": 8
+    }
+   },
+   "superseded_returned": 0,
+   "foreign_returned": 0,
+   "modes": ["hybrid"],
+   "recall_ms": {
+    "p50": 17.4,
+    "p95": 20.3
+   },
+   "remember_ms_mean": 33.7,
+   "other_team_status": 403,
+   "rows": [
+    {
+     "kind": "ru_to_en",
+     "query": "что делать, если новая версия сломалась",
+     "note": "e-rollback",
+     "rank": 5,
+     "returned": ["late-r-access", "late-r-retry", "late-r-vendor", "late-r-mobile", "e-rollback"],
+     "ms": 18.0
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "можно ли выкатывать обновления перед Новым годом",
+     "note": "e-freeze",
+     "rank": null,
+     "returned": ["late-r-vendor", "late-r-mobile", "late-r-access", "r-hardware", "late-e-region"],
+     "ms": 17.0
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "когда новый сотрудник начинает дежурить",
+     "note": "e-onboard",
+     "rank": 4,
+     "returned": ["late-r-access", "late-r-vendor", "r-holiday", "e-onboard", "r-alerts"],
+     "ms": 16.9
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "кто разрешает поездку на конференцию",
+     "note": "e-budget",
+     "rank": 5,
+     "returned": ["late-r-vendor", "late-r-mobile", "r-holiday", "late-r-access", "e-budget"],
+     "ms": 17.0
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "сколько времени хранятся журналы приложения",
+     "note": "e-logs",
+     "rank": 2,
+     "returned": ["late-r-retry", "e-logs", "late-e-owner", "late-r-access", "late-e-quota"],
+     "ms": 18.4
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "сколько человек проверяют правки в расчётах с клиентами",
+     "note": "e-review",
+     "rank": null,
+     "returned": ["r-backup", "r-certificate", "late-r-retry", "late-r-access", "e-demo"],
+     "ms": 17.4
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "как часто меняем общие пароли",
+     "note": "e-password",
+     "rank": 3,
+     "returned": ["late-r-retry", "late-r-mobile", "e-password", "late-r-access", "late-e-timeout"],
+     "ms": 16.5
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "у меня украли ноутбук, как быстро сообщить",
+     "note": "e-laptop",
+     "rank": 3,
+     "returned": ["late-r-mobile", "late-r-retry", "e-laptop", "late-r-access", "late-r-vendor"],
+     "ms": 16.9
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "когда обновляется тестовая база данных",
+     "note": "e-staging",
+     "rank": 2,
+     "returned": ["late-r-access", "e-staging", "late-e-quota", "late-e-timeout", "e-rollback"],
+     "ms": 15.1
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "на каких данных показываем продукт покупателям",
+     "note": "e-demo",
+     "rank": 4,
+     "returned": ["r-backup", "late-r-mobile", "late-r-vendor", "e-demo", "c-lang-2"],
+     "ms": 19.4
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "почему новая статья не находится поиском",
+     "note": "e-search",
+     "rank": 4,
+     "returned": ["late-r-access", "late-r-vendor", "late-r-retry", "e-search", "r-meeting"],
+     "ms": 16.1
+    },
+    {
+     "kind": "ru_to_en",
+     "query": "кто утверждает возврат крупной суммы",
+     "note": "e-refund",
+     "rank": 2,
+     "returned": ["late-r-vendor", "e-refund", "r-holiday", "e-review", "late-r-mobile"],
+     "ms": 16.5
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "what to do when the same alarm keeps firing at night",
+     "note": "r-alerts",
+     "rank": 3,
+     "returned": ["e-staging", "late-e-quota", "r-alerts", "late-e-owner", "e-search"],
+     "ms": 16.9
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how early must I ask for time off",
+     "note": "r-vacation",
+     "rank": null,
+     "returned": ["e-onboard", "e-laptop", "r-support", "r-alerts", "e-refund"],
+     "ms": 15.5
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how do we know that our backups can be restored",
+     "note": "r-backup",
+     "rank": null,
+     "returned": ["late-e-region", "late-e-owner", "e-laptop", "late-r-access", "e-staging"],
+     "ms": 16.3
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "which day of the week has no meetings",
+     "note": "r-meeting",
+     "rank": 5,
+     "returned": ["late-e-quota", "e-freeze", "late-e-timeout", "late-e-owner", "r-meeting"],
+     "ms": 18.8
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "who makes sure the website certificate was renewed",
+     "note": "r-certificate",
+     "rank": 4,
+     "returned": ["late-e-region", "late-e-timeout", "late-e-owner", "r-certificate", "e-review"],
+     "ms": 16.3
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "when do we decide about a job applicant",
+     "note": "r-interview",
+     "rank": 4,
+     "returned": ["late-e-quota", "e-budget", "e-onboard", "r-interview", "late-e-owner"],
+     "ms": 17.6
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "when should an old feature toggle be removed",
+     "note": "r-flags",
+     "rank": null,
+     "returned": ["late-e-timeout", "late-r-access", "e-laptop", "e-rollback", "c-size-2"],
+     "ms": 16.7
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how long do we have to publish a postmortem",
+     "note": "r-incident",
+     "rank": 5,
+     "returned": ["late-e-owner", "late-e-quota", "e-logs", "e-rollback", "r-incident"],
+     "ms": 17.1
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "how fast do we reply to a customer email",
+     "note": "r-support",
+     "rank": 5,
+     "returned": ["late-e-timeout", "e-demo", "late-e-quota", "late-e-owner", "r-support"],
+     "ms": 18.7
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "may I order a second screen myself",
+     "note": "r-hardware",
+     "rank": 3,
+     "returned": ["late-e-timeout", "late-e-owner", "r-hardware", "late-e-quota", "late-r-mobile"],
+     "ms": 15.4
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "what must happen before adding a third-party package",
+     "note": "r-dependency",
+     "rank": null,
+     "returned": ["late-e-timeout", "e-budget", "e-rollback", "e-review", "e-laptop"],
+     "ms": 17.0
+    },
+    {
+     "kind": "en_to_ru",
+     "query": "compensation for being on duty on a public holiday",
+     "note": "r-holiday",
+     "rank": 4,
+     "returned": ["e-refund", "e-onboard", "late-e-timeout", "r-holiday", "r-incident"],
+     "ms": 17.2
+    },
+    {
+     "kind": "en_to_en",
+     "query": "how long are audit records kept",
+     "note": "e-logs",
+     "rank": 1,
+     "returned": ["e-logs", "late-e-region", "late-e-quota", "late-e-owner", "r-certificate"],
+     "ms": 15.8
+    },
+    {
+     "kind": "en_to_en",
+     "query": "who has to approve a change in billing",
+     "note": "e-review",
+     "rank": 1,
+     "returned": ["e-review", "late-e-timeout", "late-e-region", "late-r-vendor", "e-budget"],
+     "ms": 18.1
+    },
+    {
+     "kind": "en_to_en",
+     "query": "is it allowed to show real customer data in a demo",
+     "note": "e-demo",
+     "rank": 1,
+     "returned": ["e-demo", "late-e-quota", "late-e-timeout", "late-e-region", "e-staging"],
+     "ms": 17.2
+    },
+    {
+     "kind": "en_to_en",
+     "query": "how do I undo a bad deployment",
+     "note": "e-rollback",
+     "rank": 1,
+     "returned": ["e-rollback", "late-e-timeout", "e-freeze", "e-onboard", "late-r-retry"],
+     "ms": 16.6
+    },
+    {
+     "kind": "en_to_en",
+     "query": "when can I ship again after the winter break",
+     "note": "e-freeze",
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-region", "late-e-timeout", "late-r-vendor", "late-e-owner"],
+     "ms": 17.0
+    },
+    {
+     "kind": "en_to_en",
+     "query": "who looks after a new colleague",
+     "note": "e-onboard",
+     "rank": 1,
+     "returned": ["e-onboard", "late-e-quota", "late-e-owner", "late-r-vendor", "e-logs"],
+     "ms": 18.4
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "за сколько просить отпуск в декабре",
+     "note": "r-vacation",
+     "rank": 1,
+     "returned": ["r-vacation", "late-r-vendor", "r-incident", "r-holiday", "e-budget"],
+     "ms": 16.1
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "нужно ли разрешение на кресло",
+     "note": "r-hardware",
+     "rank": 1,
+     "returned": ["r-hardware", "late-r-vendor", "late-r-access", "late-r-retry", "e-budget"],
+     "ms": 15.8
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "как быстро отвечать клиентам",
+     "note": "r-support",
+     "rank": 3,
+     "returned": ["late-r-mobile", "late-r-retry", "r-support", "late-r-access", "e-demo"],
+     "ms": 15.2
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "в какой день нельзя ставить созвоны",
+     "note": "r-meeting",
+     "rank": 3,
+     "returned": ["r-interview", "late-r-vendor", "r-meeting", "r-holiday", "late-r-retry"],
+     "ms": 15.4
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "кто смотрит лицензию нового пакета",
+     "note": "r-dependency",
+     "rank": 3,
+     "returned": ["late-r-vendor", "late-r-mobile", "r-dependency", "r-holiday", "late-r-access"],
+     "ms": 15.9
+    },
+    {
+     "kind": "ru_to_ru",
+     "query": "сколько дней отдыха за работу в праздник",
+     "note": "r-holiday",
+     "rank": 1,
+     "returned": ["r-holiday", "r-incident", "r-certificate", "r-vacation", "late-r-vendor"],
+     "ms": 18.6
+    },
+    {
+     "kind": "mixed",
+     "query": "какой у нас deploy freeze в декабре",
+     "note": "e-freeze",
+     "rank": 5,
+     "returned": ["r-vacation", "late-r-vendor", "late-r-mobile", "r-interview", "e-freeze"],
+     "ms": 17.4
+    },
+    {
+     "kind": "mixed",
+     "query": "feature flag когда удалять из кода",
+     "note": "r-flags",
+     "rank": 1,
+     "returned": ["r-flags", "late-r-access", "e-review", "late-r-vendor", "late-r-retry"],
+     "ms": 19.7
+    },
+    {
+     "kind": "mixed",
+     "query": "refund больше 500 евро кто подписывает",
+     "note": "e-refund",
+     "rank": 1,
+     "returned": ["e-refund", "late-r-vendor", "late-r-retry", "r-holiday", "r-incident"],
+     "ms": 19.2
+    },
+    {
+     "kind": "mixed",
+     "query": "postmortem по сбою за сколько дней публикуем",
+     "note": "r-incident",
+     "rank": 1,
+     "returned": ["r-incident", "r-certificate", "late-r-retry", "late-r-access", "late-r-vendor"],
+     "ms": 19.4
+    },
+    {
+     "kind": "mixed",
+     "query": "on-call в праздник сколько days off",
+     "note": "r-holiday",
+     "rank": 1,
+     "returned": ["r-holiday", "e-onboard", "e-password", "late-r-mobile", "e-refund"],
+     "ms": 21.8
+    },
+    {
+     "kind": "mixed",
+     "query": "staging database когда refresh",
+     "note": "e-staging",
+     "rank": 1,
+     "returned": ["e-staging", "late-r-access", "late-e-quota", "late-r-retry", "late-r-vendor"],
+     "ms": 18.1
+    },
+    {
+     "kind": "mixed",
+     "query": "нужен ли approval на конференцию от lead",
+     "note": "e-budget",
+     "rank": 1,
+     "returned": ["e-budget", "late-r-access", "late-r-mobile", "late-r-vendor", "late-r-retry"],
+     "ms": 18.4
+    },
+    {
+     "kind": "mixed",
+     "query": "backup restore check как часто делаем",
+     "note": "r-backup",
+     "rank": 5,
+     "returned": ["late-e-timeout", "late-r-retry", "late-r-mobile", "late-r-access", "r-backup"],
+     "ms": 17.4
+    },
+    {
+     "kind": "late_same",
+     "query": "how long do we wait for the payment provider",
+     "note": "late-e-timeout",
+     "rank": 1,
+     "returned": ["late-e-timeout", "e-onboard", "late-e-region", "e-refund", "r-support"],
+     "ms": 19.2
+    },
+    {
+     "kind": "late_cross",
+     "query": "сколько ждём ответа платёжного шлюза",
+     "note": "late-e-timeout",
+     "rank": null,
+     "returned": ["late-r-retry", "late-e-quota", "r-support", "e-refund", "late-e-owner"],
+     "ms": 18.3
+    },
+    {
+     "kind": "late_same",
+     "query": "where are files of European customers stored",
+     "note": "late-e-region",
+     "rank": 1,
+     "returned": ["late-e-region", "late-e-timeout", "late-e-owner", "e-demo", "late-e-quota"],
+     "ms": 17.7
+    },
+    {
+     "kind": "late_cross",
+     "query": "где лежат файлы европейских пользователей",
+     "note": "late-e-region",
+     "rank": 1,
+     "returned": ["late-e-region", "late-e-owner", "late-r-mobile", "c-size-2", "e-demo"],
+     "ms": 17.5
+    },
+    {
+     "kind": "late_same",
+     "query": "which team is responsible for the mobile app",
+     "note": "late-e-owner",
+     "rank": 1,
+     "returned": ["late-e-owner", "late-e-quota", "e-refund", "late-e-timeout", "late-r-mobile"],
+     "ms": 18.6
+    },
+    {
+     "kind": "late_cross",
+     "query": "какая команда отвечает за мобильное приложение",
+     "note": "late-e-owner",
+     "rank": null,
+     "returned": ["late-r-access", "late-r-mobile", "late-r-retry", "r-vacation", "r-certificate"],
+     "ms": 17.2
+    },
+    {
+     "kind": "late_same",
+     "query": "how much data may an analyst read per day",
+     "note": "late-e-quota",
+     "rank": 1,
+     "returned": ["late-e-quota", "c-size-2", "e-demo", "late-e-region", "e-staging"],
+     "ms": 17.5
+    },
+    {
+     "kind": "late_cross",
+     "query": "сколько данных аналитик может прочитать за сутки",
+     "note": "late-e-quota",
+     "rank": 2,
+     "returned": ["r-certificate", "late-e-quota", "r-vacation", "e-staging", "late-r-retry"],
+     "ms": 17.8
+    },
+    {
+     "kind": "late_same",
+     "query": "сколько раз повторяем отправку уведомления",
+     "note": "late-r-retry",
+     "rank": 1,
+     "returned": ["late-r-retry", "r-backup", "late-r-vendor", "late-r-access", "late-e-timeout"],
+     "ms": 18.1
+    },
+    {
+     "kind": "late_cross",
+     "query": "how many times is a failed notification sent again",
+     "note": "late-r-retry",
+     "rank": null,
+     "returned": ["e-password", "late-e-timeout", "e-rollback", "e-logs", "late-r-access"],
+     "ms": 20.5
+    },
+    {
+     "kind": "late_same",
+     "query": "на какое время дают права администратора",
+     "note": "late-r-access",
+     "rank": 1,
+     "returned": ["late-r-access", "r-support", "late-r-vendor", "r-interview", "c-lang-2"],
+     "ms": 17.5
+    },
+    {
+     "kind": "late_cross",
+     "query": "how long does admin access last",
+     "note": "late-r-access",
+     "rank": 5,
+     "returned": ["late-e-owner", "late-e-quota", "e-logs", "e-onboard", "late-r-access"],
+     "ms": 18.5
+    },
+    {
+     "kind": "late_same",
+     "query": "какие версии Android мы больше не поддерживаем",
+     "note": "late-r-mobile",
+     "rank": 1,
+     "returned": ["late-r-mobile", "late-r-retry", "late-r-access", "e-freeze", "r-alerts"],
+     "ms": 19.9
+    },
+    {
+     "kind": "late_cross",
+     "query": "which Android versions are no longer supported",
+     "note": "late-r-mobile",
+     "rank": 4,
+     "returned": ["e-freeze", "e-password", "e-logs", "late-r-mobile", "late-e-timeout"],
+     "ms": 20.3
+    },
+    {
+     "kind": "late_same",
+     "query": "что решили про договор с хостингом",
+     "note": "late-r-vendor",
+     "rank": 1,
+     "returned": ["late-r-vendor", "late-r-mobile", "late-r-access", "late-r-retry", "late-e-timeout"],
+     "ms": 18.0
+    },
+    {
+     "kind": "late_cross",
+     "query": "are we staying with our hosting provider",
+     "note": "late-r-vendor",
+     "rank": 5,
+     "returned": ["late-e-region", "e-password", "late-e-quota", "late-e-owner", "late-r-vendor"],
+     "ms": 21.6
+    },
+    {
+     "kind": "correction",
+     "query": "which port does the message broker use",
+     "note": "c-port-2",
+     "rank": 1,
+     "returned": ["c-port-2", "late-e-timeout", "late-e-owner", "late-e-quota", "r-hardware"],
+     "ms": 17.8
+    },
+    {
+     "kind": "correction",
+     "query": "какой порт у брокера сообщений",
+     "note": "c-port-2",
+     "rank": 3,
+     "returned": ["late-r-mobile", "late-r-vendor", "c-port-2", "late-e-timeout", "late-r-retry"],
+     "ms": 16.9
+    },
+    {
+     "kind": "correction",
+     "query": "когда общее собрание",
+     "note": "c-room-2",
+     "rank": 1,
+     "returned": ["c-room-2", "late-e-owner", "late-r-access", "late-e-quota", "late-r-vendor"],
+     "ms": 16.6
+    },
+    {
+     "kind": "correction",
+     "query": "when is the all-hands meeting",
+     "note": "c-room-2",
+     "rank": null,
+     "returned": ["late-e-owner", "late-e-quota", "e-budget", "e-staging", "late-e-region"],
+     "ms": 17.3
+    },
+    {
+     "kind": "correction",
+     "query": "на каком языке пишем новые сервисы",
+     "note": "c-lang-2",
+     "rank": 1,
+     "returned": ["c-lang-2", "late-r-retry", "r-incident", "late-r-vendor", "late-r-mobile"],
+     "ms": 18.7
+    },
+    {
+     "kind": "correction",
+     "query": "which language do we use for new services",
+     "note": "c-lang-2",
+     "rank": 4,
+     "returned": ["late-e-owner", "late-e-region", "late-e-timeout", "c-lang-2", "e-password"],
+     "ms": 17.2
+    },
+    {
+     "kind": "correction",
+     "query": "maximum size of an uploaded file",
+     "note": "c-size-2",
+     "rank": 1,
+     "returned": ["c-size-2", "late-e-owner", "e-demo", "late-e-region", "late-e-timeout"],
+     "ms": 16.6
+    },
+    {
+     "kind": "correction",
+     "query": "какой максимальный размер файла",
+     "note": "c-size-2",
+     "rank": 2,
+     "returned": ["late-r-mobile", "c-size-2", "late-e-region", "late-e-timeout", "c-port-2"],
+     "ms": 16.3
+    },
+    {
+     "kind": "unanswerable",
+     "query": "what is the wifi password for guests",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-region", "late-e-owner", "late-e-quota", "late-e-timeout", "c-port-2"],
+     "ms": 17.0
+    },
+    {
+     "kind": "unanswerable",
+     "query": "какая зарплата у стажёра",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-vendor", "late-r-mobile", "e-refund", "late-e-quota", "late-r-retry"],
+     "ms": 16.1
+    },
+    {
+     "kind": "unanswerable",
+     "query": "who won the table tennis tournament",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-owner", "late-e-timeout", "late-e-region", "e-review"],
+     "ms": 18.9
+    },
+    {
+     "kind": "unanswerable",
+     "query": "как подключить принтер на первом этаже к телефону",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-vendor", "late-r-retry", "late-r-access", "c-lang-2"],
+     "ms": 18.0
+    },
+    {
+     "kind": "unanswerable",
+     "query": "what is the parental leave policy",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-region", "e-budget", "e-refund", "late-e-timeout"],
+     "ms": 16.2
+    },
+    {
+     "kind": "unanswerable",
+     "query": "где купить билеты на корпоратив",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-vendor", "late-r-mobile", "c-lang-2", "r-hardware", "late-e-region"],
+     "ms": 17.6
+    },
+    {
+     "kind": "unanswerable",
+     "query": "which tax form do contractors sign",
+     "note": null,
+     "rank": null,
+     "returned": ["late-e-quota", "late-e-timeout", "e-refund", "late-e-region", "e-review"],
+     "ms": 18.4
+    },
+    {
+     "kind": "unanswerable",
+     "query": "какой пробег у служебной машины",
+     "note": null,
+     "rank": null,
+     "returned": ["late-r-mobile", "late-r-vendor", "late-e-region", "r-backup", "late-e-quota"],
+     "ms": 16.6
+    }
+   ]
+  }
+ },
+ "load_average_after": [2.06103515625, 2.92724609375, 3.87744140625],
+ "repeat_run": {
+  "same_results": true,
+  "recall_ms": {
+   "keywords": {
+    "p50": 6.55,
+    "p95": 8.2
+   },
+   "hybrid_128": {
+    "p50": 17.5,
+    "p95": 21.4
+   },
+   "hybrid_256": {
+    "p50": 21.5,
+    "p95": 26.4
+   },
+   "hybrid_512": {
+    "p50": 18.8,
+    "p95": 23.7
+   }
+  },
+  "remember_ms_mean": {
+   "keywords": 15.9,
+   "hybrid_128": 31.6,
+   "hybrid_256": 34.6,
+   "hybrid_512": 36.3
+  },
+  "load_average_before": [1.98779296875, 2.8515625, 3.8310546875]
+ },
+ "diagnostic_model_ranking_alone": {
+  "columns": ["at_1", "at_5", "n"],
+  "128": {
+   "ru_to_en": [9, 11, 12],
+   "en_to_ru": [8, 11, 12],
+   "en_to_en": [3, 6, 6],
+   "ru_to_ru": [5, 5, 6],
+   "mixed": [8, 8, 8],
+   "late_same": [3, 5, 8],
+   "late_cross": [1, 4, 8],
+   "correction": [7, 8, 8]
+  },
+  "512": {
+   "ru_to_en": [9, 11, 12],
+   "en_to_ru": [8, 11, 12],
+   "en_to_en": [3, 6, 6],
+   "ru_to_ru": [5, 5, 6],
+   "mixed": [7, 8, 8],
+   "late_same": [5, 7, 8],
+   "late_cross": [2, 7, 8],
+   "correction": [7, 8, 8]
+  },
+  "fingerprint_string_tokens": [19, 16, 23, 44, 102],
+  "fingerprint_cosine_128_vs_512": [1.0, 1.0, 1.0, 1.0, 1.0]
+ }
+}

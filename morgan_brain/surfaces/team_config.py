@@ -1,0 +1,168 @@
+"""The team configuration file: spaces, agents, teams, and what each agent may do."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+
+from morgan_brain.team_handbook import HandbookEmbedding, HandbookSource
+
+Permission = Literal["read", "write"]
+Grants = Mapping[str, frozenset[Permission]]
+PageBudget = Literal[2048, 4096, 8192, 16384, 32768, 65536]
+SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}")
+TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
+TOKEN_ENV = re.compile(r"MORGAN_TEAM_KEY_[A-Z][A-Z0-9_]{0,70}")
+MAX_BODY = 65536
+
+
+def reason(error: Exception) -> str:
+    """What to tell the operator: Morgan's own refusals, and only the kind of any other error,
+    which may quote what it failed on."""
+    quoting = (OSError, UnicodeError, ValidationError, json.JSONDecodeError, sqlite3.Error)
+    return type(error).__name__ if isinstance(error, quoting) else str(error)
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+
+class AgentConfig(Strict):
+    token_env: str
+    grants: dict[str, list[Permission]] = Field(default_factory=dict, max_length=128)
+
+
+class TeamConfig(Strict):
+    """A named set of agents that share grants, in addition to each agent's own."""
+
+    members: list[str] = Field(min_length=1, max_length=256)
+    grants: dict[str, list[Permission]] = Field(min_length=1, max_length=128)
+
+
+class NoteEmbedding(HandbookEmbedding):
+    dimension: int = Field(ge=1, le=4096)
+
+
+class Config(Strict):
+    version: Literal[1]
+    data_dir: str
+    max_db_pages_per_space: PageBudget = 16_384
+    spaces: list[str] = Field(min_length=1, max_length=128)
+    agents: dict[str, AgentConfig] = Field(min_length=1, max_length=256)
+    teams: dict[str, TeamConfig] = Field(default_factory=dict, max_length=128)
+    handbooks: dict[str, list[HandbookSource]] = Field(default_factory=dict, max_length=16)
+    handbook_embedding: HandbookEmbedding | None = None
+    handbook_reranker: HandbookEmbedding | None = None
+    note_embedding: NoteEmbedding | None = None
+    # The client gives up after ten seconds.
+    recall_deadline_seconds: float = Field(default=4.0, ge=1, le=9)
+
+
+@dataclass(frozen=True)
+class Agent:
+    name: str
+    token: SecretStr = field(repr=False)
+    grants: Grants
+
+
+def _pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(_: str) -> None:
+    raise ValueError("Non-standard JSON constant")
+
+
+def decode(data: bytes) -> Any:
+    return json.loads(
+        data.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_invalid_constant
+    )
+
+
+def _validated(data: bytes) -> Config:
+    decoded = decode(data)
+    version = decoded.get("version") if isinstance(decoded, dict) else None
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise TypeError("Invalid team configuration version")
+    return Config.model_validate(decoded)
+
+
+def read_config(path: Path) -> Config:
+    """The configuration with every name in it resolved. No secret or storage is touched."""
+    with path.open("rb") as source:
+        data = source.read(MAX_BODY + 1)
+    if len(data) > MAX_BODY:
+        raise ValueError("Team configuration is too large")
+    try:
+        config = _validated(data)
+    except (TypeError, ValueError, RecursionError):
+        raise ValueError("Invalid team configuration") from None
+    root = Path(config.data_dir)
+    if not root.is_absolute() or root != root.resolve() or root == root.parent:
+        raise ValueError("Use an absolute, non-symlink team data directory")
+    if len(set(config.spaces)) != len(config.spaces) or not all(map(SLUG.fullmatch, config.spaces)):
+        raise ValueError("Space identifiers must be unique lowercase slugs")
+    if config.note_embedding is not None:
+        config.note_embedding.local_endpoint()
+    effective_grants(config)
+    return config
+
+
+def _checked_grants(
+    grants: Mapping[str, list[Permission]], spaces: Iterable[str]
+) -> dict[str, frozenset[Permission]]:
+    if not grants.keys() <= set(spaces) or any(
+        not permissions or len(set(permissions)) != len(permissions)
+        for permissions in grants.values()
+    ):
+        raise ValueError("Grants must name configured spaces and unique permissions")
+    return {space: frozenset(permissions) for space, permissions in grants.items()}
+
+
+def effective_grants(config: Config) -> dict[str, dict[str, frozenset[Permission]]]:
+    """What each agent may do: its own grants and those of every team it is a member of."""
+    result = {
+        name: _checked_grants(agent.grants, config.spaces) for name, agent in config.agents.items()
+    }
+    for name, team in config.teams.items():
+        if (
+            not SLUG.fullmatch(name)
+            or len(set(team.members)) != len(team.members)
+            or not result.keys() >= set(team.members)
+        ):
+            raise ValueError("A team needs a lowercase slug and distinct, configured agents")
+        grants = _checked_grants(team.grants, config.spaces)
+        for member in team.members:
+            for space, permissions in grants.items():
+                result[member][space] = result[member].get(space, frozenset()) | permissions
+    if not all(result.values()):
+        raise ValueError("Grants are missing for an agent: give it or its team a space")
+    return result
+
+
+def agents_of(config: Config, env: Mapping[str, str]) -> tuple[Agent, ...]:
+    """The agents with their credentials, which only the environment holds."""
+    agents: list[Agent] = []
+    used: set[str] = set()
+    for name, grants in effective_grants(config).items():
+        variable = config.agents[name].token_env
+        if not SLUG.fullmatch(name) or not TOKEN_ENV.fullmatch(variable):
+            raise ValueError("Invalid agent identifier or credential variable")
+        token = env.get(variable, "")
+        if not TOKEN.fullmatch(token) or token in used:
+            raise ValueError("Each agent needs a distinct, high-entropy credential")
+        used.add(token)
+        agents.append(Agent(name, SecretStr(token), grants))
+    return tuple(agents)

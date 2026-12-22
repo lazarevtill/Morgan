@@ -56,3 +56,33 @@ def test_packaged_team_client_over_demo_http(tmp_path: Path) -> None:
     assert len(notes) == 1
     assert notes[0]["agent"] == "local-demo"
     assert notes[0]["text"] == text
+
+
+def test_packaged_team_client_reads_its_key_from_a_private_file(tmp_path: Path) -> None:
+    demo = runpy.run_path(
+        str(Path(__file__).resolve().parents[2] / "examples" / "team-memory" / "demo.py")
+    )
+    service, keys = demo["make_demo_service"](tmp_path)
+    token = tmp_path / "token"
+    token.write_text(keys["local-demo"] + "\n", encoding="utf-8")
+    with demo["serve_demo"](service) as origin:
+
+        def spaces() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-m", "morgan_brain.team_client", "spaces"],
+                env={
+                    "PATH": os.defpath,
+                    "MORGAN_TEAM_URL": origin,
+                    "MORGAN_TEAM_TOKEN_FILE": str(token),
+                },
+                capture_output=True,
+                check=False,
+                text=True,
+                timeout=10,
+            )
+
+        token.chmod(0o600)
+        assert json.loads(spaces().stdout)["spaces"][0]["space"] == "platform"
+        token.chmod(0o640)
+        refused = spaces()
+        assert (refused.returncode, "its owner only" in refused.stderr) == (1, True)
