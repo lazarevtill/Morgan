@@ -1,4 +1,7 @@
 {
+  "tested_source_revision": "6f597a2ba798a325d5c7026b554990919423245e",
+  "checkout_base": "70e99df8e2c4830681c0078c8b1b7ff92d8bcccf",
+  "worktree_at_measurement": "Uncommitted provider response-bound/index validation and scratch fixture fixes, subsequently recorded in tested_source_revision. Later receipt/documentation edits did not change the HTTP implementation.",
   "files": 32,
   "chunks": 512,
   "notes_committed": 1025,

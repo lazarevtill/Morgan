@@ -11,6 +11,7 @@ import shutil
 import subprocess  # nosec B404
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Any, cast
@@ -42,7 +43,16 @@ def git(root: Path, *args: str) -> str:
     ).strip()
 
 
-def snapshot(root: Path, archive: Path) -> tuple[str, str, Path, str, list[str]]:
+@dataclass(frozen=True)
+class Snapshot:
+    query: str
+    gold: str
+    repo: Path
+    revision: str
+    files: list[str]
+
+
+def snapshot(root: Path, archive: Path) -> Snapshot:
     chunks, probes, _ = load_sample(archive)
     query, gold = next(iter(probes.values()))
     selected = [next(chunk for chunk in chunks if chunk.path == gold)]
@@ -63,12 +73,10 @@ def snapshot(root: Path, archive: Path) -> tuple[str, str, Path, str, list[str]]
         "-qm",
         "Public sample",
     )
-    return query, gold, repo, git(repo, "rev-parse", "HEAD"), [chunk.path for chunk in selected]
+    return Snapshot(query, gold, repo, git(repo, "rev-parse", "HEAD"), [c.path for c in selected])
 
 
-def service(
-    root: Path, endpoint: str, repo: Path, revision: str, files: list[str]
-) -> tuple[TeamMemory, dict[str, str]]:
+def service(root: Path, endpoint: str, source: Snapshot) -> tuple[TeamMemory, dict[str, str]]:
     tokens = {name: secrets.token_urlsafe(32) for name in ("alpha", "beta")}
     names = {name: f"MORGAN_TEAM_KEY_{name.upper()}" for name in tokens}
     configuration = {
@@ -87,9 +95,9 @@ def service(
             "alpha": [
                 {
                     "name": "public",
-                    "checkout": str(repo),
-                    "commit": revision,
-                    "files": files,
+                    "checkout": str(source.repo),
+                    "commit": source.revision,
+                    "files": source.files,
                 }
             ]
         },
@@ -116,26 +124,23 @@ def check_access(outsider: TeamMemoryClient, query: str) -> None:
 
 def exchange(
     reader: TeamMemoryClient,
-    query: str,
-    gold: str,
-    repo: Path,
-    revision: str,
+    source: Snapshot,
     provider: subprocess.Popen[str],
 ) -> dict[str, object]:
-    note = reader.remember("alpha", query)
-    found = cast(dict[str, Any], reader.recall("alpha", query, limit=8))
+    note = reader.remember("alpha", source.query)
+    found = cast(dict[str, Any], reader.recall("alpha", source.query, limit=8))
     confirm(found["handbook"]["mode"] == "hybrid", "expected hybrid")
     confirm(found["memories"][0]["memory_id"] == note["memory_id"], "note not found")
     hits = found["handbook"]["matches"]
     for hit in hits:
-        lines = git(repo, "show", f"{revision}:{hit['path']}").splitlines()
+        lines = git(source.repo, "show", f"{source.revision}:{hit['path']}").splitlines()
         excerpt = "\n".join(lines[hit["first_line"] - 1 : hit["last_line"]])
-        confirm(hit["commit"] == revision and excerpt == hit["text"], "citation mismatch")
-    confirm(any(hit["path"] == gold for hit in hits), "missing labelled reference")
+        confirm(hit["commit"] == source.revision and excerpt == hit["text"], "citation mismatch")
+    confirm(any(hit["path"] == source.gold for hit in hits), "missing labelled reference")
     provider.terminate()
     provider.wait(timeout=5)
     start = monotonic()
-    fallback = cast(dict[str, Any], reader.recall("alpha", query, limit=8))
+    fallback = cast(dict[str, Any], reader.recall("alpha", source.query, limit=8))
     confirm(fallback["handbook"]["mode"] == "lexical_only", "expected lexical fallback")
     confirm(fallback["memories"][0]["memory_id"] == note["memory_id"], "fallback lost the note")
     return {
@@ -149,7 +154,7 @@ def exchange(
 
 
 def run(root: Path, archive: Path, model_dir: Path) -> dict[str, object]:
-    query, gold, repo, revision, files = snapshot(root, archive)
+    source = snapshot(root, archive)
     serve_demo = runpy.run_path(str(HERE / "demo.py"))["serve_demo"]
     command = [sys.executable, str(HERE / "onnx_eval_server.py"), str(model_dir), "--model", MODEL]
     env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "PYTHONPATH") if k in os.environ}
@@ -161,12 +166,10 @@ def run(root: Path, archive: Path, model_dir: Path) -> dict[str, object]:
             if provider.stdout is None:
                 raise RuntimeError("missing provider stdout pipe")
             port = int(provider.stdout.readline())
-            app, tokens = service(root, f"http://127.0.0.1:{port}/v1", repo, revision, files)
+            app, tokens = service(root, f"http://127.0.0.1:{port}/v1", source)
             with serve_demo(app) as origin:
-                check_access(TeamMemoryClient(origin, tokens["beta"]), query)
-                return exchange(
-                    TeamMemoryClient(origin, tokens["alpha"]), query, gold, repo, revision, provider
-                )
+                check_access(TeamMemoryClient(origin, tokens["beta"]), source.query)
+                return exchange(TeamMemoryClient(origin, tokens["alpha"]), source, provider)
         finally:
             if provider.poll() is None:
                 provider.terminate()
