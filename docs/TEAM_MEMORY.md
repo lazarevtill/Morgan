@@ -218,7 +218,7 @@ a model that requires them loses quality.
 
 The measured choice is
 [`hotchpotch/bekko-embedding-v1-a8m`](https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/tree/c721113d59a1d91b447450324f51c4b3332c924a),
-384 wide, on two CPU threads, with the embedding server reading at least 512 tokens
+384 wide, on two CPU threads, with the embedding server reading 512 tokens
 of each note. At 128 tokens it does not see what a long note says at its end: 6 of 8
 such answers were in the first five results, and 8 of 8 at 512. A recall took about
 18 ms at either length. Keywords alone found no note written in the other language;

@@ -372,6 +372,20 @@ class HandbookIndex:
         self._vectors = tuple(pending)
         pending.clear()
 
+    async def _reranked(
+        self, query: str, hits: list[int], exact: list[int], *, seconds: float
+    ) -> list[int] | None:
+        """The best sections as the reranker orders them, or None without its answer."""
+        if self._reranker is None or len(query) > RERANK_QUERY_CHARS or len(hits) < 2:
+            return None
+        top = hits[:RERANKED]
+        texts = [self.chunks[i].searchable for i in top]
+        order = await self._reranker.order(query, texts, seconds=seconds)
+        if order is None:
+            return None
+        # A named incident key still outranks anything the model prefers.
+        return sorted((top[i] for i in order), key=lambda i: -exact[i])
+
     async def search(
         self,
         query: str,
@@ -407,17 +421,9 @@ class HandbookIndex:
         if self._reranker is not None:
             # No embedding means the model is down or the query must not reach one.
             order = None
-            short = len(query) <= RERANK_QUERY_CHARS
-            if semantic is not None and short and len(hits) > 1:
-                top = hits[:RERANKED]
-                order = await self._reranker.order(
-                    query,
-                    [self.chunks[i].searchable for i in top],
-                    seconds=deadline - monotonic(),
-                )
-                if order is not None:
-                    # A named incident key still outranks anything the model prefers.
-                    hits = sorted((top[i] for i in order), key=lambda i: -exact[i])
+            if semantic is not None:
+                order = await self._reranked(query, hits, exact, seconds=deadline - monotonic())
+            hits = hits if order is None else order
             result["reranked"] = order is not None
         today = utc_date(datetime.now(UTC))
         if as_of is None:

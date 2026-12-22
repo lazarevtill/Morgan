@@ -9,9 +9,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from morgan_brain.memory import checked_embedder
@@ -346,3 +347,20 @@ def test_a_space_written_by_a_model_is_retired_without_the_model(
     args = ["--config", str(config), "retire", "platform", "--into", str(tmp_path / "copies")]
     assert team_memory.main(args) == 0
     assert not (tmp_path / "teams/platform").exists()
+
+
+def test_a_reload_does_not_trust_the_model_it_finds(
+    tmp_path: Path, env: dict[str, str], model: Model
+) -> None:
+    with app(tmp_path, env, model) as api:
+        assert call(api, env, "remember", text=NOTE)[0] == 201
+        model.up = False
+        assert call(api, env, "remember", text=OTHER)[0] == 503
+        model.up, model.axis = True, 4
+        assert api.portal is not None
+        reload = cast(Starlette, api.app).state.reload
+        assert api.portal.call(reload, tmp_path / "team.json", env)
+        assert call(api, env, "remember", text=OTHER) == (
+            503,
+            {"error": "embedding_space_mismatch"},
+        )

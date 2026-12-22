@@ -13,9 +13,8 @@ models, and nothing in Morgan's ranking was tuned on it.
   0 of 24 cross-language answers in the first five. With Bekko it is 19 of 24 at 128
   tokens and 18 of 24 at 256 and 512.
 - **No cross-language answer comes first.** The model alone ranks 17 of the 24 first. The
-  fused result ranks 0 first, at every length: the keyword ranking of a question in one
-  language returns notes of that language that share a common word with it, and fusion
-  places them above.
+  fused result ranks 0 first, at every length: in all 24 the first note is one in the
+  language of the question.
 - **The 128-token limit loses the end of long notes, and 512 tokens repairs that in the
   same language.** Same-language questions about the end find 6 of 8 at 128, 7 of 8 at 256
   and 8 of 8, all first, at 512. Across languages it is 3, 2 and 5 of 8.
@@ -28,7 +27,7 @@ models, and nothing in Morgan's ranking was tuned on it.
 - **No note of the other space was returned,** although that space held copies of every
   note, and its agent got 403 for this one.
 
-**Recommendation:** Bekko with an embedding server that reads at least 512 tokens of a note.
+**Recommendation:** Bekko with an embedding server that reads 512 tokens of a note.
 Set it before the first note; see [Changing the limit](#changing-the-limit).
 
 ## Data

@@ -193,3 +193,11 @@ def test_a_directory_restored_without_its_record_does_not_start_lost_spaces(
 def test_copies_stay_out_of_the_data_directory(team: Deployment) -> None:
     code, said = team.operator("backup", "platform", "--into", str(team.data / "copies"))
     assert (code, "outside the data directory" in said) == (1, True)
+
+
+def test_a_space_name_is_never_a_path(team: Deployment) -> None:
+    outside = team.home / "outside"
+    shutil.copytree(team.data / "platform", outside)
+    code, said = team.operator("retire", "../outside", "--into", str(team.copies))
+    assert (code, "Invalid space name" in said) == (1, True)
+    assert (outside / "morgan.db").exists()

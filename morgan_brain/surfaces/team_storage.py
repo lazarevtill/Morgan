@@ -172,6 +172,8 @@ class TeamStorage:
         )
 
     def path(self, space: str) -> Path:
+        if not SLUG.fullmatch(space):
+            raise SpaceRefused("Invalid space name")
         return self.root / space / "morgan.db"
 
     def ledger(self) -> _Ledger:
