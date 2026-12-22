@@ -7,10 +7,12 @@ import asyncio
 import contextlib
 import os
 import secrets
+import signal
 import sqlite3
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
@@ -59,6 +61,7 @@ from morgan_brain.surfaces.team_config import (
     agents_of,
     decode,
     read_config,
+    reason,
 )
 from morgan_brain.surfaces.team_storage import SpaceRefused, TeamStorage
 from morgan_brain.team_handbook import (
@@ -310,6 +313,7 @@ class TeamMemory:
         handbooks: Mapping[str, HandbookIndex] | None = None,
         note_embedding: NoteEmbedding | None = None,
         recall_seconds: float = 4.0,
+        handbook_models: tuple[HandbookEmbedding | None, ...] = (),
     ) -> None:
         self.storage = storage
         self.spaces = spaces
@@ -319,6 +323,7 @@ class TeamMemory:
         self._note_embedding = note_embedding
         self._note_model = _NoteModel()
         self._recall_seconds = recall_seconds
+        self._handbook_models = handbook_models
 
     @classmethod
     def from_file(cls, path: Path, env: Mapping[str, str]) -> TeamMemory:
@@ -334,7 +339,16 @@ class TeamMemory:
             handbooks=handbooks,
             note_embedding=config.note_embedding,
             recall_seconds=config.recall_deadline_seconds,
+            handbook_models=(config.handbook_embedding, config.handbook_reranker),
         )
+
+    def keep_indexes_of(self, running: TeamMemory) -> None:
+        """Reuse the vectors of every handbook that is still the same text and model."""
+        if self._handbook_models != running._handbook_models:
+            return
+        for space, index in running._handbooks.items():
+            if space in self._handbooks and self._handbooks[space].chunks == index.chunks:
+                self._handbooks[space] = index
 
     def principal(self, header: str) -> Agent | None:
         scheme, separator, candidate = header.partition(" ")
@@ -611,16 +625,31 @@ def _read_body(data: Any) -> _Recall:
     return read
 
 
+def _agent(service: TeamMemory, request: Request) -> Agent | None:
+    authorization = request.headers.getlist("authorization")
+    return service.principal(authorization[0]) if len(authorization) == 1 else None
+
+
 class _TeamRoutes:
     def __init__(self, service: TeamMemory) -> None:
         self._service = service
+        self._reloading = asyncio.Lock()
 
-    def _agent(self, request: Request) -> Agent | None:
-        authorization = request.headers.getlist("authorization")
-        return self._service.principal(authorization[0]) if len(authorization) == 1 else None
+    async def reload(self, path: Path, env: Mapping[str, str]) -> bool:
+        """Swap in the whole configuration as it is now, or keep the running one."""
+        async with self._reloading:
+            try:
+                fresh = await asyncio.to_thread(TeamMemory.from_file, path, env)
+            except (ValueError, OSError) as exc:
+                log.warning("team-memory.reload-refused", reason=reason(exc))
+                return False
+            fresh.keep_indexes_of(self._service)
+            self._service = fresh
+        log.info("team-memory.reloaded")
+        return True
 
     async def spaces(self, request: Request) -> JSONResponse:
-        agent = self._agent(request)
+        agent = _agent(self._service, request)
         if agent is None:
             return _reply(401, {"error": "authentication_required"})
         granted = [
@@ -632,7 +661,8 @@ class _TeamRoutes:
     async def handle(
         self, request: Request, permission: Permission, validated: Callable[[Any], _Body]
     ) -> JSONResponse:
-        agent = self._agent(request)
+        service = self._service  # One configuration for the whole request.
+        agent = _agent(service, request)
         if agent is None:
             return _reply(401, {"error": "authentication_required"})
         space = str(request.path_params["space"])
@@ -648,7 +678,7 @@ class _TeamRoutes:
             return _reply(413, {"error": "request_too_large"})
         except (ValidationError, ValueError, RecursionError, ClientDisconnect):
             return _reply(400, {"error": "invalid_request"})
-        return await _team_operation(self._service, space, agent.name, body)
+        return await _team_operation(service, space, agent.name, body)
 
     async def remember(self, request: Request) -> JSONResponse:
         return await self.handle(request, "write", _write_body)
@@ -672,7 +702,20 @@ def build_team_app(service: TeamMemory) -> Starlette:
         ],
     )
     app.router.redirect_slashes = False
+    app.state.reload = routes.reload
     return app
+
+
+async def _serve(server: uvicorn.Server, reload: Callable[[], Coroutine[Any, Any, bool]]) -> None:
+    loop = asyncio.get_running_loop()
+    running: set[asyncio.Task[bool]] = set()
+
+    def hang_up() -> None:
+        running.add(task := loop.create_task(reload()))
+        task.add_done_callback(running.discard)
+
+    loop.add_signal_handler(signal.SIGHUP, hang_up)
+    await server.serve()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -699,16 +742,21 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    uvicorn.run(
-        build_team_app(service),
-        host="127.0.0.1",
-        port=args.port,
-        proxy_headers=False,
-        access_log=False,
-        limit_concurrency=64,
-        timeout_keep_alive=5,
+    app = build_team_app(service)
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=args.port,
+            proxy_headers=False,
+            access_log=False,
+            limit_concurrency=64,
+            timeout_keep_alive=5,
+        )
     )
-    return 0
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(_serve(server, partial(app.state.reload, args.config, os.environ)))
+    return 0 if server.started else 3  # As uvicorn.run reports a port it could not bind.
 
 
 if __name__ == "__main__":

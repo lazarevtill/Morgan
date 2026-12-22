@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from morgan_brain.team_handbook import HandbookEmbedding, HandbookSource
 
@@ -20,6 +21,13 @@ SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
 TOKEN_ENV = re.compile(r"MORGAN_TEAM_KEY_[A-Z][A-Z0-9_]{0,70}")
 MAX_BODY = 65536
+
+
+def reason(error: Exception) -> str:
+    """What to tell the operator: Morgan's own refusals, and only the kind of any other error,
+    which may quote what it failed on."""
+    quoting = (OSError, UnicodeError, ValidationError, json.JSONDecodeError, sqlite3.Error)
+    return type(error).__name__ if isinstance(error, quoting) else str(error)
 
 
 class Strict(BaseModel):

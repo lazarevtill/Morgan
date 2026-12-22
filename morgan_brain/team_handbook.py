@@ -313,7 +313,7 @@ class HandbookIndex:
         embedder: Embedder,
         reranker: LocalReranker | None = None,
     ) -> None:
-        self._chunks = chunks
+        self.chunks = chunks
         self._reranker = reranker
         self._documents: dict[tuple[str, str], list[int]] = {}
         for index, chunk in enumerate(chunks):
@@ -357,8 +357,8 @@ class HandbookIndex:
 
     async def _prepare_batches(self) -> None:
         pending = self._pending_vectors
-        for i in range(len(pending), len(self._chunks), 16):
-            batch = [chunk.searchable for chunk in self._chunks[i : i + 16]]
+        for i in range(len(pending), len(self.chunks), 16):
+            batch = [chunk.searchable for chunk in self.chunks[i : i + 16]]
             embedded = await self._embedder.embed_batch(batch)
             if len(embedded) != len(batch):
                 raise ValueError("Wrong handbook embedding count")
@@ -402,7 +402,7 @@ class HandbookIndex:
         result: dict[str, object] = {"mode": mode}
         if as_of is not None:
             proven, withheld = self._in_force(utc_date(as_of))
-            hits = [i for i in hits if self._chunks[i].document in proven]
+            hits = [i for i in hits if self.chunks[i].document in proven]
             result |= {"as_of": as_of.isoformat(), "withheld_documents": withheld}
         if self._reranker is not None:
             # No embedding means the model is down or the query must not reach one.
@@ -412,7 +412,7 @@ class HandbookIndex:
                 top = hits[:RERANKED]
                 order = await self._reranker.order(
                     query,
-                    [self._chunks[i].searchable for i in top],
+                    [self.chunks[i].searchable for i in top],
                     seconds=deadline - monotonic(),
                 )
                 if order is not None:
@@ -425,7 +425,7 @@ class HandbookIndex:
         return result | {"matches": [self._payload(i, today) for i in hits[:limit]]}
 
     def _payload(self, index: int, today: date) -> dict[str, object]:
-        chunk = self._chunks[index]
+        chunk = self.chunks[index]
         described = self.log.describe(chunk.decision, today) if chunk.decision else {}
         return chunk.payload() | described
 
@@ -434,7 +434,7 @@ class HandbookIndex:
         proven = set()
         withheld = {"no_decision_metadata": 0, "not_in_force": 0, "end_unknown": 0}
         for document, sections in self._documents.items():
-            decision = self._chunks[sections[0]].decision
+            decision = self.chunks[sections[0]].decision
             reason = self.log.withheld(decision, on) if decision else "no_decision_metadata"
             if reason is None:
                 proven.add(document)
@@ -451,11 +451,11 @@ class HandbookIndex:
         """
         best: dict[Decision, int] = {}
         for i in hits:
-            if (decision := self._chunks[i].decision) is not None:
+            if (decision := self.chunks[i].decision) is not None:
                 best.setdefault(decision, i)
         ordered: dict[int, None] = {}
         for i in hits:
-            decision = self._chunks[i].decision
+            decision = self.chunks[i].decision
             if decision is not None and not exact[i] and not _names(query, decision.id):
                 for step, new in enumerate(self.log.newer(decision, today)):
                     if new in best or step == 0:
@@ -466,12 +466,12 @@ class HandbookIndex:
     def _opening(self, decision: Decision) -> int:
         """The first titled section: a metadata block comes before the title."""
         sections = self._sections[decision]
-        return next((i for i in sections if self._chunks[i].heading), sections[0])
+        return next((i for i in sections if self.chunks[i].heading), sections[0])
 
     def summary(self) -> dict[str, object]:
         return {
             "documents": len(self._documents),
-            "sections": len(self._chunks),
+            "sections": len(self.chunks),
             "decisions": len(self._sections),
             "superseded_but_not_listed": self.log.unlisted,
         }
@@ -483,7 +483,7 @@ class HandbookIndex:
         return {"decisions": [self._listed(d, today) for d in newest[:limit]], "not_listed": others}
 
     def _listed(self, decision: Decision, today: date) -> dict[str, object]:
-        sections = [self._chunks[i] for i in self._sections[decision]]
+        sections = [self.chunks[i] for i in self._sections[decision]]
         shown = sections[:1]
         for chunk in sections[1:]:
             if sum(len(c.text) + 1 for c in shown) + len(chunk.text) > DECISION_CHARS:
@@ -494,7 +494,7 @@ class HandbookIndex:
             "source": shown[0].source,
             "commit": shown[0].commit,
             "path": shown[0].path,
-            "title": self._chunks[self._opening(decision)].heading,
+            "title": self.chunks[self._opening(decision)].heading,
             "first_line": shown[0].first_line,
             "last_line": shown[-1].last_line,
             "text": "\n".join(c.text for c in shown),

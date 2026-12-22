@@ -6,7 +6,6 @@ model and never prints a credential.
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 from collections.abc import Callable
@@ -14,10 +13,14 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
-
 from morgan_brain.slack_team import read_routes
-from morgan_brain.surfaces.team_config import Config, agents_of, effective_grants, read_config
+from morgan_brain.surfaces.team_config import (
+    Config,
+    agents_of,
+    effective_grants,
+    read_config,
+    reason,
+)
 from morgan_brain.surfaces.team_memory import handbook_indexes, require_embedding_mode
 from morgan_brain.surfaces.team_storage import TeamStorage
 
@@ -27,10 +30,7 @@ class _Problems(list[str]):
         try:
             return step()
         except (ValueError, OSError, RecursionError, sqlite3.Error) as exc:
-            # These quote what they failed on; Morgan's own messages do not.
-            quoting = (OSError, UnicodeError, ValidationError, json.JSONDecodeError, sqlite3.Error)
-            said = type(exc).__name__ if isinstance(exc, quoting) else str(exc)
-            self.append(f"{subject}: {said}")
+            self.append(f"{subject}: {reason(exc)}")
             return None
 
 

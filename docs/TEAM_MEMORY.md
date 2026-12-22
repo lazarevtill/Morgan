@@ -123,7 +123,8 @@ unauthorized or unknown spaces receive the same 403. Authenticated writer
 identity comes from the server, not the body. The team API has no cross-space
 search, public access, delete/forget, model execution, or policy-modification
 endpoint. An operator changes grants or revokes a token by editing the deployment
-config/secrets and restarting the server.
+config/secrets and [reloading](#change-access-or-the-handbook-without-a-restart) or
+restarting the server.
 
 Without `note_embedding`, team memory ranks notes with Morgan's text index alone:
 it matches exact words, not meaning or other forms of a word, and needs no model.
@@ -255,6 +256,28 @@ the agent whose key the Slack worker holds and reports channels it has no grant 
 The exit status is 0 only when the service would start and every space would open.
 Credentials are never printed. No model is asked.
 
+## Change access or the handbook without a restart
+
+Edit `team.json`, run `check`, then send the service SIGHUP:
+
+```sh
+kill -HUP "$(systemctl show --property MainPID --value morgan-team)"
+```
+
+The service reads the whole file, the approved Git commits and the data directory
+again and swaps them in together. Requests already running finish under the
+configuration they started with. If anything is invalid it logs
+`team-memory.reload-refused` with the reason and goes on unchanged; otherwise it logs
+`team-memory.reloaded`. A handbook whose text and models did not change keeps its
+index. A changed one answers by keywords until its index is built.
+
+A running process does not see new environment variables. Removing an agent or a grant
+needs only a reload. To replace a credential without a restart, put the next one into
+the environment in advance under its own name, such as
+`MORGAN_TEAM_KEY_LOCAL_PLATFORM_B`, and point `token_env` to it; the old one stops
+working at the reload. Otherwise restart the service. The agent keeps its name, so
+its retried writes are still recognised.
+
 ## Create, back up, restore and retire a space
 
 The data directory records its deployment and every space it has had in
@@ -337,9 +360,9 @@ with a model name that matches its API. The app does not start the model server.
   over all spaces. The configuration file itself may be at most 64 KiB. At the
   section limit a 384-wide model takes about 100 MB of RAM and 30 ms of ranking
   per question; vector memory grows with the model's width.
-  To refresh or remove content, update the file list or commit and restart
-  the service. Invalid inputs fail startup rather than quietly replacing a
-  valid source with an empty index. Vectors are held in RAM and rebuilt.
+  To refresh or remove content, update the file list or commit and
+  [reload](#change-access-or-the-handbook-without-a-restart) the service. Invalid
+  inputs fail startup, and leave a running service as it was. Vectors are held in RAM and rebuilt.
 - Only list files that **every reader of that space may see**. Git permissions
   are not imported; use separate Morgan spaces if files have different
   audiences. No agents can add handbook sources through the team API. Do not
