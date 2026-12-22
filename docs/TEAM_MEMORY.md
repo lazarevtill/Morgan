@@ -29,7 +29,8 @@ All data and keys from this demo are disposable; it does not connect to Slack.
 1. **Access policy.** Copy [team.json](../examples/team-memory/team.json).
    Assign one agent identity per runtime, and list its exact space grants:
    `read`, `write`, or both. No wildcard/default space or implicit extra
-   permissions. If separate Slack teams should not share memory, deploy
+   permissions. Agents of one team can
+   [share grants](#teams-and-the-offline-check). If separate Slack teams should not share memory, deploy
    separate worker processes with credentials for only their own spaces.
 2. **Deploy the server.** Use a dedicated unprivileged service account. Set
    `data_dir` to a new empty absolute directory (or a nonexistent child of a
@@ -220,6 +221,39 @@ cover SQLite's temporary sidecars, bootstrap, backups, or other files. Provision
 volume headroom for those; for hard availability isolation use separate service
 deployments on independent volumes or filesystem quotas. Do not share a volume
 between services that require independent capacity guarantees.
+
+## Teams and the offline check
+
+`teams` in `team.json` gives several agents the same grants:
+
+```json
+{
+  "teams": {
+    "platform-team": {
+      "members": ["slack-platform", "local-platform"],
+      "grants": {"platform": ["read", "write"]}
+    }
+  }
+}
+```
+
+An agent may do what its own `grants` allow and what every team it is a member of
+allows; `grants` of an agent in a team may be left out. To onboard an agent, add it
+with its `token_env` and name it as a member; to remove it, delete both. A team gives
+no credential: every agent keeps its own, and credentials stay in the environment.
+
+```sh
+morgan-team --config team.json check --slack-routes slack-routes.json --slack-agent slack-platform
+```
+
+`check` starts nothing and changes nothing. It validates the configuration, the
+credentials in its environment, the handbook commits and every database, and prints
+as JSON: what each agent may do, who reads and writes each space, and for each Slack
+channel its space, its Slack users and every agent that reads that space. Compare the
+output before and after a change to see whose access it changes. `--slack-agent` names
+the agent whose key the Slack worker holds and reports channels it has no grant for.
+The exit status is 0 only when the service would start and every space would open.
+Credentials are never printed. No model is asked.
 
 ## Create, back up, restore and retire a space
 

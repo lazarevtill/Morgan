@@ -1,4 +1,4 @@
-"""Offline commands of the team-memory operator: create, back up, restore and retire a space.
+"""Offline commands of the team-memory operator: check, create, back up, restore and retire a space.
 
 No command is reachable over HTTP. Each prints one JSON object, never a note or a credential.
 """
@@ -19,6 +19,7 @@ from morgan_brain.composition import build_memory_context
 from morgan_brain.memory import snapshot
 from morgan_brain.memory.migrations import DatabaseNeedsMigration
 from morgan_brain.memory.store import spaces as embedding_spaces
+from morgan_brain.surfaces.team_check import check
 from morgan_brain.surfaces.team_config import Config, read_config
 from morgan_brain.surfaces.team_memory import StoreSettings
 from morgan_brain.surfaces.team_storage import (
@@ -32,6 +33,11 @@ from morgan_brain.surfaces.team_storage import (
 
 def add_commands(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="action", title="operator commands", metavar="COMMAND")
+    checked = actions.add_parser(
+        "check", help="validate everything offline and print who may read and write what"
+    )
+    checked.add_argument("--slack-routes", type=Path, metavar="FILE")
+    checked.add_argument("--slack-agent", metavar="AGENT", help="the agent the Slack worker is")
     create = actions.add_parser("create", help="start an empty space that team.json names")
     backup = actions.add_parser("backup", help="write a verified copy of one space")
     restore = actions.add_parser("restore", help="put a copy of the same space back")
@@ -46,6 +52,10 @@ def add_commands(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.action == "check":
+        report = check(args.config, args.slack_routes, args.slack_agent)
+        print(json.dumps(report, indent=2))
+        return 0 if report["ok"] else 1
     try:
         config = read_config(args.config)
         result = _COMMANDS[args.action](config, args)

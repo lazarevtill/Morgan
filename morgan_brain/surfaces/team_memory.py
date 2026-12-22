@@ -169,7 +169,7 @@ class _EmbeddingMode(ValueError):
     """The space's stored vectors were not written by the configured kind of embedding."""
 
 
-def _require_embedding_mode(path: Path, *, dimension: int | None) -> None:
+def require_embedding_mode(path: Path, *, dimension: int | None) -> None:
     """Keep vectors of different origin apart. *dimension* is the model's, None for hash.
 
     A model registers its space before it writes and the hash backend registers none, so notes
@@ -200,7 +200,7 @@ def _limit_database(conn: sqlite3.Connection, pages: int) -> None:
     conn.execute("PRAGMA journal_size_limit=1048576")
 
 
-def _handbook_indexes(config: Config, spaces: frozenset[str]) -> dict[str, HandbookIndex]:
+def handbook_indexes(config: Config, spaces: frozenset[str]) -> dict[str, HandbookIndex]:
     if not config.handbooks.keys() <= spaces:
         raise ValueError("Handbooks must be assigned to an existing space")
     if config.handbook_reranker is not None and not config.handbooks:
@@ -325,7 +325,7 @@ class TeamMemory:
         config = read_config(path)
         agents = agents_of(config, env)
         spaces = frozenset(config.spaces)
-        handbooks = _handbook_indexes(config, spaces)
+        handbooks = handbook_indexes(config, spaces)
         return cls(
             TeamStorage.prepare(Path(config.data_dir), spaces),
             spaces,
@@ -352,7 +352,7 @@ class TeamMemory:
             raise ValueError("Unknown team space")
         database = self.storage.database(space)
         model = self._note_embedding
-        _require_embedding_mode(database, dimension=model.dimension if model else None)
+        require_embedding_mode(database, dimension=model.dimension if model else None)
         embedding: dict[str, Any] = (
             {"embedding_backend": "hash"}
             if model is None
@@ -694,7 +694,8 @@ def main(argv: list[str] | None = None) -> int:
         service = TeamMemory.from_file(args.config, os.environ)
     except (ValueError, OSError):
         print(
-            "Cannot open team configuration, credentials or private data directory.",
+            "Cannot open team configuration, credentials or private data directory. "
+            "`morgan-team --config FILE check` names the problem.",
             file=sys.stderr,
         )
         return 2

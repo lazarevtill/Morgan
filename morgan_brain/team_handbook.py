@@ -468,6 +468,14 @@ class HandbookIndex:
         sections = self._sections[decision]
         return next((i for i in sections if self._chunks[i].heading), sections[0])
 
+    def summary(self) -> dict[str, object]:
+        return {
+            "documents": len(self._documents),
+            "sections": len(self._chunks),
+            "decisions": len(self._sections),
+            "superseded_but_not_listed": self.log.unlisted,
+        }
+
     def decisions(self, limit: int) -> dict[str, object]:
         """The newest decisions in effect, each with its opening text."""
         today = utc_date(datetime.now(UTC))

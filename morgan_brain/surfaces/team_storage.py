@@ -231,6 +231,26 @@ class TeamStorage:
             self.record(space, _Space(id=identity.space_id))
         return path
 
+    def inspect(self, space: str) -> str:
+        """``ready`` or ``new``, or the refusal its first request would meet. Changes nothing."""
+        ledger = self.ledger() if os.path.lexists(self.root / LEDGER) else None
+        entry = ledger.spaces.get(space) if ledger else None
+        path = self.path(space)
+        if entry is not None and entry.state == "retired":
+            raise SpaceRefused("The space is retired")
+        if not os.path.lexists(path):
+            if entry is not None:
+                raise SpaceRefused("The recorded database of the space is missing")
+            return "new"
+        self.verify_files(path)
+        identity = read_identity(path, space)
+        if ledger is not None and (entry is not None or identity is not None):
+            self.require(ledger, space, identity)
+        with contextlib.closing(sqlite3.connect(readonly_uri(path), uri=True)) as conn:
+            if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise SpaceRefused("The database of the space is damaged")
+        return "ready"
+
     @staticmethod
     def verify_files(path: Path) -> None:
         _private_file(path)
