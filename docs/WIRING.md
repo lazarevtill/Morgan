@@ -121,6 +121,13 @@ and agent conclusions as `agent_inferred`. Omitted source is `unknown`. Optional
 user/tool evidence; unknown captures are not promoted. Replies to `ask` are agent inferences.
 Each `morgan ask` continues the project's one CLI conversation; an MCP session has its own.
 
+To correct a stored statement, name it; a second unlinked statement leaves the first current:
+
+```bash
+morgan remember "The deployment uses SQLite" --project demo --source user_stated \
+  --revises-event-id SOURCE_ID
+```
+
 Without `--project`, the CLI uses the enclosing repository name, including linked worktrees,
 or `personal` outside one. Repository-derived writes also record the repository's classification,
 remote and root; explicit project names do not imply a filesystem location.

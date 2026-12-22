@@ -50,7 +50,16 @@ morgan recall "Which database does the demo use?" --project demo
 morgan evidence SOURCE_ID --project demo --json
 ```
 
-Replace `SOURCE_ID` with the ID returned by `remember`. Capture and recall call the embedding
+Replace `SOURCE_ID` with the ID returned by `remember`. When the statement changes, correct it
+instead of storing a second one, which would leave the first current:
+
+```bash
+morgan remember "The demo uses SQLite" --project demo --source user_stated \
+  --revises-event-id SOURCE_ID
+```
+
+Recall then returns the new statement, and `evidence` still reads the old one. See
+[corrections](docs/REVISION_CLIENT.md). Capture and recall call the embedding
 endpoint. `evidence` reads an existing database without model calls. The deterministic
 `MORGAN_EMBEDDING_BACKEND=hash` backend supports offline checks in a separate scratch database;
 its vectors do not provide semantic similarity.
