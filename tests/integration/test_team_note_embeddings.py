@@ -330,3 +330,19 @@ def test_an_unsafe_or_incomplete_model_fails_startup(
     config.write_text(json.dumps(body))
     with pytest.raises(ValueError):
         TeamMemory.from_file(config, env)
+
+
+def test_a_space_written_by_a_model_is_retired_without_the_model(
+    tmp_path: Path, env: dict[str, str], model: Model
+) -> None:
+    with app(tmp_path, env, model) as api:
+        assert call(api, env, "remember", text=NOTE)[0] == 201
+    config = tmp_path / "team.json"
+    body = json.loads(config.read_text())
+    body["spaces"].remove("platform")
+    body["agents"].pop("local-agent")
+    config.write_text(json.dumps(body))
+    model.up = False
+    args = ["--config", str(config), "retire", "platform", "--into", str(tmp_path / "copies")]
+    assert team_memory.main(args) == 0
+    assert not (tmp_path / "teams/platform").exists()

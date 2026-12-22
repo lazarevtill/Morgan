@@ -5,29 +5,22 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import json
 import os
-import re
 import secrets
 import sqlite3
-import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 from uuid import uuid4
 
 import structlog
 import uvicorn
 from pydantic import (
-    BaseModel,
-    ConfigDict,
     Field,
-    SecretStr,
     StringConstraints,
     ValidationError,
 )
@@ -55,6 +48,19 @@ from morgan_brain.providers.wire import (
     ProviderReplyInvalid,
     ProviderUnreachable,
 )
+from morgan_brain.surfaces.team_config import (
+    MAX_BODY,
+    TOKEN,
+    Agent,
+    Config,
+    NoteEmbedding,
+    Permission,
+    Strict,
+    agents_of,
+    decode,
+    read_config,
+)
+from morgan_brain.surfaces.team_storage import SpaceRefused, TeamStorage
 from morgan_brain.team_handbook import (
     MAX_CHUNKS,
     MAX_FILES,
@@ -62,15 +68,9 @@ from morgan_brain.team_handbook import (
     SEMANTIC_DEADLINE,
     HandbookEmbedding,
     HandbookIndex,
-    HandbookSource,
     load_handbooks,
 )
 
-Permission = Literal["read", "write"]
-SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}")
-TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
-TOKEN_ENV = re.compile(r"MORGAN_TEAM_KEY_[A-Z][A-Z0-9_]{0,70}")
-MAX_BODY = 65536
 MAX_EMBEDDING_RESPONSE = 2 * 1024 * 1024
 #: The most of a recall that searching notes by meaning may take. Words are searched after it.
 NOTE_SEARCH_SECONDS = 2.0
@@ -88,7 +88,6 @@ _PAGE_LIMITS = {
     32_768: "PRAGMA max_page_count=32768",
     65_536: "PRAGMA max_page_count=65536",
 }
-PageBudget = Literal[2048, 4096, 8192, 16384, 32768, 65536]
 INSTRUCTION_PREFIXES = (
     "system:",
     "assistant:",
@@ -107,36 +106,7 @@ INSTRUCTION_PREFIXES = (
     "запусти ",
     "выполни ",
 )
-MARKER = ".morgan-team-v1"
-MARKER_CONTENT = "morgan team memory v1\n"
 log = structlog.get_logger("team_memory")
-
-
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
-
-
-class _AgentConfig(_Strict):
-    token_env: str
-    grants: dict[str, list[Permission]] = Field(min_length=1, max_length=128)
-
-
-class _NoteEmbedding(HandbookEmbedding):
-    dimension: int = Field(ge=1, le=4096)
-
-
-class _Config(_Strict):
-    version: Literal[1]
-    data_dir: str
-    max_db_pages_per_space: PageBudget = 16_384
-    spaces: list[str] = Field(min_length=1, max_length=128)
-    agents: dict[str, _AgentConfig] = Field(min_length=1, max_length=256)
-    handbooks: dict[str, list[HandbookSource]] = Field(default_factory=dict, max_length=16)
-    handbook_embedding: HandbookEmbedding | None = None
-    handbook_reranker: HandbookEmbedding | None = None
-    note_embedding: _NoteEmbedding | None = None
-    # The client gives up after ten seconds.
-    recall_deadline_seconds: float = Field(default=4.0, ge=1, le=9)
 
 
 def _instant(value: str | None) -> datetime | None:
@@ -148,7 +118,7 @@ def _instant(value: str | None) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
-class _Remember(_Strict):
+class _Remember(Strict):
     text: str = Field(min_length=1, max_length=16000)
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     revises: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]] = Field(
@@ -163,7 +133,7 @@ class _Remember(_Strict):
         return value
 
 
-class _Recall(_Strict):
+class _Recall(Strict):
     query: str = Field(min_length=1, max_length=4000)
     limit: int = Field(default=5, ge=1, le=20)
     as_of: str | None = Field(default=None, max_length=64)
@@ -172,11 +142,11 @@ class _Recall(_Strict):
         return _instant(self.as_of)
 
 
-class _Decisions(_Strict):
+class _Decisions(Strict):
     limit: int = Field(default=3, ge=1, le=20)
 
 
-class _StoreSettings(Settings):
+class StoreSettings(Settings):
     @classmethod
     def settings_customise_sources(
         cls,
@@ -189,96 +159,6 @@ class _StoreSettings(Settings):
         # Pydantic calls this override by keyword. Only explicit settings are authoritative.
         del settings_cls, env_settings, dotenv_settings, file_secret_settings
         return (init_settings,)
-
-
-@dataclass(frozen=True)
-class _Agent:
-    name: str
-    token: SecretStr = field(repr=False)
-    grants: Mapping[str, frozenset[Permission]]
-
-
-def _pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate JSON key")
-        result[key] = value
-    return result
-
-
-def _invalid_constant(_: str) -> None:
-    raise ValueError("Non-standard JSON constant")
-
-
-def _decode(data: bytes) -> Any:
-    return json.loads(
-        data.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_invalid_constant
-    )
-
-
-def _validate_config(data: bytes) -> _Config:
-    decoded = _decode(data)
-    version = decoded.get("version") if isinstance(decoded, dict) else None
-    if not isinstance(version, int) or isinstance(version, bool):
-        raise TypeError("Invalid team configuration version")
-    return _Config.model_validate(decoded)
-
-
-def _private_directory(path: Path) -> None:
-    path.mkdir(mode=0o700, exist_ok=True)
-    info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("Team data directories must be owned by the service and private")
-
-
-def _private_file(path: Path) -> None:
-    info = path.lstat()
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.getuid()
-        or info.st_nlink != 1
-        or info.st_mode & 0o077
-    ):
-        raise ValueError("Team storage requires owner-only regular files with no links")
-
-
-def _check_binding(conn: sqlite3.Connection, space: str) -> bool:
-    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
-    if "morgan_team_space" in tables:
-        if conn.execute("SELECT space FROM morgan_team_space").fetchall() == [(space,)]:
-            return True
-        raise ValueError("Team database belongs to another space")
-    if tables:
-        raise ValueError("Refusing an unrecognized team database")
-    return False
-
-
-def _bind_database(path: Path, space: str) -> None:
-    """Prevent opening a misplaced backup or an unrelated database."""
-    with contextlib.closing(sqlite3.connect(path, timeout=0.1)) as conn:
-        if _check_binding(conn, space):
-            return
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
-            if not _check_binding(conn, space):
-                conn.execute("CREATE TABLE morgan_team_space (space TEXT NOT NULL)")
-                conn.execute("INSERT INTO morgan_team_space VALUES (?)", (space,))
-
-
-def _team_root(path: Path) -> None:
-    _private_directory(path)
-    marker = path / MARKER
-    if not os.path.lexists(marker):
-        if any(path.iterdir()):
-            raise ValueError("Use a new, empty data directory for team memory")
-        descriptor = os.open(marker, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as marker_file:
-            marker_file.write(MARKER_CONTENT)
-    _private_file(marker)
-    with marker.open(encoding="utf-8") as marker_file:
-        if marker_file.read(len(MARKER_CONTENT) + 1) != MARKER_CONTENT:
-            raise ValueError("Unrecognized team data directory")
 
 
 class _SpaceCapacity(ValueError):
@@ -320,7 +200,7 @@ def _limit_database(conn: sqlite3.Connection, pages: int) -> None:
     conn.execute("PRAGMA journal_size_limit=1048576")
 
 
-def _handbook_indexes(config: _Config, spaces: frozenset[str]) -> dict[str, HandbookIndex]:
+def _handbook_indexes(config: Config, spaces: frozenset[str]) -> dict[str, HandbookIndex]:
     if not config.handbooks.keys() <= spaces:
         raise ValueError("Handbooks must be assigned to an existing space")
     if config.handbook_reranker is not None and not config.handbooks:
@@ -354,7 +234,7 @@ def _handbook_indexes(config: _Config, spaces: frozenset[str]) -> dict[str, Hand
 
 def _handbook_embedder(model: HandbookEmbedding) -> Embedder:
     return build_embedder(
-        _StoreSettings(
+        StoreSettings(
             embedding_backend="provider",
             embedding_endpoint=model.local_endpoint(),
             embedding_model=model.model,
@@ -370,7 +250,7 @@ def _handbook_embedder(model: HandbookEmbedding) -> Embedder:
     )
 
 
-def _note_model_settings(model: _NoteEmbedding, *, reading: bool) -> dict[str, Any]:
+def _note_model_settings(model: NoteEmbedding, *, reading: bool) -> dict[str, Any]:
     return {
         "embedding_backend": "provider",
         "embedding_endpoint": model.local_endpoint(),
@@ -422,16 +302,16 @@ class _NoteModel:
 class TeamMemory:
     def __init__(
         self,
-        root: Path,
+        storage: TeamStorage,
         spaces: frozenset[str],
-        agents: tuple[_Agent, ...],
+        agents: tuple[Agent, ...],
         *,
         page_budget: int,
         handbooks: Mapping[str, HandbookIndex] | None = None,
-        note_embedding: _NoteEmbedding | None = None,
+        note_embedding: NoteEmbedding | None = None,
         recall_seconds: float = 4.0,
     ) -> None:
-        self.root = root
+        self.storage = storage
         self.spaces = spaces
         self._agents = agents
         self._page_budget = page_budget
@@ -442,56 +322,21 @@ class TeamMemory:
 
     @classmethod
     def from_file(cls, path: Path, env: Mapping[str, str]) -> TeamMemory:
-        with path.open("rb") as source:
-            data = source.read(MAX_BODY + 1)
-        if len(data) > MAX_BODY:
-            raise ValueError("Team configuration is too large")
-        try:
-            config = _validate_config(data)
-        except (TypeError, ValueError, RecursionError):
-            raise ValueError("Invalid team configuration") from None
-        root = Path(config.data_dir)
-        if not root.is_absolute() or root != root.resolve() or root == root.parent:
-            raise ValueError("Use an absolute, non-symlink team data directory")
+        config = read_config(path)
+        agents = agents_of(config, env)
         spaces = frozenset(config.spaces)
-        if len(spaces) != len(config.spaces) or any(not SLUG.fullmatch(s) for s in spaces):
-            raise ValueError("Space identifiers must be unique lowercase slugs")
-        agents: list[_Agent] = []
-        used: set[str] = set()
-        for name, agent in config.agents.items():
-            if not SLUG.fullmatch(name) or not TOKEN_ENV.fullmatch(agent.token_env):
-                raise ValueError("Invalid agent identifier or credential variable")
-            token = env.get(agent.token_env, "")
-            if not TOKEN.fullmatch(token) or token in used:
-                raise ValueError("Each agent needs a distinct, high-entropy credential")
-            used.add(token)
-            if not agent.grants.keys() <= spaces or any(
-                not permissions or len(set(permissions)) != len(permissions)
-                for permissions in agent.grants.values()
-            ):
-                raise ValueError("Grants must name configured spaces and unique permissions")
-            agents.append(
-                _Agent(
-                    name,
-                    SecretStr(token),
-                    {space: frozenset(permissions) for space, permissions in agent.grants.items()},
-                )
-            )
         handbooks = _handbook_indexes(config, spaces)
-        if config.note_embedding is not None:
-            config.note_embedding.local_endpoint()
-        _team_root(root)
         return cls(
-            root,
+            TeamStorage.prepare(Path(config.data_dir), spaces),
             spaces,
-            tuple(agents),
+            agents,
             page_budget=config.max_db_pages_per_space,
             handbooks=handbooks,
             note_embedding=config.note_embedding,
             recall_seconds=config.recall_deadline_seconds,
         )
 
-    def principal(self, header: str) -> _Agent | None:
+    def principal(self, header: str) -> Agent | None:
         scheme, separator, candidate = header.partition(" ")
         if not separator or scheme.lower() != "bearer" or not TOKEN.fullmatch(candidate):
             return None
@@ -505,24 +350,7 @@ class TeamMemory:
     def _store_settings(self, space: str, *, reading: bool) -> Settings:
         if space not in self.spaces:
             raise ValueError("Unknown team space")
-        data_dir = self.root / space
-        _private_directory(data_dir)
-        # Pre-create the database before SQLite mode/sidecar handling. Fail closed on
-        # imported symlinks, hard links and foreign files, even in the private data root.
-        database = data_dir / "morgan.db"
-        if not os.path.lexists(database):
-            try:
-                fd = os.open(database, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            except FileExistsError:
-                pass
-            else:
-                os.close(fd)
-        _private_file(database)
-        for suffix in ("-wal", "-shm", "-journal"):
-            sidecar = database.with_name(database.name + suffix)
-            with contextlib.suppress(FileNotFoundError):  # SQLite may checkpoint concurrently.
-                _private_file(sidecar)
-        _bind_database(database, space)
+        database = self.storage.database(space)
         model = self._note_embedding
         _require_embedding_mode(database, dimension=model.dimension if model else None)
         embedding: dict[str, Any] = (
@@ -530,9 +358,9 @@ class TeamMemory:
             if model is None
             else _note_model_settings(model, reading=reading)
         )
-        return _StoreSettings(
+        return StoreSettings(
             owner_user_id="team",
-            data_dir=str(data_dir),
+            data_dir=str(database.parent),
             db_busy_timeout_ms=100,
             **embedding,
         )
@@ -709,7 +537,7 @@ async def _body(request: Request) -> Any:
         if len(buffer) + len(chunk) > MAX_BODY:
             raise _LargeBody
         buffer.extend(chunk)
-    return _decode(bytes(buffer))
+    return decode(bytes(buffer))
 
 
 def _text(value: str) -> None:
@@ -757,6 +585,9 @@ async def _team_operation(service: TeamMemory, space: str, agent: str, body: _Bo
     except _NOTE_MODEL_FAILURES as exc:
         log.warning("team-memory.embedding-unavailable", error_type=type(exc).__name__)
         return _reply(503, {"error": "embedding_unavailable"})
+    except SpaceRefused as exc:
+        log.warning("team-memory.space-refused", space=space, reason=str(exc))
+        return _reply(503, {"error": "team_store_unavailable"})
     except _SpaceCapacity:
         return _reply(507, {"error": "team_storage_capacity"})
     except Exception as exc:  # noqa: BLE001 -- sanitize service failures at HTTP boundary
@@ -784,7 +615,7 @@ class _TeamRoutes:
     def __init__(self, service: TeamMemory) -> None:
         self._service = service
 
-    def _agent(self, request: Request) -> _Agent | None:
+    def _agent(self, request: Request) -> Agent | None:
         authorization = request.headers.getlist("authorization")
         return self._service.principal(authorization[0]) if len(authorization) == 1 else None
 
@@ -845,14 +676,20 @@ def build_team_app(service: TeamMemory) -> Starlette:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # It builds on this module, so it cannot be imported above.
+    from morgan_brain.surfaces import team_operator
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--port", type=int, default=8092)
+    team_operator.add_commands(parser)
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535")
     configure_logging()
     os.umask(0o077)
+    if args.action is not None:
+        return team_operator.run(args)
     try:
         service = TeamMemory.from_file(args.config, os.environ)
     except (ValueError, OSError):

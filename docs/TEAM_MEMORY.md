@@ -47,9 +47,8 @@ All data and keys from this demo are disposable; it does not connect to Slack.
    HTTPS reverse proxy on that same host, restrict who can reach it, and set
    request-size, time and rate limits. Disable proxy request/body/header logging
    and caching for these routes. Do not publish the personal MCP server, raw
-   database, or config alongside it. Use a protected backup per space; treat it
-   as access to that space's full contents. The database is bound to its space
-   and will refuse to open in a different one. Use a fresh directory for this
+   database, or config alongside it. The database is bound to its space
+   and deployment and will refuse to open in a different one. Use a fresh directory for this
    pilot rather than importing a personal or earlier draft database.
 3. **Local agents.** Set `MORGAN_TEAM_URL` to the trusted HTTPS origin (literal
    loopback may use HTTP) and `MORGAN_TEAM_TOKEN` to this agent's key.
@@ -222,22 +221,45 @@ volume headroom for those; for hard availability isolation use separate service
 deployments on independent volumes or filesystem quotas. Do not share a volume
 between services that require independent capacity guarantees.
 
-## Backup and restore for the pilot
+## Create, back up, restore and retire a space
 
-Stop the server before offline copies, or make a consistent copy with SQLite's
-backup API. Do not copy a live main file alone: recent commits may still be in
-the WAL. Keep the root's `.morgan-team-v1` marker, the matching space name and
-its consistent database snapshot. Restore to a trusted directory as the service
-owner with 0700 directories and 0600 files, without stale SQLite sidecars.
-Confirm the expected database exists, is non-empty, and a preselected note is
-readable with an authorized key before opening access. An absent file is treated
-as a new space, and a same-named space from a different deployment is not
-distinguished by the marker; keep backups labeled with their deployment.
+The data directory records its deployment and every space it has had in
+`spaces.json`; each database, and every copy of it, carries the same identity. A
+configured space that was never used gets its database on first use. The service
+answers 503 for a space whose recorded database is missing, belongs to another
+space or deployment, or is an older space of the same name, and does not start with
+a retired space in its configuration. The reason is in its log.
+
+The commands run on the server as the service account. None is reachable over HTTP.
+
+```sh
+morgan-team --config team.json create platform
+morgan-team --config team.json backup platform --into /srv/copies
+morgan-team --config team.json restore platform --from /srv/copies/morgan-….db --into /srv/copies
+morgan-team --config team.json retire platform --into /srv/copies
+```
+
+- `create` starts an empty space that `team.json` names. It is needed only to use the
+  name of a retired space again; the new space has a new identity.
+- `backup` writes a verified copy, also while the service runs. The copy holds all
+  notes of the space: protect it like the database, and keep it on another volume.
+  Also keep `team.json`, `spaces.json` and `.morgan-team-v1`.
+- `restore` accepts only a copy of the same space of the same deployment, and copies
+  the database it replaces into `--into` first. Stop the service for it.
+- `retire` needs the space removed from `team.json` and the service restarted or
+  [reloaded](#change-access-or-the-handbook-without-a-restart). It copies the space into
+  `--into`, erases every index, deletes the files and closes the name. That copy cannot
+  be restored into this deployment. Morgan deletes no copy: delete it when the agreed
+  retention ends. A space whose database is lost is retired the same way.
+
+A space removed from `team.json` without `retire` keeps its data, and naming it again
+gives its readers that data. To move a deployment, stop the service and copy the whole
+data directory. A database from a version without identities is adopted at first use;
+copies made before that are refused afterwards, so take a new backup.
 
 Run one server process per storage root. Its storage operations run one at a time,
-with a short SQLite lock wait. Shared or writable ancestor
-directories remain the operator's responsibility. This is not a multi-replica
-store.
+with a short SQLite lock wait. Shared or writable ancestor directories remain the
+operator's responsibility. This is not a multi-replica store.
 
 ## Before company-wide rollout
 
