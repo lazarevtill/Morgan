@@ -9,11 +9,20 @@ from datetime import UTC, datetime, timedelta
 from morgan_brain.memory.store.episodic import EpisodicStore
 from morgan_brain.models import Memory, MemoryKind, MemorySource, MemoryStatus, Scope, TemporalFact
 
+#: What a caller can do about the refusals a correct-looking correction runs into.
+_HINTS = {
+    "revision_actor_boundary": "a correction needs the corrected event's own source and "
+    "author_id; read them with evidence",
+    "revision_parent_unavailable": "revises_event_ids must name stored source events of the "
+    "same project; for a fact, name its support_event_ids",
+    "revision_effective_time": "a correction cannot take effect before the event it corrects",
+}
+
 
 class RevisionError(ValueError):
     def __init__(self, reason: str) -> None:
         self.reason = reason
-        super().__init__(reason)
+        super().__init__(f"{reason}: {_HINTS[reason]}" if reason in _HINTS else reason)
 
 
 def instant(value: datetime) -> datetime:
@@ -46,9 +55,15 @@ class EventCandidates:
     params: tuple[object, ...]
 
 
-def _revisers(event: Memory) -> tuple[MemorySource, Scope, str | None]:
-    # A shared event belongs to its project, so any reported author may revise it.
-    return event.source, event.scope, None if event.scope is Scope.SHARED else event.author_id
+def _may_revise(parent: Memory, child: Memory) -> bool:
+    """Whether *child* reports an actor that can correct *parent*: the same source and scope,
+    so an inference never revises a user statement, and the same reported author."""
+    if (parent.source, parent.scope) != (child.source, child.scope):
+        return False
+    # A shared event belongs to its project, so any reported author may revise it. A private
+    # user statement that names nobody is its owner's: a correction contradicts no author.
+    unattributed = parent.source is MemorySource.USER_STATED and not parent.author_id.strip()
+    return parent.scope is Scope.SHARED or unattributed or parent.author_id == child.author_id
 
 
 class RevisionResolver:
@@ -136,7 +151,7 @@ class RevisionResolver:
                 or parent.kind is not MemoryKind.EPISODIC
             ):
                 raise RevisionError("revision_parent_unavailable")
-            if _revisers(parent) != _revisers(memory):
+            if not _may_revise(parent, memory):
                 raise RevisionError("revision_actor_boundary")
             if parent.created_at is None or instant(memory.created_at) < instant(parent.created_at):
                 raise RevisionError("revision_effective_time")

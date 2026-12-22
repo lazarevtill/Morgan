@@ -95,6 +95,21 @@ async def _record_the_repository(
         log.warning("project.not-recorded", project=project, error=str(exc))
 
 
+def _adopt_capture_context(
+    memory: Memory, captured: Memory, *, timed: bool, attributed: bool
+) -> None:
+    """Take from the stored event what a retry of it left out.
+
+    Retry capture context is historical metadata, not caller identity. The core still checks
+    every assertion field before accepting replay, so nothing the retry did state is replaced.
+    """
+    memory.cwd = captured.cwd
+    if memory.revises_event_ids and not timed:
+        memory.created_at = captured.created_at
+    if not attributed and not captured.author_id:
+        memory.author_id = ""
+
+
 async def cmd_remember(
     args: argparse.Namespace,
     settings: Settings,
@@ -117,17 +132,22 @@ async def cmd_remember(
     project_defaulted = project is None
     resolved_project = project if project is not None else PERSONAL_PROJECT
     source = MemorySource(getattr(args, "source", "unknown"))
-    author_id = getattr(args, "author_id", "")
+    reported_author = getattr(args, "author_id", "")
+    # In the owner's own database an unattributed user statement is the owner's, so it can be
+    # corrected later. No other source has a default author, and the source has no default.
+    author_id = reported_author or (
+        settings.owner_user_id if source is MemorySource.USER_STATED else ""
+    )
     identity = event_identity(getattr(args, "event_id", None))
     effective_at = effective_time(getattr(args, "effective_at", None))
     parents = revision_parents(getattr(args, "revises_event_ids", None))
     if parents and (
-        source is MemorySource.UNKNOWN
-        or not isinstance(author_id, str)
-        or not author_id.strip()
-        or effective_at is None
+        source is MemorySource.UNKNOWN or not isinstance(author_id, str) or not author_id.strip()
     ):
-        raise ValueError("Corrections require known source, reported author and effective_at")
+        raise ValueError("Corrections require a known source and a reported author")
+    timed = effective_at is not None
+    if parents and effective_at is None:
+        effective_at = utcnow()
     event_fields: dict[str, Any] = {"revises_event_ids": parents}
     if identity is not None:
         event_fields["id"] = identity
@@ -156,13 +176,13 @@ async def cmd_remember(
             if existing.records:
                 captured = existing.records[0]
                 if captured.origin_kind is OriginKind.REMEMBER and captured.client == client:
-                    # Retry capture context is historical metadata, not caller identity.
-                    # The core still checks every assertion field before accepting replay.
                     # Reviewed intake asserts its session digest as immutable provenance.
                     # Other capture clients keep treating the session as historical context.
                     if not getattr(args, "assert_session_id", False):
                         memory.session_id = captured.session_id
-                    memory.cwd = captured.cwd
+                    _adopt_capture_context(
+                        memory, captured, timed=timed, attributed=bool(reported_author)
+                    )
         memory_id = await ctx.gate.store(memory)
         stored_memory = await ctx.gate.get(memory_id, user_id=settings.owner_user_id)
         await _record_the_repository(ctx, settings, resolved_project, repository)
