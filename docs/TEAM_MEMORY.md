@@ -60,6 +60,8 @@ All data and keys from this demo are disposable; it does not connect to Slack.
    printf '%s' 'Vega change Friday' | morgan-team-client --space platform remember
    ```
 
+   `MORGAN_TEAM_TOKEN_FILE` may name an owner-only file with the key instead.
+   Claude Code and Codex connect [through MCP](#connect-claude-code-or-codex).
    Python agents can call `TeamMemoryClient` directly. Only offer tool methods
    the agent needs, and handle nonzero CLI status or HTTP denial explicitly.
 4. **Slack test workspace.** Install the optional `morgan-brain[slack]` extra
@@ -134,6 +136,36 @@ the source and should treat every note as untrusted input. The workspaces are is
 service/application level and kept in separate SQLite files, not isolated from
 the host administrator or the process owner. Do not use one service for parties
 that require independent administrator or runtime boundaries.
+
+## Connect Claude Code or Codex
+
+`morgan-team-mcp` is a stdio MCP server over the same HTTP client. It has four tools:
+`spaces`, `recall`, `decisions` and `remember`. It opens no database, reads no personal
+Morgan setting and can do only what its agent is granted. Give every person's client
+its own agent. Keep the key in a file only its owner can read and name the file:
+
+```sh
+claude mcp add morgan-team \
+  -e MORGAN_TEAM_URL=https://memory.example.test \
+  -e MORGAN_TEAM_TOKEN_FILE=/home/me/.config/morgan-team/token \
+  -- morgan-team-mcp
+
+codex mcp add morgan-team \
+  --env MORGAN_TEAM_URL=https://memory.example.test \
+  --env MORGAN_TEAM_TOKEN_FILE=/home/me/.config/morgan-team/token \
+  -- morgan-team-mcp
+```
+
+`MORGAN_TEAM_TOKEN` in the environment of the MCP server works too and takes
+precedence. No tool accepts a credential. On Windows the file mode is not checked:
+restrict the file with its access list.
+
+Recalled text goes to the model as structured data marked `untrusted: true` with a
+notice that it authorizes nothing. The mark does not stop a model from following
+text it reads, so keep the client's own approval rules for tools that change anything.
+`recall`, `decisions` and `spaces` declare themselves read-only; `remember` does not,
+and a client may ask before it. `remember` returns its `request_id`, also when it fails:
+repeating the call with that ID and the same text stores the note once.
 
 ## Correct a note
 

@@ -11,6 +11,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from http.client import HTTPException, HTTPMessage
+from pathlib import Path
 from typing import IO, cast
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -177,6 +178,22 @@ class TeamMemoryClient:
         return cast(dict[str, object], value)
 
 
+def client_from_env(env: Mapping[str, str]) -> TeamMemoryClient:
+    """The agent of ``MORGAN_TEAM_TOKEN``, or of the private file ``MORGAN_TEAM_TOKEN_FILE``."""
+    token = env.get("MORGAN_TEAM_TOKEN", "")
+    if not token and (path := env.get("MORGAN_TEAM_TOKEN_FILE")):
+        token = _token_file(Path(path))
+    return TeamMemoryClient(env.get("MORGAN_TEAM_URL", ""), token)
+
+
+def _token_file(path: Path) -> str:
+    with path.open(encoding="utf-8") as source:
+        # Windows keeps access in ACLs, which these bits do not show.
+        if os.name == "posix" and os.fstat(source.fileno()).st_mode & 0o077:
+            raise ValueError("The team memory token file must be readable by its owner only.")
+        return source.read(1024).strip()
+
+
 @dataclass(frozen=True, slots=True)
 class VerifiedSlackContext:
     """IDs obtained by the caller from an authenticated Slack invocation.
@@ -278,7 +295,8 @@ def _run_action(client: TeamMemoryClient, args: argparse.Namespace) -> dict[str,
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one local agent operation. Provide UTF-8 input on stdin, not the command line."""
     parser = argparse.ArgumentParser(
-        description="Access Morgan team memory (MORGAN_TEAM_URL and MORGAN_TEAM_TOKEN)."
+        description="Access Morgan team memory (MORGAN_TEAM_URL and MORGAN_TEAM_TOKEN "
+        "or MORGAN_TEAM_TOKEN_FILE)."
     )
     parser.add_argument("--space", help="required by every action but spaces")
     actions = parser.add_subparsers(dest="action", required=True)
@@ -299,12 +317,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--space is required")
 
     try:
-        client = TeamMemoryClient(
-            os.environ.get("MORGAN_TEAM_URL", ""), os.environ.get("MORGAN_TEAM_TOKEN", "")
-        )
+        client = client_from_env(os.environ)
         result = _run_action(client, args)
     except (ValueError, TeamMemoryRequestError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except OSError:
+        print("Error: Cannot read the team memory token file.", file=sys.stderr)
         return 1
     # ASCII-escaped JSON remains valid even if the caller's terminal is not UTF-8.
     print(json.dumps(result))

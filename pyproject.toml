@@ -43,6 +43,7 @@ morgan = "morgan_brain.surfaces.cli.__main__:main"
 morgan-mcp = "morgan_brain.surfaces.mcp_server:main"
 morgan-team = "morgan_brain.surfaces.team_memory:main"
 morgan-team-client = "morgan_brain.team_client:main"
+morgan-team-mcp = "morgan_brain.team_mcp:main"
 morgan-team-slack = "morgan_brain.slack_team:main"
 
 [tool.hatch.build.targets.wheel]
