@@ -51,7 +51,7 @@ either threshold. Keep dated comparisons in their original reports.
 | --- | --- |
 | Ranking | Fusion has no recency term; implicit corrections can leave stale answers ranked first. |
 | Multi-hop | Recall returns records; it does not combine them into a supported answer. |
-| Consolidation | Selects through an empty-query recall, up to 50 results, rather than recent events. Facts consume part of that window; a floor can decline the query. |
+| Consolidation | Reads the 50 most recently recorded eligible sources. An older source no run has covered is not reached while 50 newer ones exist. |
 | Native answers | Citation and schema checks do not prove entailment. Strict mode is experimental and disabled by default. |
 | Embedding changes | A database retains its fingerprinted model/width. No automatic space retirement or re-embedding exists. |
 | Import canary | Periodic checks can miss a transient wrong vector; replay does not repair suspect stored vectors. |

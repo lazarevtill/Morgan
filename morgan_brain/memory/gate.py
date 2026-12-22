@@ -240,6 +240,11 @@ class MemoryGate:
         """
         await self._store.check_embedding_space()
 
+    def newest_consolidation_sources(self, *, user_id: str, project: str) -> list[str]:
+        """The IDs of the newest sources ``capture_consolidation_basis`` accepts."""
+        self._require_scope(user_id, project)
+        return self._store.newest_consolidation_sources(user_id=user_id, project=project)
+
     async def capture_consolidation_basis(
         self, *, user_id: str, project: str, event_ids: list[str], generation: int
     ) -> ConsolidationInput:

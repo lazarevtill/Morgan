@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import datetime
+from itertools import islice
 
 import structlog
 
@@ -646,10 +647,31 @@ class MemoryModule:
             event.id, event.revision_root_id or event.id, family.leaf_ids, event_fingerprint(event)
         )
 
+    def newest_consolidation_sources(self, *, user_id: str, project: str) -> list[str]:
+        """The newest ``MAX_SOURCE_INPUTS`` sources ``_source_basis`` accepts, newest first.
+
+        Newest by when Morgan recorded them, an event without that time by its own. A conflicted
+        source is skipped after the read, so it takes no place from an eligible older one."""
+        with read_transaction(self._conn):
+            resolver = RevisionResolver(self._episodics, conn=self._conn, at=self._clock())
+            candidates = resolver.ranked_candidates(user_id=user_id, project=project)
+            sql = "SELECT id FROM memories WHERE kind = 'episodic' "
+            sql += "AND source IN ('user_stated', 'tool_observed') AND id IN ("
+            sql += candidates.sql
+            sql += ") ORDER BY morgan_effective_us(COALESCE(recorded_at, created_at)) DESC, "
+            sql += "morgan_effective_us(created_at) DESC, id DESC"
+            rows = self._conn.execute(sql, candidates.params)
+            eligible = (
+                event.id
+                for event in (self._episodics.get(row["id"]) for row in rows)
+                if event is not None and not resolver.family(event).conflicted
+            )
+            return list(islice(eligible, MAX_SOURCE_INPUTS))
+
     async def capture_consolidation_basis(
         self, *, user_id: str, project: str, event_ids: list[str], generation: int
     ) -> ConsolidationInput:
-        """Capture exact prompt inputs after recall, before external generation."""
+        """Capture exact prompt inputs before external generation."""
         if len(event_ids) > MAX_SOURCE_INPUTS or len(set(event_ids)) != len(event_ids):
             raise ConsolidationInputLimit("Consolidation needs at most 50 distinct source IDs")
         with read_transaction(self._conn):
