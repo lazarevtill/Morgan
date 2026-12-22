@@ -18,7 +18,7 @@ import sqlite3
 
 from morgan_brain.memory.revisions import EventCandidates
 from morgan_brain.memory.store.db import write_transaction
-from morgan_brain.memory.store.tables import Erasure
+from morgan_brain.memory.store.tables import Erasure, ProjectColumn
 from morgan_brain.models import PERSONAL_PROJECT, MemoryStatus, Scope
 
 _TOKEN = re.compile(r"\w+", re.UNICODE)
@@ -55,45 +55,8 @@ class FtsIndex:
         self._conn = conn
         conn.execute(_CREATE_FTS_MEMORIES)
         conn.commit()
-        self._migrate_project_column()
-
-    def _migrate_project_column(self) -> None:
-        """Idempotent upgrade for a database written before project scoping existed.
-
-        FTS5 virtual tables cannot be ``ALTER``ed, so ``fts_memories`` is self-contained
-        (it carries its own ``content`` column, not an external-content reference) -- its
-        existing rows are read out, the table is dropped and recreated with the ``project``
-        column, and the rows are reinserted with ``PERSONAL_PROJECT`` backfilled.
-
-        The table is recreated as it stood when ``project`` was added, without the columns
-        migration step 6 adds: a database this old predates them, opens
-        read-only until ``morgan migrate`` runs, and gets them from step 6 then. A table that
-        has ``project`` -- every one this code or step 6 created -- is left alone.
-        """
-        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(fts_memories)")}
-        if "project" not in cols:
-            rows = self._conn.execute(
-                "SELECT memory_id, user_id, content FROM fts_memories"
-            ).fetchall()
-            self._conn.execute("DROP TABLE fts_memories")
-            self._conn.execute(
-                """
-                CREATE VIRTUAL TABLE fts_memories USING fts5(
-                    memory_id UNINDEXED,
-                    user_id   UNINDEXED,
-                    project   UNINDEXED,
-                    content,
-                    tokenize = 'unicode61 remove_diacritics 2'
-                )
-                """
-            )
-            for r in rows:
-                self._conn.execute(
-                    "INSERT INTO fts_memories (memory_id, user_id, project, content) "
-                    "VALUES (?, ?, ?, ?)",
-                    (r["memory_id"], r["user_id"], PERSONAL_PROJECT, r["content"]),
-                )
-            self._conn.commit()
+        # A table older than project scoping is rebuilt by migration step 6, never on open.
+        self._scopes = ProjectColumn(conn, "fts_memories")
 
     def add(
         self,
@@ -133,7 +96,10 @@ class FtsIndex:
             return []
         sql = "SELECT memory_id FROM fts_memories WHERE fts_memories MATCH ? AND user_id = ?"
         params: list[object] = [match, user_id]
-        if project is not None:
+        if project is not None and not self._scopes.present():
+            if project != PERSONAL_PROJECT:
+                return []
+        elif project is not None:
             sql += " AND project = ?"
             params.append(project)
         if candidates is not None:

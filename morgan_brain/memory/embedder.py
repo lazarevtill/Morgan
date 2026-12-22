@@ -19,6 +19,14 @@ class Embedder(Protocol):
     async def embed_batch(self, texts: list[str]) -> list[list[float]]: ...
 
 
+def hash_vector(text: str, dim: int) -> list[float]:
+    """The hash backend's vector of *text*: the same on every machine and in every process."""
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    raw = [digest[i % len(digest)] / 255.0 for i in range(dim)]
+    norm = math.sqrt(sum(x * x for x in raw)) or 1.0
+    return [x / norm for x in raw]
+
+
 class FakeEmbedder:
     """Deterministic hash-based embeddings. Not semantically meaningful, but stable and
     content-sensitive — enough to test storage, retrieval plumbing, and ranking determinism."""
@@ -27,10 +35,7 @@ class FakeEmbedder:
         self._dim = dim
 
     async def embed(self, text: str) -> list[float]:
-        digest = hashlib.sha256(text.encode("utf-8")).digest()
-        raw = [digest[i % len(digest)] / 255.0 for i in range(self._dim)]
-        norm = math.sqrt(sum(x * x for x in raw)) or 1.0
-        return [x / norm for x in raw]
+        return hash_vector(text, self._dim)
 
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:
         return [await self.embed(t) for t in texts]

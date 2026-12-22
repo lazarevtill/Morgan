@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from morgan_brain.memory.revisions import EventCandidates
-from morgan_brain.memory.store.tables import Deleter, Erasure
+from morgan_brain.memory.store.tables import Deleter, Erasure, ProjectColumn, table_columns
 from morgan_brain.memory.store.transactions import write_transaction
 from morgan_brain.models import PERSONAL_PROJECT, MemoryStatus, Scope
 
@@ -63,12 +63,13 @@ class VectorHit:
     payload: dict[str, Any] = field(default_factory=dict)
 
 
-def _pack(vector: list[float]) -> bytes:
+def pack(vector: list[float]) -> bytes:
+    """A vector as vec0 stores it."""
     return struct.pack(f"{len(vector)}f", *vector)
 
 
 def _unpack(blob: bytes) -> list[float]:
-    """The inverse of ``_pack``, in the same native byte order. ``fingerprint.pack`` writes
+    """The inverse of ``pack``, in the same native byte order. ``fingerprint.pack`` writes
     little-endian explicitly; the two agree on every platform Morgan runs on."""
     return list(struct.unpack(f"{len(blob) // 4}f", blob))
 
@@ -104,49 +105,21 @@ class SqliteVectorIndex:
         )
         conn.execute(_CREATE_VEC_ITEMS.format(dim=int(dim)))
         conn.commit()
-        self._migrate_project_column(dim)
+        self._add_meta_project()
+        self._scopes = ProjectColumn(conn, "vec_items")
 
-    def _migrate_project_column(self, dim: int) -> None:
-        """Idempotent upgrade for a database written before project scoping existed.
+    def _add_meta_project(self) -> None:
+        """Add ``vec_meta.project`` to a database written before project scoping existed.
 
-        ``vec_meta`` is a regular table, so a plain ``ALTER TABLE`` covers it. ``vec_items`` is
-        a vec0 virtual table -- like FTS5, it cannot be ``ALTER``ed -- so its rows (the packed
-        embedding blobs, which have no other source of truth) are read out, the table is
-        dropped and recreated with the ``project`` metadata column, and the rows are
-        reinserted with ``PERSONAL_PROJECT`` backfilled.
-
-        The table is recreated as it stood when ``project`` was added, without the columns
-        migration step 6 adds: a database this old predates them, opens
-        read-only until ``morgan migrate`` runs, and gets them from step 6 then. A table that
-        has ``project`` -- every one this code or step 6 created -- is left alone.
+        ``vec_items`` has no such column there either, and a vec0 table cannot be ``ALTER``ed:
+        rebuilding it rewrites the only copy of every vector, so migration step 6 does it, under
+        ``morgan migrate`` and behind its snapshot. Until then it is searched as it is.
         """
-        meta_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(vec_meta)")}
-        if "project" not in meta_cols:
+        if "project" not in table_columns(self._conn, "vec_meta"):
             self._conn.execute(
                 "ALTER TABLE vec_meta ADD COLUMN project TEXT NOT NULL "
                 f"DEFAULT '{PERSONAL_PROJECT}'"
             )
-            self._conn.commit()
-
-        item_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(vec_items)")}
-        if "project" not in item_cols:
-            rows = self._conn.execute("SELECT rowid, embedding, user_id FROM vec_items").fetchall()
-            self._conn.execute("DROP TABLE vec_items")
-            self._conn.execute(
-                f"""
-                CREATE VIRTUAL TABLE vec_items USING vec0(
-                    embedding float[{dim}] distance_metric=cosine,
-                    user_id TEXT,
-                    project TEXT
-                )
-                """
-            )
-            for r in rows:
-                self._conn.execute(
-                    "INSERT INTO vec_items (rowid, embedding, user_id, project) "
-                    "VALUES (?, ?, ?, ?)",
-                    (r["rowid"], r["embedding"], r["user_id"], PERSONAL_PROJECT),
-                )
             self._conn.commit()
 
     async def upsert(self, record: VectorRecord) -> None:
@@ -182,7 +155,7 @@ class SqliteVectorIndex:
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     rowid,
-                    _pack(record.vector),
+                    pack(record.vector),
                     record.user_id,
                     record.project,
                     record.status.value,
@@ -208,8 +181,11 @@ class SqliteVectorIndex:
             JOIN vec_meta m ON m.rowid = v.rowid
             WHERE v.embedding MATCH ? AND k = ? AND v.user_id = ?
             """
-        params: list[object] = [_pack(vector), top_k, user_id]
-        if project is not None:
+        params: list[object] = [pack(vector), top_k, user_id]
+        if project is not None and not self._scopes.present():
+            if project != PERSONAL_PROJECT:
+                return []
+        elif project is not None:
             sql += " AND v.project = ?"
             params.append(project)
         if candidates is not None:
@@ -242,6 +218,33 @@ class SqliteVectorIndex:
         with write_transaction(self._conn):
             _delete_vectors(self._conn, "vec_items", vector_rowids(self._conn, id_json))
             _delete_meta(self._conn, id_json)
+
+
+def recreate(conn: sqlite3.Connection, *, dim: int) -> None:
+    """Drop ``vec_items`` with every vector in it and create it *dim* wide. ``morgan reembed``
+    calls it inside the transaction that fills it again."""
+    conn.execute("DROP TABLE IF EXISTS vec_items")
+    conn.execute(_CREATE_VEC_ITEMS.format(dim=int(dim)))
+
+
+def insert_staged(conn: sqlite3.Connection, *, staged: str) -> int:
+    """Store the vectors of *staged*, a table of ``(id, embedding)``, for the memories that
+    still exist and have none, as ``upsert`` stores one; the number stored. Joins the caller's
+    transaction."""
+    conn.execute("DELETE FROM vec_meta WHERE id NOT IN (SELECT id FROM memories)")
+    conn.execute(
+        "INSERT INTO vec_meta (id, user_id, project, payload) "
+        "SELECT id, user_id, project, json_object('content', content, 'user_id', user_id) "
+        "FROM memories WHERE id NOT IN (SELECT id FROM vec_meta)"
+    )
+    # `staged` is reembed.py's own literal; an identifier takes no bound parameter.
+    return conn.execute(
+        "INSERT INTO vec_items "  # noqa: S608 # nosec B608
+        "(rowid, embedding, user_id, project, status, scope, author_id) "
+        "SELECT v.rowid, s.embedding, m.user_id, m.project, m.status, m.scope, m.author_id "
+        f"FROM {staged} s JOIN memories m ON m.id = s.id JOIN vec_meta v ON v.id = m.id "
+        "WHERE s.embedding IS NOT NULL AND v.rowid NOT IN (SELECT rowid FROM vec_items)"
+    ).rowcount
 
 
 #: A vec0 table name is interpolated into SQL, so it must be a plain identifier. It comes from
@@ -410,6 +413,23 @@ def stored_sample(
         if len(pairs) == n:
             break
     return pairs
+
+
+def newest_stored(conn: sqlite3.Connection, *, table_name: str) -> tuple[str, list[float]] | None:
+    """The text and vector of the newest memory that has both, or ``None``. One row by its
+    rowid, so an open can ask it: what wrote this table's vectors?"""
+    if not _exists(conn, table_name):
+        return None
+    for row in conn.execute(
+        "SELECT m.rowid AS rowid, m.id AS id FROM vec_meta m JOIN memories e ON e.id = m.id "
+        "ORDER BY m.rowid DESC"
+    ):
+        found = _text_and_vector(
+            conn, table=_vector_table(table_name), rowid=row["rowid"], memory_id=row["id"]
+        )
+        if found is not None:
+            return found
+    return None
 
 
 def audit_sample(

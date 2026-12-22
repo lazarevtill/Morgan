@@ -2,7 +2,7 @@
 
 remember/recall/facts/forget are direct memory operations: they go through
 ``composition.build_memory_context`` (a MemoryGate over the real database) and need no chat
-model (``MORGAN_EMBEDDING_BACKEND=hash`` removes the embedding call too). ``doctor`` reads the
+model (``MORGAN_EMBEDDING_BACKEND=none`` removes the embedding call too). ``doctor`` reads the
 database without building a store, and asks each model server one question. ``ask`` and
 ``consolidate`` go through ``build_app_context`` and need a reachable model server.
 
@@ -41,6 +41,7 @@ from morgan_brain.surfaces.cli.commands import (
 )
 from morgan_brain.surfaces.cli.maintenance import (
     cmd_migrate,
+    cmd_reembed,
     cmd_restore,
     cmd_snapshot,
     restore_preview,
@@ -81,6 +82,7 @@ HANDLERS = {
     "snapshot": cmd_snapshot,
     "restore": cmd_restore,
     "migrate": cmd_migrate,
+    "reembed": cmd_reembed,
 }
 
 # Commands where --all-projects is meaningless: a write or a single chat turn always
@@ -268,6 +270,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="List the pending steps and change nothing."
     )
     p_migrate.add_argument(
+        "--json", action="store_true", help="Emit machine-readable JSON instead of human text."
+    )
+
+    # No --project/--all-projects: the whole database has one embedding model.
+    p_reembed = sub.add_parser(
+        "reembed",
+        help="Write the stored vectors with the configured embedding model, behind a snapshot.",
+    )
+    p_reembed.add_argument(
+        "--all",
+        action="store_true",
+        help="Embed every memory again even if this model wrote its vector (default then: only "
+        "memories without one).",
+    )
+    p_reembed.add_argument(
         "--json", action="store_true", help="Emit machine-readable JSON instead of human text."
     )
 

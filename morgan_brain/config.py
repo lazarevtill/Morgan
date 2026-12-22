@@ -220,8 +220,9 @@ class Settings(BaseSettings):
     #: answered a handful of rows wrong without re-embedding the whole archive on every run.
     vector_audit_sample_rows: int = Field(default=180, gt=0)
     #: "provider" → call the configured embedding endpoint. "hash" → a deterministic sha256
-    #: stub, for the memory commands to run with no model server at all.
-    embedding_backend: Literal["provider", "hash"] = "provider"
+    #: stub, whose vectors mean nothing: for tests. "none" → no model: memories are stored
+    #: without a vector and found by their words, until ``morgan reembed`` adds the vectors.
+    embedding_backend: Literal["provider", "hash", "none"] = "provider"
     #: How far the best match must stand above the weaker results the same query pulled up
     #: before recall returns anything at all. ``None`` -- the default -- means no floor, and
     #: every question is answered.

@@ -44,6 +44,21 @@ def test_a_snapshot_from_a_newer_morgan_is_refused(tmp_path, monkeypatch, capsys
     assert "user_version 99" in _json(capsys)["error"]
 
 
+@pytest.mark.parametrize("script", ["", "CREATE TABLE memories (id TEXT, note TEXT)"])
+def test_a_sqlite_file_that_is_not_morgans_is_refused(tmp_path, monkeypatch, capsys, script):
+    """A sound SQLite file passes ``quick_check``; restored, it would replace the memory."""
+    db, _snap = _database_then_snapshot_then_more_rows(tmp_path, monkeypatch, capsys)
+    other = tmp_path / "other.db"
+    with sqlite3.connect(other) as conn:
+        conn.executescript(script)
+    conn.close()
+
+    assert main(["restore", str(other), "--yes", "--json"]) == 1
+    assert "not a Morgan database" in _json(capsys)["error"]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM memories").fetchone()[0] == 2
+
+
 def test_restore_without_yes_previews_and_does_not_touch_the_database(
     tmp_path, monkeypatch, capsys
 ):

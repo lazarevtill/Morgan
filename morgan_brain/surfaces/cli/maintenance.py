@@ -1,5 +1,6 @@
 """``morgan snapshot``, ``morgan restore`` and ``morgan migrate`` -- a verified VACUUM INTO
-copy of the whole database, putting one back, and running the migration steps an open may not.
+copy of the whole database, putting one back, and running the migration steps an open may not;
+and ``morgan reembed``, which writes the stored vectors with another embedding model.
 A migration that ran ends by registering the settings' embedding space where none is active
 and checking it: the fingerprint is recorded then when the embedding server answers.
 
@@ -24,6 +25,7 @@ from morgan_brain.composition import (
 from morgan_brain.config import Settings
 from morgan_brain.memory import migrations, snapshot
 from morgan_brain.memory.checked_embedder import CheckedEmbedder
+from morgan_brain.memory.reembed import reembed
 from morgan_brain.memory.store import spaces
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.providers.factory import build_embedder
@@ -120,6 +122,56 @@ async def cmd_migrate(args: argparse.Namespace, settings: Settings, project: str
                 f"is {result['snapshot']}), but {exc}"
             ) from exc
     return result
+
+
+def _open_existing(db_path: str, settings: Settings) -> sqlite3.Connection:
+    if not Path(db_path).is_file():
+        raise FileNotFoundError(f"no database at {db_path}")
+    return open_db(db_path, busy_timeout_ms=settings.db_busy_timeout_ms)
+
+
+async def cmd_reembed(args: argparse.Namespace, settings: Settings, project: str) -> dict[str, Any]:
+    """Write the stored vectors again with the configured model (``memory/reembed.py``), behind
+    a snapshot.
+
+    *project* is accepted only because ``main()`` computes it for every verb: the whole
+    database has one embedding model.
+    """
+    if settings.embedding_backend != "provider":
+        raise ValueError(
+            "morgan reembed needs an embedding model: set MORGAN_EMBEDDING_BACKEND to provider"
+        )
+    db_path = sqlite_path(settings.temporal_db_url)
+    conn = _open_existing(db_path, settings)
+    try:
+        if not migrations.holds_morgan_tables(conn) or migrations.pending(conn):
+            raise RuntimeError("run `morgan migrate` first: the database has pending steps")
+        taken = snapshot.take(
+            db_path,
+            into=Path(settings.snapshot_dir),
+            reason="reembed",
+            clock=_utcnow,
+            busy_timeout_ms=settings.db_busy_timeout_ms,
+        )
+        result = await reembed(
+            conn,
+            build_embedder(settings, budget="import"),
+            model=settings.embedding_model,
+            dims=settings.embedding_dim,
+            tolerance=settings.embedding_fingerprint_tolerance,
+            everything=args.all,
+            clock=_utcnow,
+        )
+    finally:
+        conn.close()
+    return {
+        "database": db_path,
+        "model": result.space.model,
+        "dims": result.space.dims,
+        "embedded": result.embedded,
+        "kept": result.kept,
+        "snapshot": str(taken.path),
+    }
 
 
 async def _check_the_space(settings: Settings) -> dict[str, Any] | None:

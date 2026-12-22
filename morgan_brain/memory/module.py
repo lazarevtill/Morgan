@@ -32,7 +32,13 @@ from morgan_brain.memory.credentials import refuse_credentials
 from morgan_brain.memory.embedder import Embedder
 from morgan_brain.memory.errors import EvidenceChanged
 from morgan_brain.memory.evidence import ScopedEvidenceReader, fact_memory
-from morgan_brain.memory.gate import EvidenceResult, ForgetReport, RecallOutcome, RecallReason
+from morgan_brain.memory.gate import (
+    ChangedSinceSnapshot,
+    EvidenceResult,
+    ForgetReport,
+    RecallOutcome,
+    RecallReason,
+)
 from morgan_brain.memory.knowledge.basis import (
     MAX_FACT_INPUTS,
     MAX_SOURCE_INPUTS,
@@ -173,7 +179,7 @@ class MemoryModule:
     def __init__(
         self,
         *,
-        embedder: Embedder,
+        embedder: Embedder | None,
         vectors: SqliteVectorIndex,
         temporal: SqliteTemporalStore,
         clock: Callable[[], datetime],
@@ -197,6 +203,8 @@ class MemoryModule:
                 "every index must share the episodic store's connection; "
                 f"not shared: {', '.join(strays)}"
             )
+        # None: no embedding model is configured. Memories are stored without a vector, for
+        # `morgan reembed` to add, and every recall is by keyword.
         self._embedder = embedder
         self._vectors = vectors
         self._temporal = temporal
@@ -246,7 +254,8 @@ class MemoryModule:
             prepared.created_at = self._clock()
         if not prepared.entities:
             prepared.entities = [Entity(name=n) for n in extract_entity_names(prepared.content)]
-        prepared.embedding = await self._embedder.embed(prepared.content)
+        if self._embedder is not None:
+            prepared.embedding = await self._embedder.embed(prepared.content)
         return original, prepared, generation
 
     def _check_fact_identity(self, memory: Memory) -> None:
@@ -269,24 +278,25 @@ class MemoryModule:
             return
         self._check_fact_identity(original)
         vector = memory.embedding
-        if vector is None:
+        if vector is None and self._embedder is not None:
             raise ValueError("Prepared memory requires an embedding")
         registered_at = self._clock()
         memory.recorded_at = self._clock()
         projects.register(self._conn, memory.project, now=registered_at)
         self._episodics.put(memory)
-        await self._vectors.upsert(
-            VectorRecord(
-                id=memory.id,
-                user_id=memory.user_id,
-                project=memory.project,
-                vector=vector,
-                payload={"content": memory.content, "user_id": memory.user_id},
-                status=memory.status,
-                scope=memory.scope,
-                author_id=memory.author_id,
+        if vector is not None:
+            await self._vectors.upsert(
+                VectorRecord(
+                    id=memory.id,
+                    user_id=memory.user_id,
+                    project=memory.project,
+                    vector=vector,
+                    payload={"content": memory.content, "user_id": memory.user_id},
+                    status=memory.status,
+                    scope=memory.scope,
+                    author_id=memory.author_id,
+                )
             )
-        )
         self._fts.add(
             memory.id,
             memory.content,
@@ -450,6 +460,8 @@ class MemoryModule:
     async def recall(self, query: MemoryQuery) -> RecallOutcome:
         # None means "no project filter" at the store layer -- the cross-project escape hatch.
         project = None if query.all_projects else query.project
+        if self._embedder is None:
+            query = query.model_copy(update={"keyword_only": True})
         embed_started = time.monotonic()
         q_vector = None if query.keyword_only else await self._query_vector(query)
         embed_elapsed = time.monotonic() - embed_started
@@ -524,6 +536,8 @@ class MemoryModule:
 
     async def _query_vector(self, query: MemoryQuery) -> list[float]:
         """The query's embedding; a failure is logged as this recall's outcome, then raised."""
+        if self._embedder is None:
+            raise RuntimeError("no embedding model is configured")
         started = time.monotonic()
         try:
             return await self._embedder.embed(query.text)
@@ -852,8 +866,24 @@ class MemoryModule:
         row = projects.get(self._conn, project)
         return row is None or row.consolidate_enabled
 
-    async def forget(self, *, user_id: str, project: str) -> ForgetReport:
-        """Erase everything *user_id* stored under *project*, in one transaction.
+    def data_version(self) -> int:
+        return int(self._conn.execute("PRAGMA data_version").fetchone()[0])
+
+    async def forget(
+        self,
+        *,
+        user_id: str,
+        project: str,
+        all_projects: bool = False,
+        unchanged_since: int | None = None,
+    ) -> ForgetReport:
+        """Erase everything *user_id* stored under *project*, or with *all_projects* under every
+        project, in one transaction.
+
+        *unchanged_since* is a ``data_version()`` read before the caller's snapshot. It is
+        compared under the write lock: a memory another process stored after the snapshot would
+        be erased with no copy anywhere, so nothing is erased and ``ChangedSinceSnapshot`` says
+        to run the command again.
 
         Walks the registry in ``store/tables.py``: each table ``project_tables`` or
         ``NAME_KEYED_PROJECT_TABLES`` names is erased by the deleter its store owns
@@ -875,41 +905,56 @@ class MemoryModule:
                 "the erasure has committed"
             )
 
+        report = ForgetReport()
         with write_transaction(conn):
-            plan, skipped = _erasure_plan(conn)
+            if unchanged_since is not None and self.data_version() != unchanged_since:
+                raise ChangedSinceSnapshot
+            plan, report.tables_skipped = _erasure_plan(conn)
             erasure_store.advance_generation(conn)
-            # The ids are selected inside the write transaction, which holds the lock from its
-            # first statement. Selecting before the lock left a window in which another process
-            # -- morgan-mcp storing a memory while `morgan forget` runs -- could insert a memory
-            # for this project between the SELECT and the DELETE: the new row is absent from
-            # `ids`, survives the erasure, and forget() still reports success. Holding the lock
-            # for the whole read-then-delete sequence is what makes the id list authoritative.
-            ids = [
-                str(r["id"])
-                for r in conn.execute(
-                    "SELECT id FROM memories WHERE user_id = ? AND project = ?",
-                    (user_id, project),
-                )
-            ]
-            memory_ids = json.dumps(ids)
-            erasure = Erasure(
-                user_id=user_id,
-                project=project,
-                memory_ids=memory_ids,
-                vector_rowids=vector_rowids(conn, memory_ids, user_id, project),
-            )
-            erased = {table: delete(conn, erasure) for table, delete in plan}
+            report.projects = (
+                self._episodics.distinct_projects(user_id) if all_projects else []
+            ) or [project]
+            for name in report.projects:
+                self._erase(plan, report, user_id=user_id, project=name)
 
         conn.execute("VACUUM")  # cannot run inside a transaction
         _truncate_wal(conn)
-        # `ForgetReport` counts what the owner asked to erase: memories, facts and history.
-        # The index rows follow from the memories, and a `projects` row is none of the three.
-        return ForgetReport(
-            memories=len(ids),
-            facts=erased.get("facts", 0),
-            history=erased.get("session_history", 0),
-            tables_skipped=skipped,
+        return report
+
+    def _erase(
+        self,
+        plan: list[tuple[str, Deleter]],
+        report: ForgetReport,
+        *,
+        user_id: str,
+        project: str,
+    ) -> None:
+        """Erase one project inside ``forget``'s transaction and add what went to *report*.
+
+        The ids are selected under the write lock, which the transaction holds from its first
+        statement. Selected before it, a memory another process stored in between would be
+        absent from the list, survive the erasure, and be reported as erased.
+        """
+        conn = self._conn
+        ids = [
+            str(r["id"])
+            for r in conn.execute(
+                "SELECT id FROM memories WHERE user_id = ? AND project = ?", (user_id, project)
+            )
+        ]
+        memory_ids = json.dumps(ids)
+        erasure = Erasure(
+            user_id=user_id,
+            project=project,
+            memory_ids=memory_ids,
+            vector_rowids=vector_rowids(conn, memory_ids, user_id, project),
         )
+        erased = {table: delete(conn, erasure) for table, delete in plan}
+        # The report counts what the owner asked to erase: memories, facts and history. The
+        # index rows follow from the memories, and a `projects` row is none of the three.
+        report.memories += len(ids)
+        report.facts += erased.get("facts", 0)
+        report.history += erased.get("session_history", 0)
 
 
 #: The share of the window episodic memories are guaranteed when they exist. Facts may use

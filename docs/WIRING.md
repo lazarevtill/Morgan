@@ -70,15 +70,31 @@ MORGAN_EMBEDDING_DIM=1024
 | `MORGAN_TEMPORAL_DB_URL` | Explicit SQLite URL; otherwise derived from the data directory. |
 | `MORGAN_SNAPSHOT_DIR` | Snapshot directory; otherwise `snapshots/` under the data directory. |
 | `MORGAN_RECALL_FLOOR_MARGIN` | Optional model-specific relevance threshold. |
-| `MORGAN_EMBEDDING_BACKEND` | `provider` for semantic embeddings; `hash` for offline plumbing checks. |
+| `MORGAN_EMBEDDING_BACKEND` | `provider` for semantic embeddings; `none` to work without a model server; `hash` for tests. |
 
 Without a separate embedding endpoint, embeddings go to the chat endpoint and use its key.
 With a separate endpoint, its key is used instead. The inbound MCP key is independent.
 
 See [.env.example](../.env.example) for retry, timeout, fingerprint and project-classification
-settings. Do not change the embedding model or dimension for an existing database: its stored
-vectors belong to one fingerprinted space. Use a new data directory for a different model,
-and also change any explicit database URL. A snapshot retains the original model's vectors.
+settings.
+
+### No model server, or another embedding model
+
+With `MORGAN_EMBEDDING_BACKEND=none`, `remember`, `recall`, `facts`, `evidence` and `forget`
+need no server. Recall matches words, not meaning. `morgan doctor` counts the memories without
+a vector as `vectors_missing`.
+
+To add vectors later, or to change the model of an existing database, set the endpoint, model and
+dimension, stop other writers and run:
+
+```bash
+morgan reembed
+```
+
+It takes a snapshot, sends the text of every memory without a vector of that model to the
+embedding endpoint, and replaces the vectors only once all of them are ready. `--all` embeds
+every memory again. A snapshot keeps the vectors it was taken with: after restoring one, set
+the settings back or run `morgan reembed`. Refit `MORGAN_RECALL_FLOOR_MARGIN` for a new model.
 
 FastMCP itself still attempts to decode a `./.env` in the client's startup directory.
 An invalid UTF-8 file there can stop MCP startup even though Morgan's settings ignore it.

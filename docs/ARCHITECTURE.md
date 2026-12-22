@@ -84,7 +84,8 @@ Recall returns a `RecallOutcome`: the memories, `abstained`, and a `reason`, whi
 abstained, as `empty` (nothing in scope, not even a fact) or `declined` (the floor). Results
 come back with `too_few_to_judge`, `no_floor`, or `null` when the floor judged them and they
 answered. `keyword_only` marks a recall whose caller set `MemoryQuery.keyword_only`: nothing is
-embedded, no vector is read and no floor judges. Only team memory sets it. The `recall.done` line
+embedded, no vector is read and no floor judges. Team memory sets it, and so does every recall
+under `MORGAN_EMBEDDING_BACKEND=none`. The `recall.done` line
 also carries the embedding's latency and outcome and the query's language.
 
 The fact budget reserves episodic slots when hits exist and `top_k` is at least two.
@@ -96,8 +97,18 @@ At `top_k=1` the reservation rounds down to zero, so one fact can fill the only 
 vec0 table that holds them, and the fingerprint, the vectors of five fixed strings
 (`memory/fingerprint.py`). One space is active. Under the provider backend, opening a writable
 database that has none registers the settings' model and width, refusing when the vector table
-was created at another width; the hash backend, which no model answers, registers none. An
-active space of another width than `MORGAN_EMBEDDING_DIM` is refused on open.
+was created at another width; the `hash` and `none` backends, which no model answers, register
+none. An active space of another width than `MORGAN_EMBEDDING_DIM` is refused on open. A hash
+vector can be computed again from its text, so an open also refuses the hash backend on a
+model's database and a model on a database of hash vectors.
+
+Under `none` a memory is stored without a vector and recalled by keyword. `morgan reembed`
+(`memory/reembed.py`) gives every memory a vector of the configured model. It collects them
+beside the index, checks before and after that the same model is answering, and replaces the
+index, its width and its space in one write transaction, behind a `reembed` snapshot. A run
+that fails changes nothing. When the model answering already owns the space, only memories
+without a vector are embedded, unless `--all` is given. The replacement advances the erasure
+generation, so a write prepared with the old model's vector is refused.
 
 Nothing embeds at open. A process's first embedding call carries the check
 (`CheckedEmbedder`): the five strings ride on the request that was being sent anyway, and the
@@ -119,7 +130,7 @@ A database written by an older Morgan is upgraded by numbered steps:
 | 3 | light | create `embedding_spaces` and `projects` |
 | 4 | heavy | provenance columns on `memories` and `facts`, backfilled |
 | 5 | heavy | rename the project `default` to `personal` in every project-keyed table |
-| 6 | heavy | rebuild `vec_items` and `fts_memories` with `status`, `scope` and `author_id` |
+| 6 | heavy | rebuild `vec_items` and `fts_memories` with `status`, `scope` and `author_id`, and `project` where they are older than it |
 | 7 | light | seed `projects` with one row per project already named (every write after this registers its own) |
 | 8 | light | add event ingestion time without inventing legacy timestamps |
 | 9 | light | add fact ingestion time and source-support IDs |

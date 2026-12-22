@@ -43,6 +43,16 @@ if TYPE_CHECKING:
     from morgan_brain.memory.module import MemoryModule
 
 
+class ChangedSinceSnapshot(Exception):
+    """``forget`` erased nothing: another process wrote after the snapshot that is its undo."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "nothing was erased: another process wrote to the database after the snapshot was "
+            "taken, so the snapshot would not bring that write back; run the command again"
+        )
+
+
 @dataclass
 class ForgetReport:
     """What a single ``forget()`` call erased.
@@ -57,6 +67,8 @@ class ForgetReport:
     facts: int = 0
     history: int = 0
     tables_skipped: list[str] = field(default_factory=list)
+    #: The projects erased: one, or every project the owner had a row in.
+    projects: list[str] = field(default_factory=list)
 
 
 #: Why a recall returned what it did. ``empty``: nothing in scope came back, not even a fact
@@ -403,10 +415,29 @@ class MemoryGate:
         """
         return self._store.write_transaction()
 
-    async def forget(self, *, user_id: str, project: str) -> ForgetReport:
+    async def forget(
+        self,
+        *,
+        user_id: str,
+        project: str,
+        all_projects: bool = False,
+        unchanged_since: int | None = None,
+    ) -> ForgetReport:
+        """Erase *project*, or with *all_projects* every project of *user_id*, in one
+        transaction. *unchanged_since*, a ``data_version()`` read before a snapshot, refuses
+        with ``ChangedSinceSnapshot`` when another process has written since."""
         self.require_writable()
         self._require_scope(user_id, project)
-        return await self._store.forget(user_id=user_id, project=project)
+        return await self._store.forget(
+            user_id=user_id,
+            project=project,
+            all_projects=all_projects,
+            unchanged_since=unchanged_since,
+        )
+
+    def data_version(self) -> int:
+        """A number that changes when another connection commits to the database."""
+        return self._store.data_version()
 
     def require_writable(self) -> None:
         """Raise ``DatabaseNeedsMigration`` if writes are refused; every write method does.

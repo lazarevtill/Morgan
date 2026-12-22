@@ -181,20 +181,6 @@ def embedding_space_to_dict(
     return shaped
 
 
-def merge_forget_reports(reports: list[ForgetReport]) -> ForgetReport:
-    """Sum ``--all-projects`` reports into one. ``tables_skipped`` is deduplicated: the same
-    optional table is either present or absent for the whole database, not per project."""
-    merged = ForgetReport()
-    skipped: set[str] = set()
-    for r in reports:
-        merged.memories += r.memories
-        merged.facts += r.facts
-        merged.history += r.history
-        skipped.update(r.tables_skipped)
-    merged.tables_skipped = sorted(skipped)
-    return merged
-
-
 def forget_result(report: ForgetReport, *, project: str, all_projects: bool) -> dict[str, Any]:
     """The one output that must not lie: a skipped table prints as "not present", never as
     a silent 0."""

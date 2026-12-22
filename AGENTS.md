@@ -115,8 +115,8 @@ come in" are answered by the directory names.
 - `composition.py` — opens the database and wires the above. `build_memory_context` needs no
   chat model and sends no request: it registers the settings' embedding model and width on a
   writable database that has no embedding space, refusing instead when the vector table was
-  created at another width (the hash backend registers none), and it refuses a space of
-  another width than `MORGAN_EMBEDDING_DIM`. While a heavy migration step waits, it opens the
+  created at another width (the hash and none backends register none), and it refuses a space
+  of another width than `MORGAN_EMBEDDING_DIM`, and hash and model vectors in one database. While a heavy migration step waits, it opens the
   gate read-only and registers nothing. `build_app_context` adds the chat model.
 - `memory/` — the core. `gate.py` is the only door and `module.py` is the one write path and
   the fused recall; `embedder.py` is the embedding seam; `fingerprint.py` is the five frozen
@@ -180,7 +180,9 @@ come in" are answered by the directory names.
   row, vector, FTS5, entity index, and the project's `projects` row. Entities are extracted
   there when the caller gave none. Every row carries its provenance: origin, client, session,
   working directory, author and scope, with defaults; every writer names its origin. A memory
-  visible to one index and not another is found by one search and missed by the next.
+  visible to one index and not another is found by one search and missed by the next. The one
+  exception is explicit: under `MORGAN_EMBEDDING_BACKEND=none` a memory has no vector, every
+  recall is by keyword, and `doctor` counts what `morgan reembed` still has to embed.
 - **`forget` reaches every project-keyed table.** `store/tables.py::PROJECT_TABLES` is the one
   list; a store that adds a table registers it there, and a test fails on any table with a
   `project` column missing from it. `forget` walks the registry and erases each table through
@@ -190,7 +192,9 @@ come in" are answered by the directory names.
   anything is erased. The forgotten words leave the database files: FTS5 is optimized, the
   database vacuumed and the write-ahead log truncated; while another connection's read blocks
   that checkpoint they stay until a later one, and a warning says so. The snapshot `morgan
-  forget` takes first is the undo and keeps them until the owner deletes it.
+  forget` takes first is the undo and keeps them until the owner deletes it. A write another
+  process commits after that snapshot stops the erasure with nothing erased, and
+  `--all-projects` erases every project in one transaction.
 - **Every write holds the lock from its first statement.** Other processes share the database
   file, so a write that reads before acting takes the lock before the read:
   `store/db.py::write_transaction` opens `BEGIN IMMEDIATE`, and a write inside another one
@@ -298,12 +302,12 @@ task journals remain outside it. See `docs/decisions/credential-admission.md`.
 - The import canary catches a model that is still answering wrong when a check runs; a single
   transient wrong vector between two checks passes it. Suspect memories stay stored, a re-run
   of the import skips them, and `doctor --vectors` samples rather than checks every row.
-  Nothing re-embeds named memory ids.
+  `morgan reembed --all` embeds every row again; nothing re-embeds named memory ids.
 - A database keeps the embedding model its vectors were written with. Once its space is
   fingerprinted, a different model -- same width or not -- is refused on every path that
-  stores or searches; nothing retires a space or re-embeds, and a snapshot holds the same
-  model's vectors. To change the model on purpose, point `MORGAN_DATA_DIR` at a new database, with
-  `MORGAN_EMBEDDING_DIM` at the new model's width; the old one keeps working with its own.
+  stores or searches, and a snapshot holds the same model's vectors. To change the model on
+  purpose, set it and run `morgan reembed` (`memory/reembed.py`), which replaces every vector
+  and the space in one transaction. The relevance floor's value is not converted with them.
 - The remote is read from the repository's own config file: `url.<base>.insteadOf` rewriting
   is not applied, and `include`/`includeIf` files are not followed. A work host reached only
   through a rewrite is classified by the URL as written, and a remote declared in an included

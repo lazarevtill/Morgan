@@ -41,7 +41,6 @@ from morgan_brain.surfaces.cli.payloads import (
     fact_to_dict,
     forget_result,
     memory_to_dict,
-    merge_forget_reports,
     recall_result,
 )
 from morgan_brain.surfaces.cli.project import Repository, classify
@@ -306,7 +305,8 @@ async def cmd_facts(args: argparse.Namespace, settings: Settings, project: str) 
 
 async def cmd_forget(args: argparse.Namespace, settings: Settings, project: str) -> dict[str, Any]:
     """Erase everything stored under a project (or every project), behind a snapshot taken
-    first -- forget has no undo, so the snapshot is the undo.
+    first -- forget has no undo, so the snapshot is the undo. A write another process commits
+    after the snapshot stops it (``ChangedSinceSnapshot``) with nothing erased.
 
     ``require_writable()`` is called explicitly, before the snapshot: on a database waiting
     for ``morgan migrate``, ``gate.forget()`` would refuse anyway, but only after the
@@ -316,6 +316,7 @@ async def cmd_forget(args: argparse.Namespace, settings: Settings, project: str)
     ctx = build_memory_context(settings)
     try:
         ctx.gate.require_writable()
+        before = ctx.gate.data_version()
         taken = snapshot.take(
             sqlite_path(settings.temporal_db_url),
             into=Path(settings.snapshot_dir),
@@ -323,21 +324,16 @@ async def cmd_forget(args: argparse.Namespace, settings: Settings, project: str)
             clock=utcnow,
             busy_timeout_ms=settings.db_busy_timeout_ms,
         )
-        if args.all_projects:
-            projects = await ctx.gate.distinct_projects(settings.owner_user_id)
-            if not projects:
-                projects = [project]
-            reports = [
-                await ctx.gate.forget(user_id=settings.owner_user_id, project=p) for p in projects
-            ]
-            report = merge_forget_reports(reports)
-        else:
-            projects = [project]
-            report = await ctx.gate.forget(user_id=settings.owner_user_id, project=project)
+        report = await ctx.gate.forget(
+            user_id=settings.owner_user_id,
+            project=project,
+            all_projects=args.all_projects,
+            unchanged_since=before,
+        )
     finally:
         ctx.conn.close()
     result = forget_result(report, project=project, all_projects=args.all_projects)
-    result["projects"] = projects
+    result["projects"] = report.projects
     result["snapshot"] = str(taken.path)
     return result
 

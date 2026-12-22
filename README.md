@@ -50,9 +50,9 @@ morgan evidence SOURCE_ID --project demo --json
 ```
 
 Replace `SOURCE_ID` with the ID returned by `remember`. Capture and recall call the embedding
-endpoint. `evidence` reads an existing database without model calls. The deterministic
-`MORGAN_EMBEDDING_BACKEND=hash` backend supports offline checks in a separate scratch database;
-its vectors do not provide semantic similarity.
+endpoint. `evidence` reads an existing database without model calls. To start without a model
+server, set `MORGAN_EMBEDDING_BACKEND=none`: recall then matches words, and `morgan reembed`
+adds semantic search once a model is configured.
 
 The default database is `~/.local/share/morgan/morgan.db`. An editable installation follows
 checkout changes. For a deployed pilot, build a [pinned runtime](docs/decisions/pinned-runtime.md)
