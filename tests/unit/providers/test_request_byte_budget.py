@@ -119,8 +119,8 @@ async def test_fake_embedding_gate_refusal_no_generation_no_writes_and_default_u
     conn.close()
 
 
-async def test_checked_embedding_recall_can_record_fingerprint_before_request_refusal():
-    """The guard prevents proposal/apply, not preceding recall metadata writes."""
+async def test_a_refused_request_leaves_the_database_and_its_embedding_space_untouched():
+    """Reading the sources embeds nothing, so not even a fingerprint is recorded."""
     from morgan_brain.config import Settings
     from morgan_brain.memory.checked_embedder import CheckedEmbedder
     from morgan_brain.memory.store import spaces
@@ -163,8 +163,7 @@ async def test_checked_embedding_recall_can_record_fingerprint_before_request_re
         with pytest.raises(StructuredRequestTooLarge):
             await worker.consolidate("u", project="p")
         assert fake.calls == 0
-        assert spaces.active(conn).fingerprint is not None
-        assert conn.serialize() != before
+        assert conn.serialize() == before
         assert await gate.current_facts(user_id="u", project="p") == []
     finally:
         conn.close()

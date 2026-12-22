@@ -37,6 +37,7 @@ from morgan_brain.config import Settings
 from morgan_brain.logging_setup import configure_logging
 from morgan_brain.memory.credentials import CredentialRefused
 from morgan_brain.memory.embedder import Embedder
+from morgan_brain.memory.recall.fusion import reciprocal_rank_fusion
 from morgan_brain.memory.revisions import RevisionError
 from morgan_brain.memory.store import spaces as embedding_spaces
 from morgan_brain.memory.store.episodic import EventIdentityConflict
@@ -67,6 +68,7 @@ from morgan_brain.surfaces.team_storage import SpaceRefused, TeamStorage
 from morgan_brain.team_handbook import (
     MAX_CHUNKS,
     MAX_FILES,
+    RERANK_QUERY_CHARS,
     SEMANTIC_COOLDOWN,
     SEMANTIC_DEADLINE,
     HandbookEmbedding,
@@ -77,6 +79,9 @@ from morgan_brain.team_handbook import (
 MAX_EMBEDDING_RESPONSE = 2 * 1024 * 1024
 #: The most of a recall that searching notes by meaning may take. Words are searched after it.
 NOTE_SEARCH_SECONDS = 2.0
+#: Notes the optional reranker reads, and how much of each: about what a 512-token model takes.
+RERANKED_NOTES = 15
+RERANKED_NOTE_CHARS = 4000
 #: Kept back from every recall's model work for the text searches and the reply.
 RECALL_MARGIN_SECONDS = 0.25
 #: A note recorded this much later than it took effect was given its date by the writer.
@@ -219,11 +224,7 @@ def handbook_indexes(config: Config, spaces: frozenset[str]) -> dict[str, Handbo
     ):
         raise ValueError(f"Configure between 1 and {MAX_FILES} total handbook files")
     embedder = _handbook_embedder(config.handbook_embedding)
-    reranker = (
-        LocalReranker(config.handbook_reranker.local_endpoint(), config.handbook_reranker.model)
-        if config.handbook_reranker is not None
-        else None
-    )
+    reranker = _reranker(config.handbook_reranker)
     indexes = {}
     total = 0
     for space, sources in config.handbooks.items():
@@ -233,6 +234,10 @@ def handbook_indexes(config: Config, spaces: frozenset[str]) -> dict[str, Handbo
             raise ValueError("Handbook snapshot is empty or exceeds the total section limit")
         indexes[space] = HandbookIndex(chunks, embedder, reranker)
     return indexes
+
+
+def _reranker(model: HandbookEmbedding | None) -> LocalReranker | None:
+    return None if model is None else LocalReranker(model.local_endpoint(), model.model)
 
 
 def _handbook_embedder(model: HandbookEmbedding) -> Embedder:
@@ -312,6 +317,7 @@ class TeamMemory:
         page_budget: int,
         handbooks: Mapping[str, HandbookIndex] | None = None,
         note_embedding: NoteEmbedding | None = None,
+        note_reranker: LocalReranker | None = None,
         recall_seconds: float = 4.0,
         handbook_models: tuple[HandbookEmbedding | None, ...] = (),
     ) -> None:
@@ -322,6 +328,7 @@ class TeamMemory:
         self._handbooks = dict(handbooks or {})
         self._note_embedding = note_embedding
         self._note_model = _NoteModel()
+        self._note_reranker = note_reranker
         self._recall_seconds = recall_seconds
         self._handbook_models = handbook_models
 
@@ -338,6 +345,7 @@ class TeamMemory:
             page_budget=config.max_db_pages_per_space,
             handbooks=handbooks,
             note_embedding=config.note_embedding,
+            note_reranker=_reranker(config.note_reranker),
             recall_seconds=config.recall_deadline_seconds,
             handbook_models=(config.handbook_embedding, config.handbook_reranker),
         )
@@ -443,7 +451,9 @@ class TeamMemory:
     ) -> dict[str, Any]:
         """Notes and handbook sections within one deadline; a model gets the time left of it."""
         model_deadline = monotonic() + self._recall_seconds - RECALL_MARGIN_SECONDS
-        response = await self._recall_notes(space, query, limit=limit, as_of=as_of)
+        response = await self._recall_notes(
+            space, query, limit=limit, as_of=as_of, model_deadline=model_deadline
+        )
         if (handbook := self._handbooks.get(space)) is not None:
             response["handbook"] = await handbook.search(
                 query,
@@ -460,14 +470,20 @@ class TeamMemory:
         return None if handbook is None else {"space": space} | handbook.decisions(limit)
 
     async def _recall_notes(
-        self, space: str, query: str, *, limit: int, as_of: datetime | None
+        self,
+        space: str,
+        query: str,
+        *,
+        limit: int,
+        as_of: datetime | None,
+        model_deadline: float,
     ) -> dict[str, Any]:
         # Hash vectors carry no meaning, so without a model they would only displace the words.
         request = MemoryQuery(
             user_id="team",
             project=space,
             text=query,
-            top_k=limit,
+            top_k=limit if self._note_reranker is None else max(limit, RERANKED_NOTES),
             effective_at=as_of,
             keyword_only=self._note_embedding is None or self._note_model.resting(space),
         )
@@ -485,13 +501,34 @@ class TeamMemory:
                 result = await ctx.gate.recall(request)
         finally:
             ctx.conn.close()
+        rows = result.memories
+        reranked = None
+        if self._note_reranker is not None and not request.keyword_only:
+            reranked = await self._reranked(query, rows, seconds=model_deadline - monotonic())
         response: dict[str, Any] = {
             "space": space,
-            "memories": [_note(row) for row in result.memories],
+            "memories": [_note(row) for row in (reranked or rows)[:limit]],
         }
         if self._note_embedding is not None:
             response["mode"] = "lexical_only" if request.keyword_only else "hybrid"
+        if self._note_reranker is not None:
+            response["reranked"] = reranked is not None
         return response
+
+    async def _reranked(
+        self, query: str, rows: list[Memory], *, seconds: float
+    ) -> list[Memory] | None:
+        """The notes by both the reranker's order and the fused one, or None without its answer."""
+        if self._note_reranker is None or len(query) > RERANK_QUERY_CHARS or len(rows) < 2:
+            return None
+        texts = [row.content[:RERANKED_NOTE_CHARS] for row in rows]
+        order = await self._note_reranker.order(query, texts, seconds=seconds)
+        if order is None:
+            return None
+        by_id = {row.id: row for row in rows}
+        # The model reads only the start of a long note, so the search's own order keeps a say.
+        fused = reciprocal_rank_fusion([[rows[i].id for i in order], list(by_id)])
+        return [by_id[i] for i in fused]
 
     def _note_search_seconds(self) -> float:
         return min(NOTE_SEARCH_SECONDS, self._recall_seconds - RECALL_MARGIN_SECONDS)

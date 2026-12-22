@@ -19,8 +19,11 @@ def main() -> None:
     parser.add_argument("model_dir", type=Path)
     parser.add_argument("--model", required=True)
     parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--max-length", type=int, default=256, help="tokens read of each pair")
     args = parser.parse_args()
-    tokenizer, session = SERVER["load_model"](args.model_dir, max_length=256, threads=args.threads)
+    tokenizer, session = SERVER["load_model"](
+        args.model_dir, max_length=args.max_length, threads=args.threads
+    )
 
     def read_pairs(request: dict[str, Any]) -> list[tuple[str, str]]:
         documents = SERVER["texts_of"](request, "documents", model=args.model, limit=32)

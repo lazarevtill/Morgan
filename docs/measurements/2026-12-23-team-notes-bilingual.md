@@ -27,6 +27,10 @@ models, and nothing in Morgan's ranking was tuned on it.
 - **No note of the other space was returned,** although that space held copies of every
   note, and its agent got 403 for this one.
 
+- **A reranker puts the right note first more often, for a second of waiting.** It is first
+  for 43 of the 68 answerable questions instead of 27, and in the first five for 59 instead of
+  57. Median recall goes from 14 ms to 1.0 s. See [With a reranker](#with-a-reranker).
+
 **Recommendation:** Bekko with an embedding server that reads 512 tokens of a note.
 Set it before the first note; see [Changing the limit](#changing-the-limit).
 
@@ -92,6 +96,30 @@ similarity, outside Morgan. Superseded notes were left out.
 | `en_to_ru` | 12 | 8 / 11 | 8 / 11 |
 | `late_same` | 8 | 3 / 5 | 5 / 7 |
 | `late_cross` | 8 | 1 / 4 | 2 / 7 |
+
+## With a reranker
+
+A later run, with `note_reranker` set to
+`SugoLabs/mmarco-mMiniLMv2-L12-H384-v1` on two threads, reading 512 tokens of each pair
+(`bilingual_eval.py --max-length 512 --reranker DIR`,
+[JSON](2026-12-23-team-notes-rerank.json)). First place / first five:
+
+| Kind | n | 512 tokens | with the reranker |
+| --- | ---: | ---: | ---: |
+| `ru_to_en` | 12 | 0 / 10 | 7 / 11 |
+| `en_to_ru` | 12 | 0 / 8 | 0 / 8 |
+| `en_to_en` | 6 | 5 / 5 | 5 / 5 |
+| `ru_to_ru` | 6 | 3 / 6 | 6 / 6 |
+| `mixed` | 8 | 6 / 8 | 7 / 7 |
+| `late_same` | 8 | 8 / 8 | 7 / 8 |
+| `late_cross` | 8 | 1 / 5 | 4 / 6 |
+| `correction` | 8 | 4 / 7 | 7 / 8 |
+| Recall, median / p95 ms | | 14 / 17 | 1028 / 1083 |
+
+It reads the 15 best notes of the fused order. English questions about Russian notes gain
+nothing, because words shared with English notes fill much of that list.
+The choice of 15 notes and of fusing both orders was compared on these questions, so this
+table is not a held-out result.
 
 ## Changing the limit
 

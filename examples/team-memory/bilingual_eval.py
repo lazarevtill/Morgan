@@ -37,8 +37,8 @@ LIMIT = 5
 
 
 @contextmanager
-def embedding_server(directory: Path, model: str, length: int) -> Iterator[str]:
-    command = [sys.executable, str(HERE / "onnx_eval_server.py"), str(directory)]
+def model_server(script: str, directory: Path, model: str, length: int) -> Iterator[str]:
+    command = [sys.executable, str(HERE / script), str(directory)]
     command += ["--model", model, "--max-length", str(length)]
     with subprocess.Popen(  # nosec B603  # noqa: S603 -- the script beside this one, no shell
         command, stdout=subprocess.PIPE, text=True
@@ -50,7 +50,7 @@ def embedding_server(directory: Path, model: str, length: int) -> Iterator[str]:
             process.terminate()
 
 
-def service(home: Path, embedding: dict[str, Any] | None) -> tuple[TeamMemory, dict[str, str]]:
+def service(home: Path, models: dict[str, Any]) -> tuple[TeamMemory, dict[str, str]]:
     env = {f"MORGAN_TEAM_KEY_{n}": secrets.token_urlsafe(32) for n in ("ONE", "TWO")}
     config = {
         "version": 1,
@@ -60,9 +60,8 @@ def service(home: Path, embedding: dict[str, Any] | None) -> tuple[TeamMemory, d
             space: {"token_env": name, "grants": {space: ["read", "write"]}}
             for space, name in zip(SPACES, env, strict=True)
         },
+        **models,
     }
-    if embedding:
-        config["note_embedding"] = embedding
     path = home / "team.json"
     path.write_text(json.dumps(config), encoding="utf-8")
     keys = dict(zip(SPACES, env.values(), strict=True))
@@ -91,6 +90,7 @@ def ask(
         "rank": rank,
         "returned": returned,
         "mode": found.get("mode", "keywords"),
+        "reranked": found.get("reranked", False),
         "ms": round(seconds * 1000, 1),
     }
 
@@ -117,15 +117,16 @@ def summary(rows: list[dict[str, Any]], superseded: set[str]) -> dict[str, Any]:
         "kinds": kinds,
         "superseded_returned": sum(bool(superseded & set(row["returned"])) for row in rows),
         "foreign_returned": sum("FOREIGN" in row["returned"] for row in rows),
+        "reranked": sum(row["reranked"] for row in rows),
         "modes": sorted({row["mode"] for row in rows}),
         "recall_ms": {"p50": statistics.median(times), "p95": times[int(len(times) * 0.95)]},
     }
 
 
-def run(frozen: dict[str, Any], embedding: dict[str, Any] | None) -> dict[str, Any]:
+def run(frozen: dict[str, Any], models: dict[str, Any]) -> dict[str, Any]:
     notes = frozen["notes"]
     with tempfile.TemporaryDirectory(prefix="morgan-bilingual-") as scratch:
-        team, keys = service(Path(scratch).resolve(), embedding)
+        team, keys = service(Path(scratch).resolve(), models)
         with serve_demo(team) as origin:
             clients = {space: TeamMemoryClient(origin, key) for space, key in keys.items()}
             # The same notes in another space, so that any of them returned here would be a leak.
@@ -174,6 +175,7 @@ def main() -> None:
     parser.add_argument("--model", required=True)
     parser.add_argument("--dimension", type=int, default=384)
     parser.add_argument("--max-length", type=int, nargs="+", default=[128, 256, 512])
+    parser.add_argument("--reranker", type=Path, help="also run with this model reordering notes")
     args = parser.parse_args()
     configure_logging()
     frozen = json.loads(NOTES.read_text(encoding="utf-8"))
@@ -185,12 +187,19 @@ def main() -> None:
         "python": platform.python_version(),
         "load_average_before": os.getloadavg(),
         "long_notes": positions(args.model_dir, frozen["notes"]),
-        "runs": {"keywords": run(frozen, None)},
+        "runs": {"keywords": run(frozen, {})},
     }
     for length in args.max_length:
-        with embedding_server(args.model_dir, args.model, length) as endpoint:
+        with model_server("onnx_eval_server.py", args.model_dir, args.model, length) as endpoint:
             embedding = {"endpoint": endpoint, "model": args.model, "dimension": args.dimension}
-            report["runs"][f"hybrid_{length}"] = run(frozen, embedding)
+            models = {"note_embedding": embedding}
+            report["runs"][f"hybrid_{length}"] = run(frozen, models)
+            if args.reranker is None:
+                continue
+            name = args.reranker.name
+            with model_server("onnx_rerank_server.py", args.reranker, name, 512) as reranks:
+                models["note_reranker"] = {"endpoint": reranks, "model": name}
+                report["runs"][f"reranked_{length}"] = run(frozen, models)
     report["load_average_after"] = os.getloadavg()
     print(json.dumps(report, ensure_ascii=False, indent=1))
 

@@ -61,6 +61,7 @@ class Config(Strict):
     handbook_embedding: HandbookEmbedding | None = None
     handbook_reranker: HandbookEmbedding | None = None
     note_embedding: NoteEmbedding | None = None
+    note_reranker: HandbookEmbedding | None = None
     # The client gives up after ten seconds.
     recall_deadline_seconds: float = Field(default=4.0, ge=1, le=9)
 
@@ -116,6 +117,10 @@ def read_config(path: Path) -> Config:
         raise ValueError("Space identifiers must be unique lowercase slugs")
     if config.note_embedding is not None:
         config.note_embedding.local_endpoint()
+    if config.note_reranker is not None:
+        if config.note_embedding is None:
+            raise ValueError("A note reranker needs a note embedding model")
+        config.note_reranker.local_endpoint()
     effective_grants(config)
     return config
 

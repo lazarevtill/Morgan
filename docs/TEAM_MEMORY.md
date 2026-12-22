@@ -222,7 +222,8 @@ The measured choice is
 of each note. At 128 tokens it does not see what a long note says at its end: 6 of 8
 such answers were in the first five results, and 8 of 8 at 512. A recall took about
 18 ms at either length. Keywords alone found no note written in the other language;
-with the model, 18 of 24 were in the first five and none was first. A query that no
+with the model, 18 of 24 were in the first five and none was first; a
+[reranker](#optional-rerank-notes) put 7 of them first. A query that no
 note answers still returns notes. See the
 [Russian/English measurement](measurements/2026-12-23-team-notes-bilingual.md).
 
@@ -247,15 +248,36 @@ the limit is found by its words alone; keep a note to one subject.
   for the model for about six seconds, longer than the recall deadline below; other
   requests of the space are served meanwhile.
 
+## Optional: rerank notes
+
+```json
+{
+  "note_reranker": {"endpoint": "http://127.0.0.1:8083/v1", "model": "local-reranker"}
+}
+```
+
+A cross-encoder on loopback, with the same `/rerank` API as `handbook_reranker`, reads the
+question with the first 4,000 characters of the 15 best notes. Its order is fused with the
+search's own. It needs `note_embedding`. `reranked` in the response says whether it ordered
+this answer: it does not when the search used words alone, for a question longer than 300
+characters, or when it did not answer in time, and the notes then keep the search's order.
+
+In the [Russian/English measurement](measurements/2026-12-23-team-notes-bilingual.md) the right
+note came first for 43 of 68 questions instead of 27, and a recall took 1.0 s instead of
+14 ms on two CPU threads. English questions about Russian notes gained nothing. Start `examples/team-memory/onnx_rerank_server.py` with `--max-length 512` for notes.
+With a handbook reranker as well, the notes are reranked first and the handbook gets what is
+left of the deadline.
+
 ## Recall deadline
 
 `recall_deadline_seconds` (default 4, from 1 to 9) covers a whole recall: notes,
-handbook and reranking. Models get only the time that is left, in that order, and
+note reranking, handbook and its reranking. Models get only the time that is left, in that order, and
 one with less than a quarter of a second left is not asked. The text searches always
 run, so notes and sections sharing a word with the query are returned at the deadline
 at the latest, plus the time SQLite needs. The response names every step that did
 not take part: `mode: "lexical_only"` for the notes, `handbook.mode:
-"lexical_only"` for the handbook and `handbook.reranked: false` for the reranker.
+"lexical_only"` for the handbook and `reranked: false` or `handbook.reranked: false` for a
+reranker.
 
 ## Storage budget and availability
 

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import json
 import sqlite3
 import sys
@@ -18,7 +17,6 @@ from typing import Any
 from morgan_brain.composition import build_memory_context
 from morgan_brain.memory import snapshot
 from morgan_brain.memory.migrations import DatabaseNeedsMigration
-from morgan_brain.memory.store import spaces as embedding_spaces
 from morgan_brain.surfaces.team_check import check
 from morgan_brain.surfaces.team_config import Config, read_config
 from morgan_brain.surfaces.team_memory import StoreSettings
@@ -156,16 +154,9 @@ def _retire(config: Config, args: argparse.Namespace) -> dict[str, Any]:
 
 async def _erase(path: Path, space: str) -> int:
     """Erase the space from every index before its file goes."""
-    with contextlib.closing(sqlite3.connect(path)) as conn:
-        conn.row_factory = sqlite3.Row
-        known = conn.execute("SELECT 1 FROM sqlite_schema WHERE name='embedding_spaces'").fetchone()
-        active = embedding_spaces.active(conn) if known else None
-    width: dict[str, Any] = {"embedding_dim": active.dims} if active else {}
     # Erasing embeds nothing, so no model is needed whatever wrote the vectors.
     ctx = build_memory_context(
-        StoreSettings(
-            owner_user_id="team", data_dir=str(path.parent), embedding_backend="hash", **width
-        )
+        StoreSettings(owner_user_id="team", data_dir=str(path.parent), embedding_backend="none")
     )
     try:
         report = await ctx.gate.forget(user_id="team", project=space)

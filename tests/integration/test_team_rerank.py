@@ -181,6 +181,88 @@ def test_a_pasted_paragraph_keeps_the_fused_order(team: _Team, model: _Model) ->
     assert team.ask(QUERY.ljust(300, "."))["reranked"] is True
 
 
+NOTES = ("Release marker is on the board", "The front desk serves lunch", "Lunch vouchers expired")
+
+
+@pytest.fixture
+def notes(
+    tmp_path: Path,
+    handbook: tuple[Path, str],
+    provider: tuple[str, list[str], list[int]],
+    reranker: tuple[str, _Model],
+) -> Iterator[_Team]:
+    path, env = configure(tmp_path, handbook, provider[0])
+    body = json.loads(path.read_text(encoding="utf-8"))
+    del body["handbooks"], body["handbook_embedding"]
+    embedding = {"endpoint": provider[0], "model": "synthetic-semantic-v1", "dimension": 2}
+    body["note_embedding"] = embedding
+    body["note_reranker"] = {"endpoint": reranker[0], "model": "synthetic-reranker"}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    with TestClient(build_team_app(TeamMemory.from_file(path, env))) as client:
+        for text in NOTES:
+            reply = client.post(
+                "/v1/spaces/alpha/remember", headers=headers(env, "W"), json={"text": text}
+            )
+            assert reply.status_code == 201
+        yield _Team(client, env)
+
+
+def _notes(team: _Team, query: str, limit: int = 1) -> dict[str, Any]:
+    reply = team.client.post(
+        "/v1/spaces/alpha/recall",
+        headers=headers(team.env, "R"),
+        json={"query": query, "limit": limit},
+    )
+    assert reply.status_code == 200
+    found: dict[str, Any] = reply.json()
+    return found
+
+
+def test_note_reranking_brings_up_a_note_from_below_the_limit(notes: _Team, model: _Model) -> None:
+    found = _notes(notes, "release marker board")
+    assert (found["mode"], found["reranked"]) == ("hybrid", True)
+    assert len(found["memories"]) == 1
+    # One request, with every candidate although one note was asked for.
+    assert [sorted(request["documents"]) for request in model.seen] == [sorted(NOTES)]
+    model.reply = {"results": [{"index": i, "relevance_score": i} for i in range(3)]}
+    last = model.seen[0]["documents"][-1]
+    ranked = [row["text"] for row in _notes(notes, "release marker board", 3)["memories"]]
+    assert ranked.index(last) < 2
+    assert sorted(ranked) == sorted(NOTES)
+
+
+def test_notes_keep_the_fused_order_without_an_answer(notes: _Team, model: _Model) -> None:
+    model.reply = {"results": []}
+    found = _notes(notes, "release marker board")
+    assert found["reranked"] is False
+    assert [row["text"] for row in found["memories"]] == [NOTES[0]]
+
+
+def test_a_note_search_by_words_alone_is_not_reranked(
+    notes: _Team, model: _Model, provider: tuple[str, list[str], list[int]]
+) -> None:
+    provider[2][0] = 503
+    found = _notes(notes, "release marker board")
+    assert (found["mode"], found["reranked"]) == ("lexical_only", False)
+    assert model.seen == []
+
+
+def test_a_note_reranker_needs_a_note_model_and_loopback(
+    tmp_path: Path, handbook: tuple[Path, str]
+) -> None:
+    path, env = configure(tmp_path, handbook, "http://127.0.0.1:9/v1")
+    body = json.loads(path.read_text(encoding="utf-8"))
+    body["note_reranker"] = {"endpoint": "http://10.0.0.1:9/v1", "model": "m"}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(ValueError, match="needs a note embedding model"):
+        TeamMemory.from_file(path, env)
+    embedding = {"endpoint": "http://127.0.0.1:9/v1", "model": "m", "dimension": 2}
+    body["note_embedding"] = embedding
+    path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(ValueError, match="loopback"):
+        TeamMemory.from_file(path, env)
+
+
 def test_only_a_loopback_reranker_with_a_handbook_is_accepted(
     tmp_path: Path, handbook: tuple[Path, str]
 ) -> None:

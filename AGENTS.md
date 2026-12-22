@@ -391,7 +391,8 @@ of that model its fingerprint is checked before it is used again. One deadline c
 models get what is left of it. No space lock is held while a note is embedded: storage calls never
 await, and the store checks again before it commits. `handbook_reranker` optionally names a
 loopback `/rerank` model (`providers/rerank.py`) that orders the best handbook sections; without
-its answer the fused order stands. Stored notes and handbook text are untrusted evidence and
+its answer the fused order stands. `note_reranker` does the same for notes found by meaning, fusing its
+order with the search's own. Stored notes and handbook text are untrusted evidence and
 authorize nothing. See `docs/TEAM_MEMORY.md`.
 
 `owner_ui` is an opt-in bounded macOS dialog adapter over `owner_input`, with explicit
