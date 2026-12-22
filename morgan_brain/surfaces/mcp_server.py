@@ -39,6 +39,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.session import ServerSession
@@ -94,6 +95,22 @@ def _client_name(ctx: _ToolContext | None) -> str:
     # infers the chain down to ``clientInfo.name`` as ``Any`` even though it is a ``str`` at
     # runtime.
     return str(ctx.session.client_params.clientInfo.name)
+
+
+class _SessionIds:
+    """One id per MCP session: it is a memory's ``session_id`` and names the transcript
+    ``ask_morgan`` continues, so two agents on one HTTP server never share a conversation.
+
+    The SDK keeps one ``ServerSession`` per client session on both transports. A call that
+    carries none -- a direct dispatch, no transport involved -- gets the server object's own id.
+    """
+
+    def __init__(self) -> None:
+        self._direct = uuid4().hex
+        self._ids: WeakKeyDictionary[ServerSession, str] = WeakKeyDictionary()
+
+    def __call__(self, ctx: _ToolContext | None) -> str:
+        return self._direct if ctx is None else self._ids.setdefault(ctx.session, uuid4().hex)
 
 
 #: What each tool declares to a client, which decides from it whether a call may run without
@@ -237,9 +254,7 @@ def build_server(settings: Settings | None = None) -> MorganMcpServer:
     """
     settings = settings if settings is not None else settings_for("mcp")
     mcp = FastMCP("morgan")
-    #: One id for this server process's whole lifetime -- every memory any client has this
-    #: process store shares it, the way the CLI's empty ``session_id`` marks a one-shot process.
-    session_id = uuid4().hex
+    session_id = _SessionIds()
 
     async def remember(
         text: str,
@@ -278,7 +293,7 @@ def build_server(settings: Settings | None = None) -> MorganMcpServer:
             settings,
             project or None,
             client=_client_name(ctx),
-            session_id=session_id,
+            session_id=session_id(ctx),
         )
 
     async def recall(
@@ -383,7 +398,7 @@ def build_server(settings: Settings | None = None) -> MorganMcpServer:
             settings,
             project or PERSONAL_PROJECT,
             client=_client_name(ctx),
-            session_id=session_id,
+            session_id=session_id(ctx),
         )
 
     dispatch: dict[str, _ToolFn] = {

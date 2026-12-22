@@ -105,7 +105,7 @@ async def cmd_remember(
     repository: Repository | None = None,
 ) -> dict[str, Any]:
     """*client* and *session_id* default to the CLI's own values; the MCP server passes its
-    caller's ``clientInfo.name`` and its own per-process session id instead.
+    caller's ``clientInfo.name`` and the MCP session's id instead.
 
     *project* is ``None`` exactly when the caller named none: an MCP call with no ``project``
     argument, or the CLI run outside a git repository (``surfaces.cli.__main__`` passes the
@@ -352,8 +352,11 @@ async def cmd_ask(
     repository: Repository | None = None,
 ) -> dict[str, Any]:
     """*client* and *session_id* default to the CLI's own values; the MCP server passes its
-    caller's ``clientInfo.name`` and its own per-process session id instead -- the same
-    convention ``cmd_remember`` uses, and so is *repository* (``_record_the_repository``)."""
+    caller's ``clientInfo.name`` and the MCP session's id instead -- the same convention
+    ``cmd_remember`` uses, and so is *repository* (``_record_the_repository``).
+
+    *session_id* also names the conversation whose earlier turns reach the model. The CLI has
+    none, so every ``morgan ask`` in a project continues that project's one CLI conversation."""
     source = MemorySource(getattr(args, "source", "unknown"))
     author_id = getattr(args, "author_id", "")
     strict_context = getattr(args, "strict_context", False)
@@ -371,6 +374,7 @@ async def cmd_ask(
                     user_id=settings.owner_user_id,
                     project=project,
                     text=args.text,
+                    session_id=session_id or None,
                     caller_client=client,
                     caller_session_id=session_id,
                     source=source,
@@ -384,6 +388,7 @@ async def cmd_ask(
                     user_id=settings.owner_user_id,
                     project=project,
                     text=args.text,
+                    session_id=session_id or None,
                     caller_client=client,
                     caller_session_id=session_id,
                     source=source,

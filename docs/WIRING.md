@@ -119,6 +119,7 @@ Capture actual user statements as `user_stated`, tool observations as `tool_obse
 and agent conclusions as `agent_inferred`. Omitted source is `unknown`. Optional
 `--author-id` reports attribution, not authentication. Consolidation uses eligible active
 user/tool evidence; unknown captures are not promoted. Replies to `ask` are agent inferences.
+Each `morgan ask` continues the project's one CLI conversation; an MCP session has its own.
 
 Without `--project`, the CLI uses the enclosing repository name, including linked worktrees,
 or `personal` outside one. Same-named repositories share a project. Repository-derived writes
