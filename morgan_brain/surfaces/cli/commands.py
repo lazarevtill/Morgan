@@ -95,6 +95,28 @@ async def _record_the_repository(
         log.warning("project.not-recorded", project=project, error=str(exc))
 
 
+def _refuse_another_repository(
+    ctx: MemoryContext, settings: Settings, project: str, repository: Repository | None
+) -> None:
+    """Refuse a write that would mix two repositories whose folders share a name.
+
+    Before the write and any model call. What is already stored stays as it is: only the
+    owner can say which repository a memory belongs to. The message names neither repository,
+    whose paths and remotes are the owner's data.
+    """
+    if repository is None:
+        return
+    ctx.gate.require_writable()
+    recorded = ctx.gate.recorded_project(user_id=settings.owner_user_id, project=project)
+    if recorded is None or repository.is_recorded_as(remote=recorded.remote, root=recorded.root):
+        return
+    raise ValueError(
+        f"project {project!r} is recorded for another repository with the same folder name; "
+        "nothing was stored. Give this repository a name of its own with "
+        "MORGAN_PROJECT_IDS=ROOT=NAME, or pass --project"
+    )
+
+
 def _adopt_capture_context(
     memory: Memory, captured: Memory, *, timed: bool, attributed: bool
 ) -> None:
@@ -155,6 +177,7 @@ async def cmd_remember(
         event_fields["created_at"] = effective_at
     ctx = build_memory_context(settings)
     try:
+        _refuse_another_repository(ctx, settings, resolved_project, repository)
         memory = Memory(
             user_id=settings.owner_user_id,
             project=resolved_project,
@@ -213,6 +236,9 @@ async def cmd_remember(
 
 async def cmd_recall(args: argparse.Namespace, settings: Settings, project: str) -> dict[str, Any]:
     effective_at = effective_time(getattr(args, "effective_at", None))
+    include_personal = getattr(args, "include_personal", False)
+    if include_personal and args.all_projects:
+        raise ValueError("include_personal adds one project; all_projects already covers it")
     ctx = build_memory_context(settings)
     try:
         outcome = await ctx.gate.recall(
@@ -222,6 +248,7 @@ async def cmd_recall(args: argparse.Namespace, settings: Settings, project: str)
                 all_projects=args.all_projects,
                 text=args.query,
                 top_k=args.top_k,
+                include_personal=include_personal,
                 effective_at=effective_at,
             )
         )
@@ -229,6 +256,8 @@ async def cmd_recall(args: argparse.Namespace, settings: Settings, project: str)
         ctx.conn.close()
     result = recall_result(outcome, project=project, all_projects=args.all_projects)
     result["effective_at"] = effective_at.isoformat() if effective_at else None
+    if include_personal:
+        result["include_personal"] = True
     return result
 
 
@@ -387,6 +416,7 @@ async def cmd_ask(
         raise StrictContextError("token_counter_unavailable")
     ctx = build_app_context(settings)
     try:
+        _refuse_another_repository(ctx, settings, project, repository)
         detailed = None
         if strict_context:
             detailed = await ctx.chat.ask_evidence(
@@ -469,6 +499,7 @@ async def cmd_consolidate(
             ]
         else:
             projects = [project]
+        _refuse_another_repository(ctx, settings, project, repository)
         applied: dict[str, list[dict[str, Any]]] = {}
         for p in projects:
             ops = await ctx.consolidator.consolidate(settings.owner_user_id, project=p)

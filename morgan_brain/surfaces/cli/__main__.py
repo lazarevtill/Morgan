@@ -17,6 +17,7 @@ import asyncio
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -163,6 +164,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_recall.add_argument("query", help="Search text.")
     p_recall.add_argument("--top-k", type=int, default=8, help="Maximum results to return.")
     p_recall.add_argument("--effective-at", help="Timezone-aware ISO effective-time cutoff.")
+    p_recall.add_argument(
+        "--include-personal",
+        action="store_true",
+        help="Search the 'personal' project too; each result names its own project.",
+    )
     _add_common(p_recall)
 
     p_context = sub.add_parser("context", help="Inspect exact source continuation context.")
@@ -440,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
     # getattr: not every verb takes --project. `import` decides the destination from the
     # holdout rule, so it deliberately has no such flag to read.
     named = getattr(args, "project", None)
-    detected = detect_project(Path.cwd())
+    detected = detect_project(Path.cwd(), settings.project_ids)
     # The one place a `None` project resolves to `PERSONAL_PROJECT`, for every verb but
     # `remember`: it needs the unresolved value -- `None` exactly when the caller named
     # nothing and no repository was detected -- to report `project_defaulted` correctly.
@@ -456,13 +462,19 @@ def main(argv: list[str] | None = None) -> int:
             settings,
             project,
             remember_project=remember_project,
-            repository=_repository_to_record(args, named=named, detected=detected),
+            repository=_repository_to_record(
+                args, named=named, detected=detected, project_ids=settings.project_ids
+            ),
         )
     )
 
 
 def _repository_to_record(
-    args: argparse.Namespace, *, named: str | None, detected: str | None
+    args: argparse.Namespace,
+    *,
+    named: str | None,
+    detected: str | None,
+    project_ids: Mapping[str, str],
 ) -> Repository | None:
     """The repository this invocation records against its project, or ``None``.
 
@@ -477,7 +489,7 @@ def _repository_to_record(
         return None
     if named is not None or detected is None or getattr(args, "all_projects", False):
         return None
-    return read_repository(Path.cwd())
+    return read_repository(Path.cwd(), project_ids)
 
 
 if __name__ == "__main__":

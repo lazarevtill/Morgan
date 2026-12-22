@@ -455,7 +455,9 @@ class MemoryModule:
 
     async def recall(self, query: MemoryQuery) -> RecallOutcome:
         # None means "no project filter" at the store layer -- the cross-project escape hatch.
-        project = None if query.all_projects else query.project
+        scopes = query.scopes()
+        # An index takes one project or none; with two, the candidates alone hold the scope.
+        project = scopes[0] if scopes is not None and len(scopes) == 1 else None
         embed_started = time.monotonic()
         q_vector = None if query.keyword_only else await self._query_vector(query)
         embed_elapsed = time.monotonic() - embed_started
@@ -463,7 +465,11 @@ class MemoryModule:
             resolver = RevisionResolver(
                 self._episodics, conn=self._conn, at=query.effective_at or self._clock()
             )
-            candidates = resolver.ranked_candidates(user_id=query.user_id, project=project)
+            candidates = resolver.ranked_candidates(
+                user_id=query.user_id,
+                project=None if query.all_projects else query.project,
+                beside=PERSONAL_PROJECT if query.include_personal else None,
+            )
             vec_hits: list[VectorHit] = []
             verdict: RecallReason | None = "keyword_only"
             if q_vector is not None:
@@ -499,11 +505,11 @@ class MemoryModule:
             episodic = [m for m in (self._episodics.get(mid) for mid in fused_ids) if m is not None]
             # Defense in depth: every signal above is already project-scoped, but fusion resolves
             # ids through episodic rehydration, which isn't -- drop anything that slipped through.
-            if not query.all_projects:
-                episodic = [m for m in episodic if m.project == query.project]
+            if scopes is not None:
+                episodic = [m for m in episodic if m.project in scopes]
             episodic = [resolver.annotate(event) for event in episodic if resolver.is_leaf(event)]
 
-            facts = await self._matching_facts(query, project, resolver)
+            facts = await self._matching_facts(query, resolver)
             merged = _merge_facts_and_episodics(facts, episodic, query.top_k)
             # "empty" is decided on what comes back, facts included: a project holding only facts
             # answers with them, and "abstained" beside them would contradict the result.
@@ -513,16 +519,16 @@ class MemoryModule:
                 outcome = RecallOutcome(merged, abstained=False, reason=verdict)
             return self._recall_done(query, embed_elapsed, outcome)
 
-    async def _matching_facts(
-        self, query: MemoryQuery, project: str | None, resolver: RevisionResolver
-    ) -> list[Memory]:
+    async def _matching_facts(self, query: MemoryQuery, resolver: RevisionResolver) -> list[Memory]:
         """Currently-valid, supported facts that share a content word with the query, the ones
         sharing most first. A fact has no vector, so its words are the only evidence that it is
         about the question; without any it would take a place from a memory that ranked."""
         terms = content_words(query.text)
-        current = await self._temporal.current_facts(
-            user_id=query.user_id, project=project, at=resolver.at
-        )
+        current: list[TemporalFact] = []
+        for project in query.scopes() or (None,):
+            current += await self._temporal.current_facts(
+                user_id=query.user_id, project=project, at=resolver.at
+            )
         matched = [
             (shared_words(terms, record.content), fact, record)
             for fact in current
@@ -880,6 +886,9 @@ class MemoryModule:
     async def distinct_projects(self, user_id: str) -> list[str]:
         """Return the distinct project names *user_id* has stored memories under."""
         return self._episodics.distinct_projects(user_id)
+
+    def recorded_project(self, project: str) -> projects.Project | None:
+        return projects.get(self._conn, project)
 
     async def consolidate_enabled(self, project: str) -> bool:
         """``False`` only when *project*'s ``projects`` row says ``consolidate_enabled = 0``;

@@ -188,6 +188,8 @@ class MemoryQuery(BaseModel):
     #: in the seam whose whole job is refusing.
     project: str = Field(default=PERSONAL_PROJECT, min_length=1)
     all_projects: bool = False
+    #: Search ``personal`` beside *project*; each result keeps the project it belongs to.
+    include_personal: bool = False
     text: str
     top_k: int = 8
     kinds: list[MemoryKind] | None = None
@@ -195,6 +197,14 @@ class MemoryQuery(BaseModel):
     effective_at: datetime | None = None
     #: Rank by words alone: nothing is embedded, no vector is read, and no floor can judge.
     keyword_only: bool = False
+
+    def scopes(self) -> tuple[str, ...] | None:
+        """The projects this query reaches, or ``None`` for every one."""
+        if self.all_projects:
+            return None
+        if self.include_personal and self.project != PERSONAL_PROJECT:
+            return (self.project, PERSONAL_PROJECT)
+        return (self.project,)
 
     @field_validator("effective_at")
     @classmethod

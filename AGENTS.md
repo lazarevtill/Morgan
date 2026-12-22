@@ -308,11 +308,12 @@ task journals remain outside it. See `docs/decisions/credential-admission.md`.
   is not applied, and `include`/`includeIf` files are not followed. A work host reached only
   through a rewrite is classified by the URL as written, and a remote declared in an included
   file is not seen at all, leaving the project `unclassified`.
-- `projects` is keyed by the project's name, and a project is named after its folder, so two
-  checkouts called the same thing share one row: each CLI write from either rewrites the
-  other's classification, remote and root. Nothing acts on the label yet, and recall
-  and consolidation are unaffected -- they are keyed by that same name, so the two checkouts
-  share their memories as well.
+- `projects` is keyed by the project's name, and a project is named after its folder. A CLI
+  write from a repository with another root and another remote than the recorded one is refused
+  before anything is stored; `MORGAN_PROJECT_IDS` (`ROOT=NAME`) names the second repository's
+  project. A read is not checked, `morgan-mcp` never sees a checkout, and a project whose
+  repository was never recorded takes the first one that writes to it. Data that two
+  repositories already share is not split.
 - A project written to only through `morgan-mcp` has a row and stays `unclassified`. The
   server may run on another machine than the client, so it never sees the repository a call
   came from, and its `project` argument is a name, not a checkout. The classification, remote

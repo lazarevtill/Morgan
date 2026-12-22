@@ -122,8 +122,22 @@ user/tool evidence; unknown captures are not promoted. Replies to `ask` are agen
 Each `morgan ask` continues the project's one CLI conversation; an MCP session has its own.
 
 Without `--project`, the CLI uses the enclosing repository name, including linked worktrees,
-or `personal` outside one. Same-named repositories share a project. Repository-derived writes
-also record project classification; explicit project names do not imply a filesystem location.
+or `personal` outside one. Repository-derived writes also record the repository's classification,
+remote and root; explicit project names do not imply a filesystem location.
+
+When two repositories have the same folder name, a write from the one that is not recorded is
+refused and nothing is stored. Another checkout of the recorded remote is the same project. Give
+the second repository its own name in the user file, or pass `--project`:
+
+```dotenv
+MORGAN_PROJECT_IDS=~/side/api=side-api
+```
+
+Memories that both repositories stored before stay in the shared project: Morgan does not guess
+which belongs to which.
+
+`morgan recall QUERY --include-personal` searches the project and `personal`. Each result names
+its project.
 
 ### JSON scope and recall status
 
@@ -183,8 +197,9 @@ output is not replayed after failure.
 ## 6. The MCP server
 
 The seven tools are `remember`, `recall`, `facts`, `forget`, `ask_morgan`, `evidence`
-and `inspect_context`. Pass `project` explicitly. Omitting it uses `personal`, including
-for `forget`. The configured owner applies to all tool calls.
+and `inspect_context`. Pass `project` explicitly: omitting it uses `personal`. `forget` has no
+default and needs either `project` or `all_projects: true`. `recall` takes `include_personal` to
+search `personal` beside the named project. The configured owner applies to all tool calls.
 
 | Tool behavior | Tools |
 | --- | --- |

@@ -19,9 +19,10 @@ Optional planning and task workflows use separate journals and require explicit 
 
 The CLI derives the project from the enclosing Git repository, or uses `personal` outside one.
 MCP cannot infer the client's repository. Pass the intended project explicitly: an omitted
-project uses `personal`, including for the destructive `forget` tool.
-`--all-projects` enables cross-project reads where supported. Two repositories with the same
-folder name share a project unless the caller chooses distinct names.
+project uses `personal`, and the destructive `forget` tool refuses to run without one.
+`--include-personal` adds personal memory to a project's recall; `--all-projects` enables
+cross-project reads where supported. A CLI write from a second repository with the same folder
+name is refused until you [name it](docs/WIRING.md#5-the-cli).
 
 ## Local development quick start
 
@@ -85,7 +86,7 @@ Configure your client to launch the installed executable. With the virtual envir
 ```
 
 Replace the executable path with your installation. Pass the intended project on each call;
-omitting it selects `personal`, including for `forget`.
+omitting it selects `personal`, except for `forget`, which refuses.
 For HTTP authentication and remote access, see [operations](docs/OPERATIONS.md).
 `morgan install-skill` previews and installs usage guidance for supported local coding agents.
 

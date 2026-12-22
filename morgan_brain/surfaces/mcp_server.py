@@ -313,6 +313,7 @@ def build_server(settings: Settings | None = None) -> MorganMcpServer:
         all_projects: bool = False,
         top_k: int = 8,
         effective_at: str | None = None,
+        include_personal: bool = False,
     ) -> dict[str, Any]:
         """Search memories by meaning and by keyword, project-scoped by default.
 
@@ -329,6 +330,7 @@ def build_server(settings: Settings | None = None) -> MorganMcpServer:
             all_projects=all_projects,
             top_k=top_k,
             effective_at=effective_at,
+            include_personal=include_personal,
         )
         found = await cmd_recall(args, settings, project or PERSONAL_PROJECT)
         return {**found, "results": [compact_record(record) for record in found["results"]]}
@@ -385,6 +387,8 @@ def build_server(settings: Settings | None = None) -> MorganMcpServer:
         """Cascading erasure of everything stored under a project -- the same honest report
         (including which tables were skipped, and the path of the snapshot taken first, the
         undo) the ``morgan forget`` CLI prints."""
+        if bool(project) == all_projects:
+            raise ValueError("forget needs exactly one of project or all_projects=true")
         args = argparse.Namespace(all_projects=all_projects)
         return await cmd_forget(args, settings, project or PERSONAL_PROJECT)
 

@@ -77,23 +77,28 @@ class RevisionResolver:
         conn.create_function("morgan_effective_us", 1, _effective_us, deterministic=True)
         self._columns = {row["name"] for row in conn.execute("PRAGMA table_info(memories)")}
 
-    def ranked_candidates(self, *, user_id: str, project: str | None) -> EventCandidates:
-        """Select eligible IDs inside SQLite before KNN/FTS limits, never source text."""
+    def ranked_candidates(
+        self, *, user_id: str, project: str | None, beside: str | None = None
+    ) -> EventCandidates:
+        """Select eligible IDs inside SQLite before KNN/FTS limits, never source text.
+
+        *project* and, when given, *beside* are the only projects reached; no *project*
+        reaches every one of the user's."""
         sql = """
             SELECT candidate.id FROM memories AS candidate
-            WHERE candidate.user_id=? AND (? IS NULL OR candidate.project=?)
+            WHERE candidate.user_id=? AND (? IS NULL OR candidate.project IN (?, ?))
             AND (candidate.created_at IS NULL OR
                 morgan_effective_us(candidate.created_at)<=?)
         """
         cutoff_us = (self.at - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1)
-        params: tuple[object, ...] = (user_id, project, project, cutoff_us)
+        params: tuple[object, ...] = (user_id, project, project, beside, cutoff_us)
         if "status" in self._columns:
             sql += " AND candidate.status='stored'"
         if "revision_root_id" in self._columns:
             sql = """
                 WITH activated AS MATERIALIZED (
                     SELECT id,user_id,project,revision_root_id,revises_event_ids FROM memories
-                    WHERE user_id=? AND (? IS NULL OR project=?) AND status='stored'
+                    WHERE user_id=? AND (? IS NULL OR project IN (?, ?)) AND status='stored'
                     AND (created_at IS NULL OR
                         morgan_effective_us(created_at)<=?)
                 ), suppressed AS MATERIALIZED (
