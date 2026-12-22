@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import secrets
+import shutil
 import statistics
 import subprocess  # nosec B404
 import tempfile
@@ -39,8 +40,11 @@ CONTINUITY_NOTE = "Continuity safeguard: the cobalt lantern control note."
 
 def _git(root: Path, *args: str) -> str:
     # Only fixed commands in the temporary repository; no external Git configuration.
+    executable = shutil.which("git", path="/usr/bin:/bin")
+    if executable is None:
+        raise RuntimeError("Git is required for this fixture")
     return subprocess.check_output(  # nosec B603  # noqa: S603
-        ["git", "-C", str(root), *args],  # noqa: S607
+        [executable, "-C", str(root), *args],
         text=True,
         env={
             "PATH": "/usr/bin:/bin",
@@ -251,7 +255,8 @@ def _run_load(
 def exercise(directory: Path, archive: Path, embedding: HandbookEmbedding) -> dict[str, object]:
     source = build_snapshot(directory, archive)
     config = directory / "team.json"
-    tokens = {key: secrets.token_urlsafe(32) for key in ("A", "B")}
+    variables = {side: f"MORGAN_TEAM_KEY_{side}" for side in ("A", "B")}
+    tokens = {side: secrets.token_urlsafe(32) for side in variables}
     config.write_text(
         json.dumps(
             {
@@ -260,11 +265,11 @@ def exercise(directory: Path, archive: Path, embedding: HandbookEmbedding) -> di
                 "spaces": ["alpha", "beta"],
                 "agents": {
                     "team": {
-                        "token_env": "MORGAN_TEAM_KEY_A",
+                        "token_env": variables["A"],
                         "grants": {"alpha": ["read", "write"]},
                     },
                     "other": {
-                        "token_env": "MORGAN_TEAM_KEY_B",
+                        "token_env": variables["B"],
                         "grants": {"beta": ["read", "write"]},
                     },
                 },
@@ -274,7 +279,7 @@ def exercise(directory: Path, archive: Path, embedding: HandbookEmbedding) -> di
         ),
         encoding="utf-8",
     )
-    env = {f"MORGAN_TEAM_KEY_{name}": token for name, token in tokens.items()}
+    env = {variables[side]: value for side, value in tokens.items()}
 
     def client(origin: str, role: str = "A") -> TeamMemoryClient:
         return TeamMemoryClient(origin, tokens[role], timeout=TIMEOUT)
