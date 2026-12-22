@@ -76,3 +76,6 @@ python -m morgan_brain.eval.team_handbook \
 ```
 
 The runner aborts rather than counting an embedding outage as a hybrid run.
+
+For a separate bounded benchmark using true public passages and existing labels,
+see [ArguAna handbook ranking](2026-12-team-handbook-public-arguana.md).
