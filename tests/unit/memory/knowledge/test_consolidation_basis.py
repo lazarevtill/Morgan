@@ -585,12 +585,13 @@ async def test_consolidation_reads_the_newest_eligible_sources_without_embedding
 
 async def test_a_source_without_a_recorded_time_is_placed_by_its_own(stack):
     conn, _, gate, _, _ = stack
-    for identity, created in [("old", JAN), ("legacy", JUN)]:
+    for identity, created in [("old", JAN), ("legacy", JUN), ("undated", JAN)]:
         await gate.store(source(identity, created_at=created))
     conn.execute("UPDATE memories SET recorded_at = NULL WHERE id = 'legacy'")
+    conn.execute("UPDATE memories SET recorded_at = NULL, created_at = NULL WHERE id = 'undated'")
     conn.execute("UPDATE memories SET recorded_at = ? WHERE id = 'old'", (JAN.isoformat(),))
     conn.commit()
 
     newest = gate.newest_consolidation_sources(user_id="owner", project="personal")
 
-    assert newest == ["legacy", "old"]
+    assert newest == ["legacy", "old", "undated"]

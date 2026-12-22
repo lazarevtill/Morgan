@@ -71,7 +71,8 @@ that an answer is true or that all relevant evidence was retrieved.
    stands that far above the background the same query pulled up, or an exact entity match
    lands on a memory the vector search ranked in its top k. A decline returns nothing, facts
    included. The floor compares at least five vector hits whatever the requested k. A scope
-   holding fewer has no background to judge against, so its hits go on unjudged. Without a floor, eligible results are returned without that relevance check.
+   holding fewer has no background to judge against, so its hits go on unjudged. Without a floor,
+   eligible results are returned without that relevance check.
 3. FTS5 search returns its top 2k over the same scope, and reciprocal rank fusion merges the
    two rankings. The entity index is not a third: a stored name is in the memory's text,
    which the keyword search already matches.

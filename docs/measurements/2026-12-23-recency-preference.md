@@ -20,6 +20,24 @@ Rank bonus: the newest returned memory gains `w` positions' worth of fusion scor
 Near-duplicate rule: a newer memory moves ahead of an older one at cosine similarity 0.9 or more,
 within four positions' worth of score.
 
+## Results on the held-out half
+
+The half holds 18 answerable probes, four of them with a stale answer, and seven LongMemEval
+knowledge-update questions. It is small: read it beside the complete tables below.
+
+| Variant | Model | Probe stale-first | Probe MRR | Temporal MRR | LongMemEval stale-first | Session / turn MRR |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| None | bekko | 3/4 | 0.442 | 0.600 | 5/7 | 0.924 / 0.726 |
+| Bonus, w=1 | bekko | 3/4 | 0.430 | 0.600 | 4/7 | 0.924 / 0.733 |
+| Bonus, w=4 | bekko | 3/4 | 0.359 | 0.350 | 1/7 | 0.891 / 0.656 |
+| Bonus, w=8 | bekko | 1/4 | 0.389 | 0.350 | 0/7 | 0.843 / 0.602 |
+| Near-duplicate | bekko | 3/4 | 0.442 | 0.600 | 5/7 | 0.924 / 0.726 |
+| None | me5-small | 3/4 | 0.519 | 0.600 | | |
+| Bonus, w=1 | me5-small | 3/4 | 0.462 | 0.583 | | |
+| Bonus, w=4 | me5-small | 2/4 | 0.430 | 0.571 | | |
+| Bonus, w=8 | me5-small | 2/4 | 0.357 | 0.571 | | |
+| Near-duplicate | me5-small | 0/4 | 0.579 | 0.600 | | |
+
 ## Results on every question
 
 | Variant | Model | Probe stale-first | Probe MRR | Temporal MRR | Single-hop MRR |
@@ -47,7 +65,8 @@ Probe recall@8 is 0.761 for bekko and 0.783 for me5-small in every row.
 
 ## Decision
 
-No variant passes, so recall has no recency term. A bonus large enough to change stale answers
+No variant passes on both models, so recall has no recency term. A bonus large enough to change
+stale answers
 costs more ranking quality than it recovers. The near-duplicate rule helps one model and does
 nothing for the other, because its similarity threshold belongs to the embedding model.
 An explicit correction (`revises_event_ids`) removes the stale statement before ranking and is the

@@ -260,7 +260,9 @@ come in" are answered by the directory names.
 - **A project is a repository.** The CLI names it after the enclosing git repository; a linked
   worktree belongs to the repository it was created from, a submodule is its own. Outside one,
   the project is `personal`. One resolution answers the name and the repository together, so
-  the two can never come from different checkouts.
+  the two can never come from different checkouts. `MORGAN_PROJECT_IDS` gives a repository root
+  another name, and a write from a repository the project is not recorded for is refused before
+  the write and before any model call.
 - **Every project written to has a row, and a CLI write from inside a repository says what
   that repository is.** A memory, a fact and a turn of session history each register their
   project in `projects` in their own write transaction (`INSERT OR IGNORE`, `unclassified`),

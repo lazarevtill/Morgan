@@ -53,7 +53,7 @@ or use a new database for the new model. Restoring a snapshot does not convert i
 default. From a development checkout, export the endpoint settings of the model in use and run:
 
 ```bash
-python -m pytest tests/memory_quality/test_retrieval_quality.py --live -s \
+python -m pytest tests/memory_quality/test_retrieval_quality.py --live \
   -k what_each_relevance_floor_would_cost
 ```
 
