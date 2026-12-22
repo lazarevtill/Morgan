@@ -51,6 +51,10 @@ administrators; no private repo or live Slack was used for this measurement.
 
 ## Reproduce
 
+The recorded synthetic results use Morgan revision
+[`abc9ea470f299e067f5f4c7da90bdb4dbd34c0b6`](https://github.com/lazarevtill/Morgan/commit/abc9ea470f299e067f5f4c7da90bdb4dbd34c0b6).
+Check out that revision before running the commands below.
+
 Install Morgan in a scratch virtual environment. The reference loopback backend
 additionally needs `onnxruntime==1.23.2`, `tokenizers==0.22.1`, and `numpy==2.5.5`.
 From each pinned model revision download `tokenizer.json` and

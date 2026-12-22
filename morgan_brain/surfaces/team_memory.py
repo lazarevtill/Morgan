@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 import stat
 import sys
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -35,7 +35,6 @@ from morgan_brain.memory.credentials import CredentialRefused
 from morgan_brain.memory.store.episodic import EventIdentityConflict
 from morgan_brain.models import Memory, MemoryQuery, OriginKind, Scope
 from morgan_brain.providers.factory import build_embedder
-from morgan_brain.providers.wire import ProviderRefused, ProviderUnreachable
 from morgan_brain.team_handbook import (
     MAX_CHUNKS,
     HandbookEmbedding,
@@ -249,7 +248,10 @@ def _handbook_indexes(config: _Config, spaces: frozenset[str]) -> dict[str, Hand
             embedding_backend="provider",
             embedding_endpoint=model.local_endpoint(),
             embedding_model=model.model,
-            embedding_timeout_seconds=3,
+            embedding_timeout_seconds=1.25,
+            embedding_retry_budget_seconds=2,
+            embedding_unreachable_budget_seconds=0.5,
+            embedding_retry_backoff_seconds=0.1,
         ),
         trust_env=False,
     )
@@ -326,26 +328,6 @@ class TeamMemory:
             page_budget=config.max_db_pages_per_space,
             handbooks=handbooks,
         )
-
-    async def prepare_handbooks(self) -> None:
-        # A local model outage must not prevent notes or lexical handbook lookup.
-        try:
-            async with asyncio.timeout(45):
-                for handbook in self._handbooks.values():
-                    try:
-                        await handbook.prepare()
-                    except (
-                        ProviderRefused,
-                        ProviderUnreachable,
-                        LookupError,
-                        ValueError,
-                        TypeError,
-                    ) as exc:
-                        log.warning(
-                            "team-memory.handbook-lexical-only", error_type=type(exc).__name__
-                        )
-        except TimeoutError:
-            log.warning("team-memory.handbook-startup-timed-out")
 
     def principal(self, header: str) -> _Agent | None:
         scheme, separator, candidate = header.partition(" ")
@@ -443,9 +425,12 @@ class TeamMemory:
                 for row in result.memories
             ],
         }
-        if (handbook := self._handbooks.get(space)) is not None:
-            response["handbook"] = await handbook.search(query, limit)
         return response
+
+    async def recall_handbook(self, space: str, query: str, limit: int) -> dict[str, object] | None:
+        if (handbook := self._handbooks.get(space)) is None:
+            return None
+        return await handbook.search(query, limit, prepare_if_needed=True)
 
 
 def _reply(status: int, content: dict[str, Any]) -> JSONResponse:
@@ -489,7 +474,12 @@ async def _team_operation(
                     space, body.text, agent=agent, request_id=body.request_id
                 )
                 return _reply(201, saved)
-            return _reply(200, await service.recall(space, body.query, limit=body.limit))
+            response = await service.recall(space, body.query, limit=body.limit)
+        # The note database is closed and writers are no longer blocked.
+        handbook = await service.recall_handbook(space, body.query, body.limit)
+        if handbook is not None:
+            response["handbook"] = handbook
+        return _reply(200, response)
     except CredentialRefused:
         return _reply(400, {"error": "credential_refused"})
     except EventIdentityConflict:
@@ -547,13 +537,7 @@ class _TeamRoutes:
 def build_team_app(service: TeamMemory) -> Starlette:
     routes = _TeamRoutes(service)
 
-    @contextlib.asynccontextmanager
-    async def lifespan(_: Starlette) -> AsyncIterator[None]:
-        await service.prepare_handbooks()
-        yield
-
     app = Starlette(
-        lifespan=lifespan,
         routes=[
             Route("/v1/spaces/{space}/remember", routes.remember, methods=["POST"]),
             Route("/v1/spaces/{space}/recall", routes.recall, methods=["POST"]),

@@ -6,7 +6,9 @@ import json
 import secrets
 import subprocess
 import threading
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -47,6 +49,11 @@ def provider() -> Iterator[tuple[str, list[str], list[int]]]:
     seen: list[str] = []
     status = [200]
 
+    def vector(text: str) -> list[int]:
+        if status[0] == 206:
+            return [10**400, 1]
+        return [0, 1] if "Cafeteria" in text else [1, 0]
+
     class Embeddings(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -60,7 +67,7 @@ def provider() -> Iterator[tuple[str, list[str], list[int]]]:
                     "data": [
                         {
                             "index": i,
-                            "embedding": [0, 1] if "Cafeteria" in text else [1, 0],
+                            "embedding": vector(text),
                         }
                         for i, text in enumerate(texts)
                     ][::-1]
@@ -128,14 +135,14 @@ def test_same_recall_cites_handbook_and_preserves_acl(
     cfg, env = configure(tmp_path, handbook, endpoint)
     service = TeamMemory.from_file(cfg, env)
     with TestClient(build_team_app(service)) as client:
-        assert len(seen) == 2
+        assert seen == []
         recall = "/v1/spaces/alpha/recall"
         query = {"query": "undo deploy", "limit": 1}  # No shared terms with the desired section.
         assert client.post(recall, json=query, headers=headers(env, "B")).status_code == 403
         assert client.post(recall, json=query, headers=headers(env, "W")).status_code == 403
         other = client.post("/v1/spaces/beta/recall", json=query, headers=headers(env, "B"))
         assert other.json() == {"space": "beta", "memories": []}
-        assert len(seen) == 2  # Denied calls and unrelated spaces never reach the embedder.
+        assert seen == []  # Denials and unrelated spaces never reach the embedder.
         saved = client.post(
             "/v1/spaces/alpha/remember",
             json={"text": "undo deploy is reserved for the release captain"},
@@ -161,6 +168,7 @@ def test_same_recall_cites_handbook_and_preserves_acl(
             ],
         }
         assert f"Guide.md:1-2 @ {commit[:12]}" in _render_results(response)[1]
+        assert len(seen) == 3
         assert seen[-1] == "undo deploy"
 
         status[0] = 401
@@ -172,7 +180,7 @@ def test_same_recall_cites_handbook_and_preserves_acl(
         assert fallback.json()["memories"][0]["memory_id"] == saved.json()["memory_id"]
 
 
-def test_model_off_at_start_keeps_lexical_lookup(
+def test_model_off_on_first_recall_keeps_lexical_lookup(
     tmp_path: Path,
     handbook: tuple[Path, str],
     provider: tuple[str, list[str], list[int]],
@@ -181,6 +189,7 @@ def test_model_off_at_start_keeps_lexical_lookup(
     status[0] = 401
     cfg, env = configure(tmp_path, handbook, endpoint)
     with TestClient(build_team_app(TeamMemory.from_file(cfg, env))) as client:
+        assert seen == []
         found = client.post(
             "/v1/spaces/alpha/recall", headers=headers(env, "R"), json={"query": "vouchers"}
         )
@@ -288,3 +297,100 @@ def test_git_citations_count_only_lf(
     )
     assert [(chunk.first_line, chunk.last_line) for chunk in chunks] == [(1, 2), (3, 4)]
     assert "\u2028" in chunks[0].text
+
+
+@pytest.mark.parametrize("already_prepared", [False, True])
+def test_bad_model_numbers_do_not_hide_notes(
+    tmp_path: Path,
+    handbook: tuple[Path, str],
+    provider: tuple[str, list[str], list[int]],
+    already_prepared: bool,
+) -> None:
+    endpoint, seen, status = provider
+    cfg, env = configure(tmp_path, handbook, endpoint)
+    with TestClient(build_team_app(TeamMemory.from_file(cfg, env))) as client:
+        lookup = {"query": "release"}
+        recall = "/v1/spaces/alpha/recall"
+        saved = client.post(
+            "/v1/spaces/alpha/remember",
+            headers=headers(env, "W"),
+            json={"text": "release owner is the duty captain"},
+        )
+        assert seen == []
+        if already_prepared:
+            assert (
+                client.post(recall, headers=headers(env, "R"), json=lookup).json()["handbook"][
+                    "mode"
+                ]
+                == "hybrid"
+            )
+        status[0] = 206  # A syntactically valid JSON integer too large for a vector.
+        response = client.post(recall, headers=headers(env, "R"), json=lookup)
+        assert response.status_code == 200
+        returned = response.json()
+        assert returned["handbook"]["mode"] == "lexical_only"
+        assert returned["handbook"]["matches"][0]["heading"] == "Restore"
+        assert returned["memories"][0]["memory_id"] == saved.json()["memory_id"]
+
+
+def test_retryable_outage_does_not_hold_the_note_lock(
+    tmp_path: Path,
+    handbook: tuple[Path, str],
+    provider: tuple[str, list[str], list[int]],
+) -> None:
+    endpoint, seen, status = provider
+    cfg, env = configure(tmp_path, handbook, endpoint)
+    with TestClient(build_team_app(TeamMemory.from_file(cfg, env))) as client:
+        recall = "/v1/spaces/alpha/recall"
+        lookup = {"query": "release"}
+        assert (
+            client.post(recall, headers=headers(env, "R"), json=lookup).json()["handbook"]["mode"]
+            == "hybrid"
+        )
+        status[0] = 503
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            started = time.monotonic()
+            pending = pool.submit(client.post, recall, headers=headers(env, "R"), json=lookup)
+            while len(seen) <= 3 and time.monotonic() - started < 1:
+                time.sleep(0.01)
+            assert len(seen) > 3
+            saved = client.post(
+                "/v1/spaces/alpha/remember",
+                headers=headers(env, "W"),
+                json={"text": "concurrent release note"},
+            )
+            assert saved.status_code == 201
+            second = client.post(recall, headers=headers(env, "R"), json=lookup).json()
+            assert second["handbook"]["mode"] == "lexical_only"
+            assert second["memories"][0]["memory_id"] == saved.json()["memory_id"]
+            assert not pending.done()
+            response = pending.result(timeout=5)
+            assert time.monotonic() - started < 5
+            assert response.status_code == 200
+            assert response.json()["handbook"]["mode"] == "lexical_only"
+
+
+def test_code_fences_do_not_create_citation_headings(handbook: tuple[Path, str]) -> None:
+    root, _ = handbook
+    (root / "Guide.md").write_text(
+        "# Restore\n````shell\n# not a heading\n```\n"
+        "# still not a heading\n~~~~\n````\n"
+        "~~~text\n# another comment\n~~~\n# Verify\nCheck the marker.\n",
+        encoding="utf-8",
+    )
+    git(root, "add", "Guide.md")
+    git(root, "commit", "-qm", "Markdown fences")
+    chunks = load_handbooks(
+        [
+            HandbookSource(
+                name="runbook",
+                checkout=str(root),
+                commit=git(root, "rev-parse", "HEAD"),
+                files=["Guide.md"],
+            )
+        ]
+    )
+    assert [(c.heading, c.first_line, c.last_line) for c in chunks] == [
+        ("Restore", 1, 10),
+        ("Verify", 11, 12),
+    ]

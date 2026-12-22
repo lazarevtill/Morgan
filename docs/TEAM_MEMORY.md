@@ -209,9 +209,14 @@ with a model name that matches its API. The app does not start the model server.
 - The explicitly configured local embedding model receives the approved
   sections and authorized users' search queries. It never receives the team
   token. No environment proxies or redirects are used. Treat the service and
-  its logs as sensitive. If embeddings are unavailable at startup, restart
-  after the model has recovered; meanwhile keyword search continues to work.
-  Restart when replacing a model or its weights, even if its name is unchanged.
+  its logs as sensitive. Opening the service
+  sends no embeddings. Preparation starts on an authorized recall. Optional model
+  work is bounded to four seconds; slow, invalid, or busy providers return lexical
+  results alongside ordinary memories and do not hold the note lock. After a
+  provider failure, the space tries again on demand after a short cooldown.
+  Large snapshots may finish their index over several requests; partially
+  prepared vectors are never searched. Restart when replacing a model or its
+  weights, even if its name is unchanged.
 - The existing recall response gains a `handbook` field only for configured
   spaces. Its `matches` are ranked by fusing BM25 and cosine
   similarity. An exact incident key such as `OPS-142` outranks approximate

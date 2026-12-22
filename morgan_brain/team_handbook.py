@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import os
 import re
@@ -11,6 +12,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -22,11 +24,14 @@ from morgan_brain.providers.wire import ProviderRefused, ProviderUnreachable
 MAX_FILE = 64 * 1024
 MAX_CHUNKS = 512
 CHUNK_CHARS = 1200
+SEMANTIC_DEADLINE = 4.0
+SEMANTIC_COOLDOWN = 5.0
 REF = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 DOC_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.md")
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 # Preserve ticket/runbook identifiers as a unit in addition to ordinary word tokens.
 IDENTIFIER = re.compile(r"(?<![\w-])[a-z][a-z0-9]{1,15}-[0-9]{1,12}(?![\w-])", re.IGNORECASE)
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 TITLE = re.compile(r"^ {0,3}#{1,6} +(.+?) *#* *$")
 
 
@@ -143,11 +148,20 @@ def _chunks(source: HandbookSource, path: str, text: str) -> list[Chunk]:
     first = 1
     count = 0
     # Git counts LF, not Unicode paragraph separators or lone CR bytes.
-    document_lines = text.removesuffix("\n").split("\n")
+    document_lines = text.replace("\r\n", "\n").removesuffix("\n").split("\n")
+    fence = ""
     for number, line in enumerate(document_lines, 1):
         if len(line) > CHUNK_CHARS:
             raise ValueError("Handbook Markdown contains an overlong line")
-        match = TITLE.fullmatch(line)
+        match = None
+        marker = FENCE.fullmatch(line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            fence = marker[1]
+        else:
+            match = TITLE.fullmatch(line)
         if lines and (match or count + len(line) + 1 > CHUNK_CHARS):
             if any(s.strip() for s in lines):
                 result.append(
@@ -243,12 +257,20 @@ class _LexicalIndex:
 
 
 def _normal(vector: list[float]) -> tuple[float, ...]:
-    if not 1 <= len(vector) <= 4096 or any(not math.isfinite(v) for v in vector):
+    if not 1 <= len(vector) <= 4096:
+        raise ValueError("Invalid handbook embedding width")
+    if any(type(value) not in (float, int) for value in vector):
+        raise ValueError("Invalid handbook embedding component")
+    try:
+        values = tuple(float(value) for value in vector)
+    except OverflowError:
+        raise ValueError("Invalid handbook embedding component") from None
+    if not all(map(math.isfinite, values)):
         raise ValueError("Invalid handbook embedding")
-    norm = math.hypot(*vector)
+    norm = math.hypot(*values)
     if not math.isfinite(norm) or norm == 0:
         raise ValueError("Invalid handbook embedding norm")
-    return tuple(v / norm for v in vector)
+    return tuple(value / norm for value in values)
 
 
 def _ranks(scores: list[float], threshold: float) -> list[int]:
@@ -264,31 +286,48 @@ class HandbookIndex:
     def __init__(self, chunks: tuple[Chunk, ...], embedder: Embedder) -> None:
         self._chunks = chunks
         self._vectors: tuple[tuple[float, ...], ...] | None = None
+        self._pending_vectors: list[tuple[float, ...]] = []
         self._lexical = _LexicalIndex(chunks)
         self._embedder = embedder
+        self._operation = asyncio.Lock()
+        self._retry_after = 0.0
 
     async def prepare(self) -> None:
-        vectors: list[tuple[float, ...]] = []
-        for i in range(0, len(self._chunks), 16):
+        if self._vectors is not None:
+            return
+        # Keep successful batches across a time-bounded cold recall, but never
+        # serve a partially prepared semantic index.
+        try:
+            await self._prepare_batches()
+        except (LookupError, TypeError, ValueError, RecursionError):
+            self._pending_vectors.clear()
+            raise
+
+    async def _prepare_batches(self) -> None:
+        pending = self._pending_vectors
+        for i in range(len(pending), len(self._chunks), 16):
             batch = [chunk.searchable for chunk in self._chunks[i : i + 16]]
             embedded = await self._embedder.embed_batch(batch)
             if len(embedded) != len(batch):
                 raise ValueError("Wrong handbook embedding count")
-            vectors.extend(_normal(vector) for vector in embedded)
-        if not vectors or len({len(vector) for vector in vectors}) != 1:
-            raise ValueError("Handbook needs nonempty content and a consistent embedding space")
-        self._vectors = tuple(vectors)
+            vectors = [_normal(vector) for vector in embedded]
+            width = len(pending[0] if pending else vectors[0])
+            if any(len(vector) != width for vector in vectors):
+                raise ValueError("Inconsistent handbook embedding space")
+            pending.extend(vectors)
+        if not pending:
+            raise ValueError("Handbook needs nonempty content")
+        self._vectors = tuple(pending)
+        pending.clear()
 
-    async def search(self, query: str, limit: int) -> dict[str, object]:
+    async def search(
+        self, query: str, limit: int, *, prepare_if_needed: bool = False
+    ) -> dict[str, object]:
         lexical, exact = self._lexical.rank(query)
-        try:
-            semantic = await self._semantic(query)
-        except (ProviderRefused, ProviderUnreachable, LookupError, ValueError, TypeError):
-            mode, semantic = "lexical_only", []
-        else:
-            mode = "hybrid"
+        semantic = await self._optional_semantic(query, prepare_if_needed=prepare_if_needed)
+        mode = "lexical_only" if semantic is None else "hybrid"
         scores: dict[int, float] = {}
-        for ranking in (lexical, semantic):
+        for ranking in (lexical, semantic or []):
             for rank, index in enumerate(ranking, 1):
                 scores[index] = scores.get(index, 0) + 1 / (60 + rank)
         # A bare incident key is a lookup, not a request for similar incidents.
@@ -297,10 +336,39 @@ class HandbookIndex:
         hits = sorted(scores, key=lambda i: (-exact[i], -scores[i], i))[:limit]
         return {"mode": mode, "matches": [self._chunks[i].payload() for i in hits]}
 
+    async def _optional_semantic(self, query: str, *, prepare_if_needed: bool) -> list[int] | None:
+        # A concurrent requester must not queue behind the model. All callers share
+        # this event loop; there is no await between the check and uncontended acquire.
+        if self._operation.locked() or monotonic() < self._retry_after:
+            return None
+        if self._vectors is None and not prepare_if_needed:
+            return None
+        try:
+            refuse_credentials(query)
+        except CredentialRefused:
+            return None
+        async with self._operation:
+            try:
+                async with asyncio.timeout(SEMANTIC_DEADLINE):
+                    if self._vectors is None:
+                        await self.prepare()
+                    return await self._semantic(query)
+            except (
+                ProviderRefused,
+                ProviderUnreachable,
+                LookupError,
+                ValueError,
+                TypeError,
+                RecursionError,
+                TimeoutError,
+            ):
+                if prepare_if_needed:
+                    self._retry_after = monotonic() + SEMANTIC_COOLDOWN
+                return None
+
     async def _semantic(self, query: str) -> list[int]:
         if self._vectors is None:
             raise ValueError("Handbook embeddings are not ready")
-        refuse_credentials(query)
         vector = _normal(await self._embedder.embed(query))
         if len(vector) != len(self._vectors[0]):
             raise ValueError("Handbook embedding dimension changed")
