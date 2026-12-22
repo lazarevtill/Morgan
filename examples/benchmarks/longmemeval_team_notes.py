@@ -340,6 +340,8 @@ def summary(records: list[dict], answers: dict[str, set[str]], window) -> dict:
 def paired(first: dict[str, list[bool]], this: dict[str, list[bool]]) -> dict:
     """Questions only one of the two configurations retrieves, per measure."""
     shared = first.keys() & this.keys()
+    if not shared:
+        return {name: {"questions": 0} for name in PAIRED}
     result = {}
     for i, name in enumerate(PAIRED):
         only_first = sum(first[q][i] > this[q][i] for q in shared)
@@ -359,7 +361,7 @@ def report(args: argparse.Namespace) -> None:
     data = load(args.data)
     answers = {q["question_id"]: set(q["answer_session_ids"]) for q in data}
     window = in_window(data, args.tokenizer, args.window) if args.tokenizer else None
-    result = {p.name: summary(read_records(p), answers, window) for p in args.records}
+    result = {str(p): summary(read_records(p), answers, window) for p in args.records}
     first, *others = result.values()
     for other in others:
         other["paired_vs_first"] = paired(first["per_question"], other["per_question"])

@@ -189,6 +189,22 @@ class ProviderRefused(Exception):
         )
 
 
+class ProviderReplyInvalid(ValueError):
+    """The model endpoint answered 2xx with something that is not one vector per input.
+
+    Not retried: a server that breaks the format breaks it again. The message names the kind
+    of failure and never quotes the reply, which can repeat what it was sent.
+    """
+
+    def __init__(self, endpoint: str, setting: str, *, error: str) -> None:
+        self.endpoint = endpoint
+        self.setting = setting
+        super().__init__(
+            f"model endpoint {endpoint} gave an unusable reply ({error}); "
+            f"check {setting} and run `morgan doctor`"
+        )
+
+
 class EmbeddingSpaceMismatch(Exception):
     """The model answering embedding requests is not the one that wrote the stored vectors.
 

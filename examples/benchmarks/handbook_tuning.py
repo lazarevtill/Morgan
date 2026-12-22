@@ -137,6 +137,7 @@ def encode(texts: list[str], args, prefix: str):
 def cached(path: Path, compute):
     if path.exists():
         return np.load(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     vectors = compute()
     np.save(path, vectors)
     return vectors

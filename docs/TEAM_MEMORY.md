@@ -110,8 +110,9 @@ All data and keys from this demo are disposable; it does not connect to Slack.
 `revises` and `as_of` are optional. All use a per-agent bearer credential. JSON must be UTF-8 and
 no larger than 64 KiB on the wire; prefer raw UTF-8 over escaping every non-ASCII character.
 `request_id` makes write delivery
-idempotent per space and authenticated agent: same text returns the same ID;
-different text with the same ID returns 409 and leaves the first record intact.
+idempotent per space and authenticated agent: the same text and `revises` IDs, in any
+order, return the same ID; a different text or different `revises` IDs return 409 and
+leave the first record intact.
 Recognized credential-shaped text is rejected with a fixed 400 response and
 does not enter the database. A storage-capacity rejection returns 507.
 Read and write grants are independent. Invalid credentials receive 401;
@@ -175,6 +176,8 @@ a model that requires them loses quality.
 - Enable it with a new data directory. A space that holds hash vectors, or
   vectors of another model or width, returns 503 `embedding_space_mismatch` for
   reads and writes and is left unchanged. Morgan does not re-embed a space.
+  While the model is unavailable, only a different width is recognised: reads then
+  use words alone and search no vectors.
 - While the model is unavailable, reads rank by words alone, and for a few
   seconds after a failure they do not ask the model again. `mode` in the recall
   response is `hybrid` or `lexical_only`; it is absent without `note_embedding`.

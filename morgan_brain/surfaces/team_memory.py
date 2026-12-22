@@ -52,6 +52,7 @@ from morgan_brain.providers.rerank import LocalReranker
 from morgan_brain.providers.wire import (
     EmbeddingSpaceMismatch,
     ProviderRefused,
+    ProviderReplyInvalid,
     ProviderUnreachable,
 )
 from morgan_brain.team_handbook import (
@@ -546,7 +547,7 @@ class TeamMemory:
         try:
             try:
                 result = await ctx.gate.recall(request)
-            except (ProviderUnreachable, ProviderRefused) as exc:
+            except (ProviderUnreachable, ProviderRefused, ProviderReplyInvalid) as exc:
                 log.warning("team-memory.recall-by-keywords", error_type=type(exc).__name__)
                 self._note_model_retry_after = monotonic() + SEMANTIC_COOLDOWN
                 request = request.model_copy(update={"keyword_only": True})
@@ -639,7 +640,7 @@ async def _team_operation(
     except (_EmbeddingMode, EmbeddingSpaceMismatch) as exc:
         log.warning("team-memory.embedding-space-mismatch", error_type=type(exc).__name__)
         return _reply(503, {"error": "embedding_space_mismatch"})
-    except (ProviderUnreachable, ProviderRefused) as exc:
+    except (ProviderUnreachable, ProviderRefused, ProviderReplyInvalid) as exc:
         log.warning("team-memory.embedding-unavailable", error_type=type(exc).__name__)
         return _reply(503, {"error": "embedding_unavailable"})
     except _SpaceCapacity:

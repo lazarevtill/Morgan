@@ -32,6 +32,7 @@ class Model:
     name: str = "team-notes-v1"
     axis: int = 0
     up: bool = True
+    reply: Any = None  # None: one vector per text.
     seen: list[str] = field(default_factory=list)
     endpoint: str = ""
 
@@ -52,9 +53,8 @@ def model() -> Iterator[Model]:
             texts = request["input"]
             texts = [texts] if isinstance(texts, str) else texts
             state.seen.extend(texts)
-            body = json.dumps(
-                {"data": [{"index": i, "embedding": state.vector(t)} for i, t in enumerate(texts)]}
-            ).encode()
+            rows = [{"index": i, "embedding": state.vector(t)} for i, t in enumerate(texts)]
+            body = json.dumps({"data": rows} if state.reply is None else state.reply).encode()
             self.send_response(200 if state.up else 503)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -163,6 +163,27 @@ def test_reads_fall_back_to_keywords_while_the_model_is_down(
         clock[0] += 60
         status, found = call(api, env, "recall", query=QUESTION, limit=1)
         assert (found["mode"], [row["text"] for row in found["memories"]]) == ("hybrid", [NOTE])
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        [],
+        {"data": []},
+        {"data": [{"index": 1, "embedding": [1.0] * 8}]},
+        {"data": [{"index": 0, "embedding": [10**400] * 8}]},
+    ],
+)
+def test_a_malformed_model_reply_is_treated_as_a_model_that_is_down(
+    tmp_path: Path, env: dict[str, str], model: Model, reply: Any
+) -> None:
+    with app(tmp_path, env, model) as api:
+        assert call(api, env, "remember", text=NOTE)[0] == 201
+        model.reply = reply
+        assert call(api, env, "remember", text=OTHER) == (503, {"error": "embedding_unavailable"})
+        status, found = call(api, env, "recall", query="previous release")
+        assert (status, found["mode"]) == (200, "lexical_only")
+        assert [row["text"] for row in found["memories"]] == [NOTE]
 
 
 def test_without_a_model_only_notes_sharing_a_word_are_returned(

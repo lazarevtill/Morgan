@@ -37,7 +37,14 @@ class LocalReranker:
         try:
             async with asyncio.timeout(DEADLINE), self._one_at_a_time:
                 scores = await self._scores(query, documents)
-        except (httpx.HTTPError, TimeoutError, ValueError, TypeError, RecursionError) as exc:
+        except (
+            httpx.HTTPError,
+            TimeoutError,
+            ValueError,
+            TypeError,
+            RecursionError,
+            OverflowError,  # isfinite() of an integer too large for a float
+        ) as exc:
             log.warning("rerank.skipped", error_type=type(exc).__name__)
             self._retry_after = monotonic() + COOLDOWN
             return None

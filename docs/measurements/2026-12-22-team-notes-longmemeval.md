@@ -380,6 +380,7 @@ NO_PROXY=127.0.0.1,localhost`.
 ```sh
 uv venv -p 3.12.12 .venv && uv pip install --python .venv \
   . onnxruntime==1.23.2 tokenizers==0.22.1 numpy==2.5.5
+. .venv/bin/activate && mkdir -p /tmp/lme
 curl -fLO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/98d7416c24c778c2fee6e6f3006e7a073259d48f/longmemeval_s_cleaned.json
 B=examples/benchmarks/longmemeval_team_notes.py
 DATA=longmemeval_s_cleaned.json

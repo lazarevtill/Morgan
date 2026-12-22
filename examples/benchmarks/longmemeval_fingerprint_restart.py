@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import subprocess  # nosec B404
 import sys
 import tempfile
@@ -72,6 +73,8 @@ def main() -> None:
     parser.add_argument("--data-dir", help=argparse.SUPPRESS)
     parser.add_argument("--query-chars", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if any(name.startswith("MORGAN_") for name in os.environ):
+        parser.error("Unset MORGAN_* variables: Settings would read them")
     structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.ERROR))
     if args.data_dir:
         print(asyncio.run(step(args)))

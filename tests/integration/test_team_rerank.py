@@ -120,6 +120,7 @@ def test_the_reranker_decides_which_section_comes_first(team: _Team, model: _Mod
         {"results": [{"index": 0, "relevance_score": 1}, {"index": True, "relevance_score": 2}]},
         {"results": [{"index": 0, "relevance_score": 1}, {"index": 1, "relevance_score": "2"}]},
         {"results": [{"index": 0, "relevance_score": 1}, {"index": 1, "relevance_score": 1e999}]},
+        {"results": [{"index": 0, "relevance_score": 1}, {"index": 1, "relevance_score": 10**400}]},
     ],
 )
 def test_a_bad_answer_keeps_the_fused_order_and_pauses_the_model(

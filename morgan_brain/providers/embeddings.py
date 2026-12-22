@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -27,6 +28,7 @@ from morgan_brain.providers.wire import (
     EmbedOutcome,
     Outcome,
     ProviderRefused,
+    ProviderReplyInvalid,
     ProviderUnreachable,
     is_refusal,
 )
@@ -170,6 +172,8 @@ class OpenAICompatEmbedder:
         except ProviderUnreachable as exc:
             outcome = exc.outcome
             raise
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise ProviderReplyInvalid(self._url, self._setting, error=type(exc).__name__) from exc
         else:
             outcome = "ok"
             return result
@@ -279,8 +283,7 @@ class OpenAICompatEmbedder:
         # Each item names the input it embeds; the order of the list is not promised. A
         # caller that sends several texts at once -- the first request a process sends
         # carries the fingerprint strings behind the caller's own -- splits them by position.
-        data = sorted(resp.json()["data"], key=lambda item: item["index"])
-        return [item["embedding"] for item in data]
+        return _ordered_vectors(resp.json(), len(texts))
 
     async def _bounded_attempt(
         self, client: httpx.AsyncClient, texts: list[str], limits: httpx.Timeout, cap: int
@@ -352,8 +355,17 @@ def _ordered_vectors(payload: Any, count: int) -> list[list[float]]:
             raise ValueError("Invalid or duplicate embedding input index")
         if not isinstance(vector, list):
             raise TypeError("Invalid embedding vector")
+        if not all(_is_component(value) for value in vector):
+            raise ValueError("Invalid embedding component")
         vectors[index] = vector
     return [vectors[index] for index in range(count)]
+
+
+def _is_component(value: Any) -> bool:
+    if isinstance(value, float):
+        return math.isfinite(value)
+    # An integer too large for a float cannot be stored as one.
+    return isinstance(value, int) and not isinstance(value, bool) and abs(value) < 1e38
 
 
 def _timed_out(error: Exception) -> bool:
