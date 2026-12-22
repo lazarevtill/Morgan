@@ -26,7 +26,11 @@ and rejects 513 without sending an embedding request.
   note made the count 1,025; its replay returned the same receipt and the note
   was readable after restarting the HTTP service. Scratch storage was 10.24 MB.
 
-Recheck implementation: [`6f597a2`](https://github.com/lazarevtill/Morgan/commit/6f597a2ba798a325d5c7026b554990919423245e); the relevant fixes were in the uncommitted worktree of `70e99df` at measurement time. The original service revision above is unchanged.
+Recheck implementation: [`6f597a2`][recheck]; the relevant fixes were in the
+uncommitted worktree of `70e99df` at measurement time. The original service
+revision above is unchanged.
+
+[recheck]: https://github.com/lazarevtill/Morgan/commit/6f597a2ba798a325d5c7026b554990919423245e
 
 After adding the model response byte and index validation, the same limit-scale
 check passed again: 512 sections, 1,025 notes, 64 correct citations, 7 hybrid
