@@ -16,7 +16,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from morgan_brain.composition import sqlite_path
 from morgan_brain.config import Settings
 from morgan_brain.daily_brief import Commitment
-from morgan_brain.local_notes import NoteWorkspace
 from morgan_brain.models import PERSONAL_PROJECT
 from morgan_brain.surfaces.cli.commands import cmd_remember
 from morgan_brain.surfaces.cli.project import Repository
@@ -45,6 +44,9 @@ class Proposal(BaseModel):
 
 def _read_proposal(path: Path) -> tuple[Proposal, str]:
     """Read one bounded private file once; never follow a final-component symlink."""
+    # Imported when used: the workspace is POSIX only, and every `morgan` command loads this file.
+    from morgan_brain.local_notes import NoteWorkspace
+
     workspace = NoteWorkspace(path.parent, create=False)
     try:
         text = workspace.read(path.name, 16384)

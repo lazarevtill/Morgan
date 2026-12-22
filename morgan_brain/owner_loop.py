@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import fcntl
 import json
 import os
 import signal
@@ -20,6 +19,7 @@ from morgan_brain.local_notes import NoteWorkspace, StopRequested
 from morgan_brain.model_cycle import ModelCycle, proposal_filename, run_cycle
 from morgan_brain.owner_input import load_pilot
 from morgan_brain.owner_model import OwnerModel
+from morgan_brain.posix_locks import fcntl
 from morgan_brain.providers.note_probe import ProbeFailure
 
 _STATE = "owner-loop.json"

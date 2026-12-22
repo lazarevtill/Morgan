@@ -11,7 +11,6 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from morgan_brain.availability import Unavailability, planning_zone
-from morgan_brain.local_notes import ACTION
 from morgan_brain.memory.continuation_context import ineligible
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.revisions import instant
@@ -231,6 +230,9 @@ async def prepare_brief(
     The controlled planner sorts by explicit priority, then due date and source ID. It greedily
     selects fitting items; it is not a semantic model, optimal scheduler or medical adviser.
     """
+    # Imported when used: note delivery is POSIX only, and `morgan` loads this module's models.
+    from morgan_brain.local_notes import ACTION
+
     cutoff = as_of if as_of is not None else datetime.now(UTC)
     if cutoff.utcoffset() is None:
         raise ValueError("brief snapshot requires a timezone")
