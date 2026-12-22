@@ -62,7 +62,7 @@ class Api:
         assert response.status_code == 201, response.text
         return str(response.json()["memory_id"])
 
-    async def recall(self, **extra: str) -> list[dict[str, Any]]:
+    async def recall(self, **extra: Any) -> list[dict[str, Any]]:
         response = await self.http.post(
             NOTES + "/recall",
             json={"query": "checkout timeout", **extra},
@@ -123,6 +123,22 @@ async def test_rival_corrections_both_stay_until_one_names_both(api: Api) -> Non
     agreed = "Checkout timeout is agreed at 15 seconds"
     await api.saved("LOCAL", agreed, *rivals)
     assert [row["text"] for row in await api.recall()] == [agreed]
+
+
+async def test_a_conflict_is_visible_when_only_one_version_is_returned(api: Api) -> None:
+    old = await api.saved("SLACK", OLD)
+    rivals = [
+        await api.saved("SLACK", NEW, old),
+        await api.saved("LOCAL", "Zwanzig Sekunden", old),  # Shares no word with the query.
+    ]
+    (row,) = await api.recall(limit=1)
+    assert row["memory_id"] == rivals[0]
+    assert (row["revision_state"], row["eligible_leaf_count"]) == ("conflicted", 2)
+    assert row["eligible_leaf_ids"] == sorted(rivals)
+
+    await api.saved("LOCAL", "Checkout timeout is agreed at 15 seconds", *rivals)
+    (row,) = await api.recall(limit=1)
+    assert "revision_state" not in row
 
 
 async def test_a_correction_names_only_notes_of_its_own_space(api: Api) -> None:

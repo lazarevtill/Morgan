@@ -148,8 +148,11 @@ morgan-team-client spaces
 ```
 
 Any agent with write permission may correct any note of that space; the
-correction records its own writer. If two agents correct the same note, recall
-returns both until a correction names both. A note of another space, or an
+correction records its own writer. If two agents correct the same note, both
+versions stay current until a correction names both. Each recalled note of such a
+family carries `revision_state: "conflicted"`, `eligible_leaf_ids` (at most 32) and
+`eligible_leaf_count`, even when `limit` leaves the other version out; Slack shows a
+warning. A note of another space, or an
 unknown ID, returns 409 `revision_refused` with a reason. The server infers no
 correction from text: the caller names it. Notes written by a server
 without `revises` support have no recorded source and cannot be corrected.

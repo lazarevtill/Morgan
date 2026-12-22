@@ -556,17 +556,7 @@ class TeamMemory:
             ctx.conn.close()
         response: dict[str, Any] = {
             "space": space,
-            "memories": [
-                {
-                    "memory_id": row.id,
-                    "text": row.content,
-                    "agent": row.author_id,
-                    "instruction_like": row.instruction_like,
-                    "effective_at": row.effective_at.isoformat() if row.effective_at else None,
-                    "revises": row.revises_event_ids,
-                }
-                for row in result.memories
-            ],
+            "memories": [_note(row) for row in result.memories],
         }
         if self._note_embedding is not None:
             response["mode"] = "lexical_only" if request.keyword_only else "hybrid"
@@ -576,6 +566,23 @@ class TeamMemory:
         if (handbook := self._handbooks.get(space)) is None:
             return None
         return await handbook.search(query, limit, prepare_if_needed=True)
+
+
+def _note(row: Memory) -> dict[str, Any]:
+    note: dict[str, Any] = {
+        "memory_id": row.id,
+        "text": row.content,
+        "agent": row.author_id,
+        "instruction_like": row.instruction_like,
+        "effective_at": row.effective_at.isoformat() if row.effective_at else None,
+        "revises": row.revises_event_ids,
+    }
+    if row.revision_state == "conflicted":
+        # The rivals may rank below the limit or share no word with the query.
+        note["revision_state"] = row.revision_state
+        note["eligible_leaf_ids"] = row.eligible_leaf_ids
+        note["eligible_leaf_count"] = row.eligible_leaf_count
+    return note
 
 
 def _reply(status: int, content: dict[str, Any]) -> JSONResponse:
