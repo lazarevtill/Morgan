@@ -130,6 +130,18 @@ async def test_a_judged_answer_carries_no_reason(tmp_path):
     assert out.memories[0].content == "the answer everyone was looking for"
 
 
+@pytest.mark.parametrize("top_k", [1, 2])
+async def test_a_narrow_recall_is_judged_against_a_background_too(tmp_path, top_k):
+    declining = await _module_whose_floor_declines(tmp_path)
+    query = MemoryQuery(user_id="u", project="p", text="unanswerable", top_k=top_k)
+    assert (await declining.recall(query)).reason == "declined"
+
+    (tmp_path / "answering").mkdir()
+    out = await (await _module_whose_floor_answers(tmp_path / "answering")).recall(query)
+    assert (out.reason, len(out.memories)) == (None, top_k)
+    assert out.memories[0].content == "the answer everyone was looking for"
+
+
 async def test_facts_alone_are_an_answer_not_empty(tmp_path):
     # "empty" means nothing came back at all; a project holding only facts returns them.
     module = build_memory_module(str(tmp_path / "m.db"))

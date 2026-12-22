@@ -70,14 +70,15 @@ that an answer is true or that all relevant evidence was retrieved.
    (`recall/floor.py`), before anything else is gathered: recall declines unless the best one
    stands that far above the background the same query pulled up, or an exact entity match
    lands on a memory the vector search ranked in its top k. A decline returns nothing, facts
-   included. Fewer than five vector hits are no background to judge against, so they go on
-   unjudged. Without a floor, eligible results are returned without that relevance check.
+   included. The floor compares at least five vector hits whatever the requested k. A scope
+   holding fewer has no background to judge against, so its hits go on unjudged. Without a floor, eligible results are returned without that relevance check.
 3. FTS5 search returns its top 2k over the same scope, and reciprocal rank fusion merges the
    two rankings. The entity index is not a third: a stored name is in the memory's text,
    which the keyword search already matches.
-4. Currently-valid facts for the project are placed first, but budgeted: episodics keep half
-   the window whenever they have hits, and the facts that survive a narrow budget are the
-   ones the query mentions. Facts fill the whole window only when little else came back.
+4. Currently-valid facts that share a content word with the query are placed first, best match
+   first. Function words do not count, and a word of four letters or more matches one it begins.
+   Facts have no vectors, so a fact stated in other words than the question is not placed; its
+   source memory can be. Episodics keep half the window whenever they have hits.
 
 Recall returns a `RecallOutcome`: the memories, `abstained`, and a `reason`, which the CLI's
 `--json`, the MCP result and the `recall.done` log line all carry. An empty result is

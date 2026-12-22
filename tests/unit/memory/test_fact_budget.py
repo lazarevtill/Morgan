@@ -66,10 +66,48 @@ async def test_facts_still_fill_the_window_when_there_is_little_else(gate):
     await _add_facts(gate, 12)
 
     found = (
-        await gate.recall(MemoryQuery(user_id="u", project="p", text="value3", top_k=8))
+        await gate.recall(MemoryQuery(user_id="u", project="p", text="unrelated values", top_k=8))
     ).memories
 
     assert len(found) == 8
+
+
+async def test_a_fact_sharing_no_content_word_is_never_placed(gate):
+    """One fact and one memory: the budget is not exceeded, and the fact is still not about it."""
+    await gate.upsert_fact(
+        TemporalFact(
+            user_id="u",
+            project="p",
+            subject="editor",
+            predicate="is",
+            object="helix",
+            source=MemorySource.USER_STATED,
+        )
+    )
+    deploy = Memory(
+        user_id="u", project="p", content="the release goes out on Monday", source="user_stated"
+    )
+    await gate.store(deploy)
+
+    for query, top_k in [("when is the release?", 1), ("when is the release?", 8)]:
+        found = await gate.recall(MemoryQuery(user_id="u", project="p", text=query, top_k=top_k))
+        assert [m.id for m in found.memories] == [deploy.id]
+
+
+async def test_an_inflected_word_still_finds_its_fact(gate):
+    await gate.upsert_fact(
+        TemporalFact(
+            user_id="u",
+            project="p",
+            subject="owner",
+            predicate="lives_in",
+            object="Берлине",
+            source=MemorySource.USER_STATED,
+        )
+    )
+    for query in ("Where do I live?", "Берлин"):
+        found = await gate.recall(MemoryQuery(user_id="u", project="p", text=query, top_k=8))
+        assert len(found.memories) == 1, query
 
 
 async def test_the_facts_that_survive_the_budget_are_the_ones_the_query_asked_about(gate):

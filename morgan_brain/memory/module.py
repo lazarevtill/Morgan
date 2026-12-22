@@ -44,9 +44,14 @@ from morgan_brain.memory.knowledge.basis import (
     event_fingerprint,
     fact_fingerprint,
 )
-from morgan_brain.memory.knowledge.extract import extract_entity_names, words
+from morgan_brain.memory.knowledge.extract import (
+    content_words,
+    extract_entity_names,
+    shared_words,
+    words,
+)
 from morgan_brain.memory.recall import language
-from morgan_brain.memory.recall.floor import answer_margin, should_answer
+from morgan_brain.memory.recall.floor import MIN_RESULTS_TO_JUDGE, answer_margin, should_answer
 from morgan_brain.memory.recall.fusion import reciprocal_rank_fusion
 from morgan_brain.memory.revisions import EventCandidates, RevisionError, RevisionResolver, instant
 from morgan_brain.memory.store import erasure as erasure_store
@@ -464,7 +469,8 @@ class MemoryModule:
                 vec_hits = await self._vectors.search(
                     user_id=query.user_id,
                     vector=q_vector,
-                    top_k=query.top_k * 2,
+                    # A narrow recall still fetches the background the floor compares against.
+                    top_k=max(query.top_k * 2, MIN_RESULTS_TO_JUDGE),
                     project=project,
                     candidates=candidates,
                 )
@@ -477,7 +483,7 @@ class MemoryModule:
                 return self._recall_done(
                     query, embed_elapsed, RecallOutcome([], abstained=True, reason="declined")
                 )
-            vector_ranking = [h.id for h in vec_hits]
+            vector_ranking = [h.id for h in vec_hits[: query.top_k * 2]]
             fts_ranking = self._fts.search(
                 query.text,
                 user_id=query.user_id,
@@ -496,24 +502,8 @@ class MemoryModule:
                 episodic = [m for m in episodic if m.project == query.project]
             episodic = [resolver.annotate(event) for event in episodic if resolver.is_leaf(event)]
 
-            # Currently-valid facts are authoritative, so they are surfaced alongside episodic
-            # recall -- but alongside, never instead of. This used to prepend every fact and then
-            # truncate, so once a project held top_k facts no episodic memory could be returned
-            # at all, however exactly it matched. current_facts has no limit, so that threshold
-            # is crossed silently as consolidation runs, and the probe harness stores no facts
-            # and could never see it. Verbatim memories also measure better than extracted
-            # artifacts on the published comparisons, so crowding them out loses twice.
-            facts = await self._temporal.current_facts(
-                user_id=query.user_id, project=project, at=resolver.at
-            )
-            fact_memories = []
-            for fact in facts:
-                state = resolver.support_state(fact)
-                if state not in ("inactive_support", "conflicted_support"):
-                    fact_memories.append(
-                        fact_memory(fact).model_copy(update={"support_state": state})
-                    )
-            merged = _merge_facts_and_episodics(fact_memories, episodic, query.text, query.top_k)
+            facts = await self._matching_facts(query, project, resolver)
+            merged = _merge_facts_and_episodics(facts, episodic, query.top_k)
             # "empty" is decided on what comes back, facts included: a project holding only facts
             # answers with them, and "abstained" beside them would contradict the result.
             if not merged:
@@ -521,6 +511,29 @@ class MemoryModule:
             else:
                 outcome = RecallOutcome(merged, abstained=False, reason=verdict)
             return self._recall_done(query, embed_elapsed, outcome)
+
+    async def _matching_facts(
+        self, query: MemoryQuery, project: str | None, resolver: RevisionResolver
+    ) -> list[Memory]:
+        """Currently-valid, supported facts that share a content word with the query, the ones
+        sharing most first. A fact has no vector, so its words are the only evidence that it is
+        about the question; without any it would take a place from a memory that ranked."""
+        terms = content_words(query.text)
+        current = await self._temporal.current_facts(
+            user_id=query.user_id, project=project, at=resolver.at
+        )
+        matched = [
+            (shared_words(terms, record.content), fact, record)
+            for fact in current
+            for record in [fact_memory(fact)]
+        ]
+        matched = sorted((row for row in matched if row[0]), key=lambda row: -row[0])
+        facts = []
+        for _, fact, record in matched:
+            state = resolver.support_state(fact)
+            if state not in ("inactive_support", "conflicted_support"):
+                facts.append(record.model_copy(update={"support_state": state}))
+        return facts
 
     async def _query_vector(self, query: MemoryQuery) -> list[float]:
         """The query's embedding; a failure is logged as this recall's outcome, then raised."""
@@ -919,20 +932,9 @@ _EPISODIC_RESERVE = 0.5
 
 
 def _merge_facts_and_episodics(
-    facts: list[Memory], episodic: list[Memory], query_text: str, top_k: int
+    facts: list[Memory], episodic: list[Memory], top_k: int
 ) -> list[Memory]:
-    """Facts first, but never so many that a matching memory is pushed out of the window.
-
-    Facts are ranked by how much of the query they mention, so the ones that survive a narrow
-    budget are the ones asked about. Ordering them arbitrarily would drop the relevant fact as
-    readily as an irrelevant one, trading one silent failure for another.
-    """
+    """Facts first, best match first, but never so many that a ranked memory is pushed out of
+    the window: verbatim memories answer better than facts extracted from them."""
     reserved = min(len(episodic), int(top_k * _EPISODIC_RESERVE))
-    budget = max(top_k - reserved, 0)
-    if len(facts) > budget:
-        terms = {t for t in words(query_text.lower()) if t}
-        facts = sorted(
-            facts,
-            key=lambda m: -len(terms & set(words(m.content.lower()))),
-        )[:budget]
-    return (facts + episodic)[:top_k]
+    return (facts[: max(top_k - reserved, 0)] + episodic)[:top_k]
