@@ -214,6 +214,9 @@ with a model name that matches its API. The app does not start the model server.
   work is bounded to four seconds; slow, invalid, or busy providers return lexical
   results alongside ordinary memories and do not hold the note lock. After a
   provider failure, the space tries again on demand after a short cooldown.
+  The optional provider must return uncompressed JSON (at most 2 MiB per
+  response), with one distinct input index per requested vector. Invalid
+  responses fall back to lexical retrieval without hiding ordinary notes.
   Large snapshots may finish their index over several requests; partially
   prepared vectors are never searched. Restart when replacing a model or its
   weights, even if its name is unchanged.

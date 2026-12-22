@@ -254,6 +254,7 @@ def _handbook_indexes(config: _Config, spaces: frozenset[str]) -> dict[str, Hand
             embedding_retry_backoff_seconds=0.1,
         ),
         trust_env=False,
+        max_response_bytes=2 * 1024 * 1024,
     )
     indexes = {}
     total = 0

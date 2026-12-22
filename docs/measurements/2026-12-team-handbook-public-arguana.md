@@ -63,3 +63,26 @@ python -m morgan_brain.eval.handbook_arguana /path/to/arguana.zip \
 
 The [measured receipt](2026-12-team-handbook-public-arguana.json) records per-query
 ranks in the fixed sample order without redistributing source passages.
+
+### Replay the HTTP smoke
+
+From the repository root, with the same public archive and pinned multilingual model
+files and optional ONNX dependencies installed, run:
+
+```sh
+PYTHONPATH=. python examples/team-memory/handbook_arguana_http_smoke.py \
+  /path/to/arguana.zip /path/to/multilingual-model
+```
+
+The driver reconstructs the original selection: take the first labelled query in
+the deterministic sample, write its target and the first seven other candidates
+in sample order to a disposable Git checkout (query `test-health-dhiacihwph-pro01a`,
+expected path `0452.md`; others `0000.md` through `0006.md`), then run the SDK against Morgan
+and a local ONNX subprocess. It does not persist texts, tokens, or private paths
+in its receipt. The sanitized final output of the replay was:
+
+```json
+{"acl": 403, "cited_count": 8, "git_citations": "exact", "fallback": "lexical_only", "note_preserved": true, "fallback_ms": 411}
+```
+
+The 411 ms replay matched the historical timing in this run; timings are not an assertion.

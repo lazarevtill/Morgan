@@ -66,7 +66,7 @@ def provider() -> Iterator[tuple[str, list[str], list[int]]]:
                 {
                     "data": [
                         {
-                            "index": i,
+                            "index": 0 if status[0] == 207 else i,
                             "embedding": vector(text),
                         }
                         for i, text in enumerate(texts)
@@ -416,3 +416,30 @@ def test_team_handbook_section_limit_from_pinned_git(
             with pytest.raises(ValueError, match="too many sections"):
                 TeamMemory.from_file(cfg, env)
     assert seen == []
+
+
+def test_duplicate_provider_rows_fall_back_without_hiding_notes(
+    tmp_path: Path,
+    handbook: tuple[Path, str],
+    provider: tuple[str, list[str], list[int]],
+) -> None:
+    endpoint, seen, status = provider
+    cfg, env = configure(tmp_path, handbook, endpoint)
+    with TestClient(build_team_app(TeamMemory.from_file(cfg, env))) as client:
+        saved = client.post(
+            "/v1/spaces/alpha/remember",
+            headers=headers(env, "W"),
+            json={"text": "release owner is the duty captain"},
+        )
+        status[0] = 207  # Two response rows have the same input index.
+        response = client.post(
+            "/v1/spaces/alpha/recall",
+            headers=headers(env, "R"),
+            json={"query": "release"},
+        )
+        assert response.status_code == 200
+        result = response.json()
+        assert len(seen) == 2  # Cold batch rejected before any query embedding.
+        assert result["handbook"]["mode"] == "lexical_only"
+        assert result["handbook"]["matches"][0]["heading"] == "Restore"
+        assert result["memories"][0]["memory_id"] == saved.json()["memory_id"]

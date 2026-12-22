@@ -19,7 +19,7 @@ from mcp.client.stdio import stdio_client
 
 from morgan_brain.composition import build_memory_context
 from morgan_brain.config import Settings
-from morgan_brain.models import Memory, MemorySource
+from morgan_brain.models import Memory, MemorySource, OriginKind
 
 OWNER = "morgan-scale-owner"
 TOTAL = 10_000
@@ -34,10 +34,15 @@ def require(ok: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
+def scratch_db_url(root: Path) -> str:
+    return f"sqlite:///{(root / 'db' / 'morgan.db').resolve().as_posix()}"
+
+
 def environment(root: Path) -> dict[str, str]:
     env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "PYTHONPATH") if k in os.environ}
     env.update(
         MORGAN_DATA_DIR=str(root / "db"),
+        MORGAN_TEMPORAL_DB_URL=scratch_db_url(root),
         MORGAN_SNAPSHOT_DIR=str(root / "snapshots"),
         MORGAN_OWNER_USER_ID=OWNER,
         MORGAN_EMBEDDING_BACKEND="hash",
@@ -72,10 +77,15 @@ async def cli(root: Path, env: dict[str, str], *args: str) -> dict[str, Any]:
     return value
 
 
-async def seed(directory: str) -> float:
+async def seed(root: Path) -> float:
     context = build_memory_context(
         Settings(
-            data_dir=directory, owner_user_id=OWNER, embedding_backend="hash", embedding_dim=64
+            data_dir=str(root / "db"),
+            temporal_db_url=scratch_db_url(root),
+            snapshot_dir=str(root / "snapshots"),
+            owner_user_id=OWNER,
+            embedding_backend="hash",
+            embedding_dim=64,
         )
     )
     start = time.monotonic()
@@ -89,6 +99,7 @@ async def seed(directory: str) -> float:
                     content=f"Synthetic archive entry {i:05} assigned to station-{i % 113:03}.",
                     author_id="scale-fixture",
                     source=MemorySource.USER_STATED,
+                    origin_kind=OriginKind.IMPORT,
                 )
             )
     finally:
@@ -149,7 +160,7 @@ async def verify_recovery(root: Path, env: dict[str, str]) -> int:
 
 async def exercise(root: Path) -> dict[str, object]:
     env = environment(root)
-    seed_seconds = await seed(env["MORGAN_DATA_DIR"])
+    seed_seconds = await seed(root)
     other = await cli(
         root,
         {**env, "MORGAN_OWNER_USER_ID": "other-owner"},

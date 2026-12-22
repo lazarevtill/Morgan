@@ -1,0 +1,11 @@
+{
+  "sdk_seeded": 10000,
+  "stdio_written": 1,
+  "stdio_evidence_repetitions": 30,
+  "stdio_p50_ms": 2.33,
+  "seed_seconds": 10.02,
+  "forgotten": 8001,
+  "retained": 2000,
+  "restored": 10001,
+  "other_project_and_owner_filtered": true
+}

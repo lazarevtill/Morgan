@@ -53,6 +53,7 @@ candidate texts and judgements are downloaded from the original BEIR archives.
 | ArguAna | Hybrid: multilingual MiniLM-L12 | 27.03% | 80.80% | 0.5193 | 80.80% |
 | FiQA | BM25 + exact ID | 20.52% | 46.14% | 0.2206 | 27.80% |
 | FiQA | Hybrid: MiniLM-L3 | 20.99% | 50.77% | 0.2406 | 31.05% |
+| FiQA | Hybrid: multilingual MiniLM-L12 | 24.69% | 52.47% | 0.2611 | 32.61% |
 
 [Machine-readable run metrics and checksums](2026-12-team-handbook-full-corpora.json).
 

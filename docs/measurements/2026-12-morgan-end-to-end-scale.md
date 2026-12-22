@@ -26,6 +26,12 @@ and rejects 513 without sending an embedding request.
   note made the count 1,025; its replay returned the same receipt and the note
   was readable after restarting the HTTP service. Scratch storage was 10.24 MB.
 
+After adding the model response byte and index validation, the same limit-scale
+check passed again: 512 sections, 1,025 notes, 64 correct citations, 7 hybrid
+and 57 lexical results, with 403 for the unrelated agent. See the
+[recheck receipt](2026-12-morgan-http-isolation-recheck.json); the mode mix is
+more important than the faster timings on this run.
+
 To reproduce, use the ArguAna archive and the pinned multilingual ONNX server
 from the [public ranking report](2026-12-team-handbook-public-arguana.md):
 
@@ -49,4 +55,10 @@ PYTHONPATH="$PWD" python examples/core_scale.py
 ```
 
 [Machine-readable results](2026-12-morgan-end-to-end-scale.json).
-Neither runner writes into a configured personal data directory.
+The current runners explicitly bind their databases to disposable paths. The
+original core run used a clean environment; its seed call did not override
+an ambient database URL. A subsequent regression with two disposable paths
+verified that an ambient URL is ignored and that seeded rows carry explicit
+import provenance. The corrected full run restored 10,001 notes again, with
+a 2.33 ms median over the same 30 MCP evidence calls. See the
+[isolation recheck receipt](2026-12-morgan-core-isolation-recheck.json).

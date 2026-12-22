@@ -97,6 +97,38 @@
         }
       },
       "qrels_outside_corpus": 0
+    },
+    {
+      "dataset": "fiqa",
+      "archive_sha256": "32c7df99ed21252fdfb2cf3f5673502a8d245ee0c44c4a133570d92ce2b3ad02",
+      "model": "paraphrase-multilingual-MiniLM-L12-v2",
+      "model_sha256": "98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f",
+      "documents": 57638,
+      "queries": 648,
+      "qrels_outside_corpus": 0,
+      "lexical_build_seconds": 8.322204243999977,
+      "embed_all_seconds": 359.3074661600001,
+      "modes": {
+        "bm25": {
+          "hit_at_1": 0.2052469135802469,
+          "hit_at_3": 0.3132716049382716,
+          "hit_at_10": 0.46141975308641975,
+          "ndcg_at_10": 0.2206373422720039,
+          "recall_at_10": 0.2779786186036187,
+          "mrr_at_10": 0.2773497207524985,
+          "median_ranking_ms": 7.468829499885032
+        },
+        "hybrid": {
+          "hit_at_1": 0.24691358024691357,
+          "hit_at_3": 0.37962962962962965,
+          "hit_at_10": 0.5246913580246914,
+          "ndcg_at_10": 0.26112202265303447,
+          "recall_at_10": 0.32612563191266913,
+          "mrr_at_10": 0.32711885165588866,
+          "median_ranking_ms": 13.087584406385133
+        }
+      },
+      "vocabulary_file_sha256": "2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8"
     }
   ]
 }
