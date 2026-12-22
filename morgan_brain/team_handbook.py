@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess  # nosec B404
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,8 @@ CHUNK_CHARS = 1200
 REF = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 DOC_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.md")
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
+# Preserve ticket/runbook identifiers as a unit in addition to ordinary word tokens.
+IDENTIFIER = re.compile(r"(?<![\w-])[a-z][a-z0-9]{1,15}-[0-9]{1,12}(?![\w-])", re.IGNORECASE)
 TITLE = re.compile(r"^ {0,3}#{1,6} +(.+?) *#* *$")
 
 
@@ -139,7 +142,8 @@ def _chunks(source: HandbookSource, path: str, text: str) -> list[Chunk]:
     heading = ""
     first = 1
     count = 0
-    document_lines = text.splitlines()
+    # Git counts LF, not Unicode paragraph separators or lone CR bytes.
+    document_lines = text.removesuffix("\n").split("\n")
     for number, line in enumerate(document_lines, 1):
         if len(line) > CHUNK_CHARS:
             raise ValueError("Handbook Markdown contains an overlong line")
@@ -205,8 +209,37 @@ def load_handbooks(sources: Sequence[HandbookSource]) -> tuple[Chunk, ...]:
     return tuple(result)
 
 
-def _terms(text: str) -> set[str]:
-    return set(WORDS.findall(text.casefold()))
+def _terms(text: str) -> list[str]:
+    folded = text.casefold()
+    return WORDS.findall(folded) + IDENTIFIER.findall(folded)
+
+
+class _LexicalIndex:
+    """BM25 statistics for only the chunks in this space."""
+
+    def __init__(self, chunks: tuple[Chunk, ...]) -> None:
+        self.documents = tuple(Counter(_terms(chunk.searchable)) for chunk in chunks)
+        self.identifiers = tuple(
+            frozenset(IDENTIFIER.findall(chunk.searchable.casefold())) for chunk in chunks
+        )
+        sizes = [sum(doc.values()) for doc in self.documents]
+        average = sum(sizes) / max(len(sizes), 1) or 1
+        self.norm = tuple(1.2 * (0.25 + 0.75 * size / average) for size in sizes)
+        counts = Counter(term for doc in self.documents for term in doc)
+        self.idf = {
+            term: math.log1p((len(sizes) - count + 0.5) / (count + 0.5))
+            for term, count in counts.items()
+        }
+
+    def rank(self, query: str) -> tuple[list[int], list[int]]:
+        terms = sorted(set(_terms(query)) & self.idf.keys())
+        scores = [
+            sum(self.idf[term] * (2.2 * doc[term]) / (doc[term] + norm) for term in terms)
+            for doc, norm in zip(self.documents, self.norm, strict=True)
+        ]
+        identifiers = set(IDENTIFIER.findall(query.casefold()))
+        exact = [len(keys & identifiers) for keys in self.identifiers]
+        return _ranks(scores, 0), exact
 
 
 def _normal(vector: list[float]) -> tuple[float, ...]:
@@ -231,7 +264,7 @@ class HandbookIndex:
     def __init__(self, chunks: tuple[Chunk, ...], embedder: Embedder) -> None:
         self._chunks = chunks
         self._vectors: tuple[tuple[float, ...], ...] | None = None
-        self._terms = tuple(_terms(chunk.searchable) for chunk in chunks)
+        self._lexical = _LexicalIndex(chunks)
         self._embedder = embedder
 
     async def prepare(self) -> None:
@@ -247,8 +280,7 @@ class HandbookIndex:
         self._vectors = tuple(vectors)
 
     async def search(self, query: str, limit: int) -> dict[str, object]:
-        query_terms = _terms(query)
-        lexical = _ranks([float(len(words & query_terms)) for words in self._terms], 0)
+        lexical, exact = self._lexical.rank(query)
         try:
             semantic = await self._semantic(query)
         except (ProviderRefused, ProviderUnreachable, LookupError, ValueError, TypeError):
@@ -259,7 +291,10 @@ class HandbookIndex:
         for ranking in (lexical, semantic):
             for rank, index in enumerate(ranking, 1):
                 scores[index] = scores.get(index, 0) + 1 / (60 + rank)
-        hits = sorted(scores, key=lambda i: (-scores[i], i))[:limit]
+        # A bare incident key is a lookup, not a request for similar incidents.
+        if IDENTIFIER.fullmatch(query.strip()):
+            scores = {i: score for i, score in scores.items() if exact[i]}
+        hits = sorted(scores, key=lambda i: (-exact[i], -scores[i], i))[:limit]
         return {"mode": mode, "matches": [self._chunks[i].payload() for i in hits]}
 
     async def _semantic(self, query: str) -> list[int]:

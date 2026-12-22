@@ -213,8 +213,10 @@ with a model name that matches its API. The app does not start the model server.
   after the model has recovered; meanwhile keyword search continues to work.
   Restart when replacing a model or its weights, even if its name is unchanged.
 - The existing recall response gains a `handbook` field only for configured
-  spaces. Its `matches` are ranked by fusing keyword overlap and cosine
-  similarity; `mode` is `hybrid` or `lexical_only` (when embeddings are not
+  spaces. Its `matches` are ranked by fusing BM25 and cosine
+  similarity. An exact incident key such as `OPS-142` outranks approximate
+  matches; a query consisting only of a key returns that key or nothing.
+  `mode` is `hybrid` or `lexical_only` (when embeddings are not
   available or a query cannot safely go to the model). Agent-written
   `memories` stay separate and unchanged; their prior ranking is unaffected.
   Each handbook result gives the source name, exact Git commit, path,
@@ -226,4 +228,6 @@ The local integration tests use a throwaway Git repository and a fake embedding
 server over real loopback HTTP. They verify a semantic match without shared
 keywords, exact Git citations, isolation before embedding calls, and keyword
 fallback. They do not measure a specific model's retrieval quality or connect
-to a live Slack workspace.
+to a live Slack workspace. See the
+[synthetic model comparison](measurements/2026-12-team-handbook-retrieval.md)
+for the reproducible lexical-versus-hybrid benchmark and its limitations.

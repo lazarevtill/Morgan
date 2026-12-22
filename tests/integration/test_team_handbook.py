@@ -232,3 +232,59 @@ def test_provider_is_explicit_loopback_only(url: str) -> None:
 @pytest.mark.parametrize("url", ["http://127.0.0.1:85/v1", "http://[::1]:8082/v1"])
 def test_canonical_loopback_urls_are_supported(url: str) -> None:
     assert HandbookEmbedding(endpoint=url, model="baseline").local_endpoint() == url
+
+
+def test_exact_ticket_survives_semantic_and_lexical_distractors(
+    tmp_path: Path,
+    handbook: tuple[Path, str],
+    provider: tuple[str, list[str], list[int]],
+) -> None:
+    endpoint, seen, status = provider
+    root, _ = handbook
+    (root / "Guide.md").write_text(
+        "# OPS-1420\nOld gateway packet loss report.\n# Cafeteria OPS-142\nPage on call.\n",
+        encoding="utf-8",
+    )
+    git(root, "add", "Guide.md")
+    git(root, "commit", "-qm", "competing incident numbers")
+    cfg, env = configure(tmp_path, (root, git(root, "rev-parse", "HEAD")), endpoint)
+    query = {"query": "ops-142 old gateway packet loss report", "limit": 1}
+    with TestClient(build_team_app(TeamMemory.from_file(cfg, env))) as client:
+        for code, mode in [(200, "hybrid"), (401, "lexical_only")]:
+            status[0] = code
+            result = client.post(
+                "/v1/spaces/alpha/recall", headers=headers(env, "R"), json=query
+            ).json()["handbook"]
+            assert result["mode"] == mode
+            assert result["matches"][0]["heading"] == "Cafeteria OPS-142"
+        for lookup, expected in [("OPS-9999", []), ("OPS-1420", ["OPS-1420"])]:
+            response = client.post(
+                "/v1/spaces/alpha/recall", headers=headers(env, "R"), json={"query": lookup}
+            ).json()
+            assert [hit["heading"] for hit in response["handbook"]["matches"]] == expected
+    assert seen.count(query["query"]) == 2
+
+
+def test_git_citations_count_only_lf(
+    handbook: tuple[Path, str],
+) -> None:
+    root, _ = handbook
+    (root / "Guide.md").write_text(
+        "# Intro\nOne line with a Unicode separator\u2028but no Git newline.\n"
+        "# Restart\nStart again.\n",
+        encoding="utf-8",
+    )
+    git(root, "add", "Guide.md")
+    git(root, "commit", "-qm", "Git line numbering")
+    chunks = load_handbooks(
+        [
+            HandbookSource(
+                name="runbook",
+                checkout=str(root),
+                commit=git(root, "rev-parse", "HEAD"),
+                files=["Guide.md"],
+            )
+        ]
+    )
+    assert [(chunk.first_line, chunk.last_line) for chunk in chunks] == [(1, 2), (3, 4)]
+    assert "\u2028" in chunks[0].text
