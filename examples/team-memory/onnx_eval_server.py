@@ -102,8 +102,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model_dir", type=Path, help="Contains model.onnx and tokenizer.json")
     parser.add_argument("--model", required=True)
+    parser.add_argument("--max-length", type=int, default=128, help="tokens read of each text")
     args = parser.parse_args()
-    tokenizer, session = load_model(args.model_dir)
+    tokenizer, session = load_model(args.model_dir, max_length=args.max_length)
     serve(
         "/v1/embeddings",
         64 * 1024,

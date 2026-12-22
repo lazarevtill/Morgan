@@ -216,6 +216,21 @@ starts; `dimension` is its vector width. It receives every note and every
 authorized query, never a team token. Morgan adds no query or document prefix, so
 a model that requires them loses quality.
 
+The measured choice is
+[`hotchpotch/bekko-embedding-v1-a8m`](https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/tree/c721113d59a1d91b447450324f51c4b3332c924a),
+384 wide, on two CPU threads, with the embedding server reading at least 512 tokens
+of each note. At 128 tokens it does not see what a long note says at its end: 6 of 8
+such answers were in the first five results, and 8 of 8 at 512. A recall took about
+18 ms at either length. Keywords alone found no note written in the other language;
+with the model, 18 of 24 were in the first five and none was first. A query that no
+note answers still returns notes. See the
+[Russian/English measurement](measurements/2026-12-23-team-notes-bilingual.md).
+
+Set the token limit before the first note. Morgan recognises a model by five short
+texts, which a longer limit does not change, so it cannot detect that the limit of
+a used space was changed: old notes keep vectors of their first part only. Text past
+the limit is found by its words alone; keep a note to one subject.
+
 - Enable it with a new data directory. A space that holds hash vectors, or
   vectors of another model or width, returns 503 `embedding_space_mismatch` for
   reads and writes and is left unchanged. Morgan does not re-embed a space.
