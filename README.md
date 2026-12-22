@@ -39,6 +39,9 @@ mkdir -p "$config_dir"
 test -e "$config_dir/.env" || cp .env.example "$config_dir/.env"
 ```
 
+On native Windows, activate with `.venv\Scripts\activate`. The `morgan` CLI and `morgan-mcp` run
+there; the optional task, note, planning and owner workflows need macOS or Linux and say so.
+
 Edit that file before running Morgan. Set the endpoint URLs, served model IDs and embedding
 dimension to match your server. Separate chat and embedding servers require
 `MORGAN_EMBEDDING_ENDPOINT`. See [configuration and model setup](docs/WIRING.md).

@@ -110,6 +110,8 @@ come in" are answered by the directory names.
 - `models.py` — the domain models. Everything that persists is `user_id`- and
   `project`-keyed. `Memory` carries a `MemorySource`; `TemporalFact` carries
   `valid_from`/`valid_to`/`superseded_by`.
+- `posix_locks.py` — the one import of `fcntl`, for the optional workflows. The CLI and
+  `morgan-mcp` start without it, on native Windows too.
 - `logging_setup.py` — process output. stdout is UTF-8 because the protocols on it are; logs
   go to stderr. One call per entrypoint.
 - `composition.py` — opens the database and wires the above. `build_memory_context` needs no
@@ -217,11 +219,18 @@ come in" are answered by the directory names.
   supersession is assembled deterministically
   (`docs/decisions/0001-fact-key-and-forget-reach.md`). Author/scope metadata does not yet
   partition fact timelines; source-protection checks are a separate safeguard.
-- **Facts share the recall budget with episodics.** At `top_k >= 2`, recall reserves slots
+- **Facts share the recall budget with episodics.** Only a fact that shares a content word with
+  the query is placed, best match first (`knowledge/extract.py::shared_words`); a fact stated in
+  other words than the question is not. At `top_k >= 2`, recall reserves slots
   for matching episodics. At `top_k=1`, integer rounding leaves no episodic reservation and a
   fact can fill the only slot.
 - **Actor attribution.** Every memory records its `MemorySource`. The reply to `ask` is
-  stored as `agent_inferred`; never treat an inference as a user statement.
+  stored as `agent_inferred`; never treat an inference as a user statement. A `user_stated`
+  `remember` that names no author records the owner, and only another `user_stated` event can
+  correct it. No other source gets a default author.
+- **Stored text never enters a system message.** Default and strict chat render memories and
+  history through `app/strict_context.py::render_messages`, as untrusted JSON beside a constant
+  instruction. Each MCP session has its own transcript; the CLI continues one per project.
 - **One embedding space is active, and it is fingerprinted.** `embedding_spaces` records
   model, width, prefixes and the vectors of five fixed strings; a model that answers outside
   the measured tolerance of that fingerprint is a named error, never a silently wrong search. A

@@ -535,8 +535,10 @@ class MemoryModule:
             for record in [fact_memory(fact)]
         ]
         matched = sorted((row for row in matched if row[0]), key=lambda row: -row[0])
-        facts = []
+        facts: list[Memory] = []
         for _, fact, record in matched:
+            if len(facts) == query.top_k:
+                break  # no more can be placed, and each support state costs a lookup
             state = resolver.support_state(fact)
             if state not in ("inactive_support", "conflicted_support"):
                 facts.append(record.model_copy(update={"support_state": state}))
