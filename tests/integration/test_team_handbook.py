@@ -394,3 +394,25 @@ def test_code_fences_do_not_create_citation_headings(handbook: tuple[Path, str])
         ("Restore", 1, 10),
         ("Verify", 11, 12),
     ]
+
+
+def test_team_handbook_section_limit_from_pinned_git(
+    tmp_path: Path,
+    handbook: tuple[Path, str],
+    provider: tuple[str, list[str], list[int]],
+) -> None:
+    endpoint, seen, _ = provider
+    root, _ = handbook
+    for sections in (512, 513):
+        (root / "Guide.md").write_text(
+            "".join(f"# Section {i}\nBody.\n" for i in range(sections)), encoding="utf-8"
+        )
+        git(root, "add", "Guide.md")
+        git(root, "commit", "-qm", f"Pin {sections} sections")
+        cfg, env = configure(tmp_path, (root, git(root, "rev-parse", "HEAD")), endpoint)
+        if sections == 512:
+            TeamMemory.from_file(cfg, env)
+        else:
+            with pytest.raises(ValueError, match="too many sections"):
+                TeamMemory.from_file(cfg, env)
+    assert seen == []

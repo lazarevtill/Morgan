@@ -33,7 +33,7 @@ def _text(value: str) -> str:
     return " ".join(value.split())[:CHUNK_CHARS]
 
 
-def load_sample(path: Path) -> tuple[tuple[Chunk, ...], dict[str, tuple[str, str]], int]:
+def _read_archive(path: Path) -> tuple[dict[str, str], dict[str, str], dict[str, set[str]]]:
     with path.open("rb") as source:
         if hashlib.file_digest(source, "sha256").hexdigest() != ARCHIVE_SHA256:
             raise ValueError("Archive is not the pinned BEIR ArguAna release")
@@ -51,28 +51,38 @@ def load_sample(path: Path) -> tuple[tuple[Chunk, ...], dict[str, tuple[str, str
             for row in csv.DictReader(tsv, delimiter="\t"):
                 if int(row["score"]) > 0:
                     gold[row["query-id"]].add(row["corpus-id"])
-    keys: set[str] = set()
+    return corpus, queries, gold
+
+
+def load_sample(path: Path) -> tuple[tuple[Chunk, ...], dict[str, tuple[str, str]], int]:
+    corpus, queries, gold = _read_archive(path)
     positives: set[str] = set()
     pairs: dict[str, tuple[str, str]] = {}
     for query_id in sorted(gold, key=_order):
         if len(gold[query_id]) != 1 or query_id in positives:
             continue
         target = next(iter(gold[query_id]))
-        if target == query_id or target in keys:
+        if target == query_id or target in pairs:
             continue
         pairs[query_id] = (queries[query_id], target)
-        keys.add(query_id)
         positives.add(target)
         if len(pairs) == N_QUERIES:
             break
     if len(pairs) != N_QUERIES:
         raise ValueError("Unexpected number of eligible benchmark queries")
-    distractors = sorted(corpus.keys() - keys - positives, key=_order)
-    ref_ids = sorted(positives | set(distractors[: N_CHUNKS - len(positives)]), key=_order)
-    paths = {doc: f"{number:04}.md" for number, doc in enumerate(ref_ids)}
-    chunks = tuple(Chunk("arguana", "", paths[doc], "", 1, 1, corpus[doc]) for doc in ref_ids)
-    probes = {query_id: (query, paths[target]) for query_id, (query, target) in pairs.items()}
-    return chunks, probes, len(positives)
+    distractors = sorted(corpus.keys() - pairs.keys() - positives, key=_order)
+    paths = {
+        doc: f"{number:04}.md"
+        for number, doc in enumerate(
+            sorted(positives | set(distractors[: N_CHUNKS - len(positives)]), key=_order)
+        )
+    }
+    chunks = tuple(Chunk("arguana", "", paths[doc], "", 1, 1, corpus[doc]) for doc in paths)
+    return (
+        chunks,
+        {query_id: (query, paths[target]) for query_id, (query, target) in pairs.items()},
+        len(positives),
+    )
 
 
 def score_ranks(ranks: list[int]) -> dict[str, float | int]:
@@ -82,6 +92,29 @@ def score_ranks(ranks: list[int]) -> dict[str, float | int]:
         "hit_at_10": sum(rank > 0 for rank in ranks),
         "mrr_at_10": sum(1 / rank for rank in ranks if rank) / len(ranks),
         "ndcg_at_10": sum(1 / math.log2(rank + 1) for rank in ranks if rank) / len(ranks),
+    }
+
+
+async def _evaluate_mode(
+    index: HandbookIndex, probes: dict[str, tuple[str, str]], mode: str
+) -> dict[str, object]:
+    rows: list[dict[str, str | int]] = []
+    latencies: list[float] = []
+    ranks: list[int] = []
+    for query_id, (query, target) in probes.items():
+        start = perf_counter()
+        result = await index.search(query, LIMIT)
+        latencies.append((perf_counter() - start) * 1_000)
+        if result["mode"] != mode or not isinstance(result["matches"], list):
+            raise RuntimeError(f"Benchmark fell out of {mode}")
+        hits = [item["path"] for item in result["matches"]]
+        rank = hits.index(target) + 1 if target in hits else 0
+        ranks.append(rank)
+        rows.append({"query_id": query_id, "rank": rank})
+    return {
+        **score_ranks(ranks),
+        "median_ms": median(latencies),
+        "ranks": rows,
     }
 
 
@@ -103,24 +136,7 @@ async def evaluate(path: Path, embed: HandbookEmbedding) -> dict[str, object]:
             start = perf_counter()
             await index.prepare()
             prepare_ms = (perf_counter() - start) * 1_000
-        rows: list[dict[str, str | int]] = []
-        latencies: list[float] = []
-        ranks: list[int] = []
-        for query_id, (query, target) in probes.items():
-            start = perf_counter()
-            result = await index.search(query, LIMIT)
-            latencies.append((perf_counter() - start) * 1_000)
-            if result["mode"] != mode or not isinstance(result["matches"], list):
-                raise RuntimeError(f"Benchmark fell out of {mode}")
-            hits = [item["path"] for item in result["matches"]]
-            rank = hits.index(target) + 1 if target in hits else 0
-            ranks.append(rank)
-            rows.append({"query_id": query_id, "rank": rank})
-        results[mode] = {
-            **score_ranks(ranks),
-            "median_ms": median(latencies),
-            "ranks": rows,
-        }
+        results[mode] = await _evaluate_mode(index, probes, mode)
     return {
         "archive_sha256": ARCHIVE_SHA256,
         "chunks": len(chunks),
