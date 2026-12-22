@@ -19,8 +19,9 @@ Invalid IDs, naive timestamps, unknown correction source, or missing reported au
 refused before opening the database or preparing embeddings.
 
 Parents must already be stored in the same owner/context/source/author/scope and revision
-family; effective time cannot precede them. Unknown legacy attribution requires a new
-independent assertion. Reusing an event ID with identical source content is an idempotent
+family, except that a `shared` event may be revised by any reported author; effective time
+cannot precede them. Unknown legacy attribution requires a new independent assertion.
+Reusing an event ID with identical source content is an idempotent
 retry. Changing source content or parents under an existing ID is refused. Server-derived
 recorded time and revision root are not client permissions or editable history.
 An identical `remember` retry from the same reported client may reconnect or move working

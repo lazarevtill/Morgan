@@ -451,34 +451,28 @@ class MemoryModule:
         # None means "no project filter" at the store layer -- the cross-project escape hatch.
         project = None if query.all_projects else query.project
         embed_started = time.monotonic()
-        try:
-            q_vector = await self._embedder.embed(query.text)
-        except ProviderRefused:
-            self._log_recall_done(query, time.monotonic() - embed_started, "refused", reason=None)
-            raise
-        except ProviderUnreachable as exc:
-            self._log_recall_done(query, time.monotonic() - embed_started, exc.outcome, reason=None)
-            raise
-        except Exception:
-            self._log_recall_done(query, time.monotonic() - embed_started, "error", reason=None)
-            raise
+        q_vector = None if query.keyword_only else await self._query_vector(query)
         embed_elapsed = time.monotonic() - embed_started
         with read_transaction(self._conn):
             resolver = RevisionResolver(
                 self._episodics, conn=self._conn, at=query.effective_at or self._clock()
             )
             candidates = resolver.ranked_candidates(user_id=query.user_id, project=project)
-            vec_hits = await self._vectors.search(
-                user_id=query.user_id,
-                vector=q_vector,
-                top_k=query.top_k * 2,
-                project=project,
-                candidates=candidates,
-            )
-            # The floor judges on vector evidence alone, so it rules before anything else is
-            # gathered: a decline returns nothing, facts included. Judged after the fact merge, a
-            # decline dropped the facts along with the memories and said nothing about why.
-            verdict = self._floor_verdict(query, project, vec_hits, candidates=candidates)
+            vec_hits: list[VectorHit] = []
+            verdict: RecallReason | None = "keyword_only"
+            if q_vector is not None:
+                vec_hits = await self._vectors.search(
+                    user_id=query.user_id,
+                    vector=q_vector,
+                    top_k=query.top_k * 2,
+                    project=project,
+                    candidates=candidates,
+                )
+                # The floor judges on vector evidence alone, so it rules before anything else
+                # is gathered: a decline returns nothing, facts included. Judged after the fact
+                # merge, a decline dropped the facts along with the memories and said nothing
+                # about why.
+                verdict = self._floor_verdict(query, project, vec_hits, candidates=candidates)
             if verdict == "declined":
                 return self._recall_done(
                     query, embed_elapsed, RecallOutcome([], abstained=True, reason="declined")
@@ -528,33 +522,48 @@ class MemoryModule:
                 outcome = RecallOutcome(merged, abstained=False, reason=verdict)
             return self._recall_done(query, embed_elapsed, outcome)
 
+    async def _query_vector(self, query: MemoryQuery) -> list[float]:
+        """The query's embedding; a failure is logged as this recall's outcome, then raised."""
+        started = time.monotonic()
+        try:
+            return await self._embedder.embed(query.text)
+        except Exception as exc:
+            outcome: EmbedOutcome = "error"
+            if isinstance(exc, ProviderRefused):
+                outcome = "refused"
+            elif isinstance(exc, ProviderUnreachable):
+                outcome = exc.outcome
+            self._log_recall_done(query, time.monotonic() - started, outcome, reason=None)
+            raise
+
     def _recall_done(
         self, query: MemoryQuery, embed_elapsed_seconds: float, outcome: RecallOutcome
     ) -> RecallOutcome:
-        """Log ``recall.done`` for a recall whose embedding came back, and return *outcome*.
+        """Log ``recall.done`` for a recall that was answered, and return *outcome*.
 
         Every such path ends here, so the line carries the reason the caller is given."""
-        self._log_recall_done(query, embed_elapsed_seconds, "ok", reason=outcome.reason)
+        embedded: EmbedOutcome | None = None if query.keyword_only else "ok"
+        self._log_recall_done(query, embed_elapsed_seconds, embedded, reason=outcome.reason)
         return outcome
 
     def _log_recall_done(
         self,
         query: MemoryQuery,
         embed_elapsed_seconds: float,
-        embed_outcome: EmbedOutcome,
+        embed_outcome: EmbedOutcome | None,
         *,
         reason: RecallReason | None,
     ) -> None:
         """One line per recall -- answered, declined, or one whose embedding never came back:
         1a's availability trigger reads it, not memory, and a recall that failed to embed is
         exactly the case it counts. *reason* is the outcome's, and ``None`` when the embedding
-        never came back, since there is no outcome then. `degraded` is None until 1a's
-        keyword-only fallback fills it in."""
+        never came back, since there is no outcome then. `embed_outcome` is None and `degraded`
+        true when the caller asked for keywords only."""
         log.info(
             "recall.done",
             embed_latency_ms=round(embed_elapsed_seconds * 1000, 1),
             embed_outcome=embed_outcome,
-            degraded=None,
+            degraded=True if query.keyword_only else None,
             reason=reason,
             query_language=language.of(query.text),
         )

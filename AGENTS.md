@@ -358,6 +358,16 @@ ruff check . && ruff format --check . && mypy morgan_brain && bandit -c pyprojec
 Python 3.12+, line length 100, `ruff` is the linter and formatter, `mypy --strict`. Keep
 `main` green. Root-cause fixes only; a workaround gets flagged, not silently applied.
 
+`surfaces/team_memory.py` (`morgan-team`) is a separate opt-in HTTP service over the same core:
+one database per space, per-agent read/write grants, POSIX only. `team_client.py` is its SDK and
+CLI, `slack_team.py` its Slack worker and `team_handbook.py` its pinned Git handbook index. It
+reads no personal settings or database. Corrections use the core revision contract; notes are
+`shared`, so any writer of a space may revise them. Notes are ranked by keywords alone unless
+`note_embedding` names a loopback model; the hash vectors stored without one are never searched,
+and a space never mixes the two. `handbook_reranker` optionally names a loopback `/rerank` model
+(`providers/rerank.py`) that orders the best handbook sections; without its answer the fused order
+stands. See `docs/TEAM_MEMORY.md`.
+
 `owner_ui` is an opt-in bounded macOS dialog adapter over `owner_input`, with explicit
 review, STOP and saved-review recovery. No listener or service is added; see
 `docs/decisions/native-owner-review.md`.

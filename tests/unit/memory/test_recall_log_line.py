@@ -194,3 +194,16 @@ async def test_recall_done_logs_error_on_an_unclassified_embed_failure(capsys):
     done = [entry for entry in logs if entry["event"] == "recall.done"]
     assert len(done) == 1
     assert done[0]["embed_outcome"] == "error"
+
+
+async def test_a_keyword_only_recall_embeds_nothing_and_says_so():
+    module = _module_with_failing_embedder(AssertionError("a keyword-only recall embedded"))
+
+    with capture_logs() as logs:
+        found = await module.recall(
+            MemoryQuery(user_id="u1", project="p", text="anything", top_k=5, keyword_only=True)
+        )
+
+    assert (found.memories, found.reason) == ([], "empty")
+    (entry,) = [entry for entry in logs if entry["event"] == "recall.done"]
+    assert (entry["embed_outcome"], entry["degraded"]) == (None, True)

@@ -54,6 +54,15 @@ class _FixtureHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def do_GET(self) -> None:
+        server = cast(_FixtureServer, self.server)
+        server.received.append((self.path, self.headers.get("Authorization"), {}))
+        payload = b'{"agent": "local", "spaces": []}'
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def log_message(self, *_args: object) -> None:
         pass
 
@@ -148,6 +157,48 @@ class TeamClientTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.remember("alpha", "a" * 65_536)
         self.assertEqual(self.server.received, [])
+
+    def test_a_slack_correction_and_past_recall_keep_the_routed_space(self) -> None:
+        context = VerifiedSlackContext("T1", "C1", "U1")
+        bridge = SlackMemoryBridge(
+            self.client, {("T1", "C1"): SlackSpaceRoute("alpha", frozenset({"U1"}))}
+        )
+        bridge.remember(context, "10 s", revises=["old"])
+        bridge.recall(context, "timeout", as_of="2026-12-01T00:00:00Z")
+        self.assertEqual(
+            [(path, body) for path, _, body in self.server.received],
+            [
+                ("/v1/spaces/alpha/remember", {"text": "10 s", "revises": ["old"]}),
+                (
+                    "/v1/spaces/alpha/recall",
+                    {"query": "timeout", "as_of": "2026-12-01T00:00:00Z"},
+                ),
+            ],
+        )
+
+    def test_cli_corrects_reads_the_past_and_lists_spaces(self) -> None:
+        def run(*args: str) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.run(
+                [sys.executable, "-m", "morgan_brain.team_client", *args],
+                env={**os.environ, "MORGAN_TEAM_URL": self.url, "MORGAN_TEAM_TOKEN": "token"},
+                input=b"text",
+                capture_output=True,
+                timeout=15,
+            )
+
+        run("--space", "alpha", "remember", "--revises", "a", "--revises", "b")
+        run("--space", "alpha", "recall", "--as-of", "2026-12-01T00:00:00Z")
+        listed = run("spaces")
+        self.assertEqual(json.loads(listed.stdout), {"agent": "local", "spaces": []})
+        self.assertEqual(run("recall").returncode, 2)
+        self.assertEqual(
+            [(path, body) for path, _, body in self.server.received],
+            [
+                ("/v1/spaces/alpha/remember", {"text": "text", "revises": ["a", "b"]}),
+                ("/v1/spaces/alpha/recall", {"query": "text", "as_of": "2026-12-01T00:00:00Z"}),
+                ("/v1/spaces", {}),
+            ],
+        )
 
     def test_local_cli_uses_env_and_stdin(self) -> None:
         result = subprocess.run(

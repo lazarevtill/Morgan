@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from morgan_brain.team_handbook import Chunk, HandbookIndex
+from morgan_brain.team_handbook import RRF_K, Chunk, HandbookIndex
 
 np = pytest.importorskip("numpy")
 pytest.importorskip("onnxruntime")
@@ -54,7 +54,7 @@ async def test_full_corpus_scoring_matches_service_on_small_corpus() -> None:
         semantic_ranks = RUNNER["positive_ranks"](np.asarray(matrix) @ vector, 0.2)
         for index, ranks in ((one, (lexical_ranks,)), (two, (lexical_ranks, semantic_ranks))):
             expected = [chunk["path"] for chunk in (await index.search(value, 10))["matches"]]
-            actual = [chunks[i].path for i in RUNNER["fused"](value, exact, *ranks)]
+            actual = [chunks[i].path for i in RUNNER["fused"](value, exact, *ranks, k=RRF_K)]
             assert actual == expected
 
 

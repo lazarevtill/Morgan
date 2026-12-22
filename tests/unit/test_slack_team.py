@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from morgan_brain.slack_team import read_routes, register_commands
+from morgan_brain.slack_team import _render_results, read_routes, register_commands
 from morgan_brain.team_client import (
     SlackMemoryAccessDenied,
     TeamMemoryRequestError,
@@ -362,3 +362,8 @@ def test_route_file_requires_integer_version(tmp_path: Path, version: object) ->
     )
     with pytest.raises(ValueError, match="Invalid Slack routes configuration"):
         read_routes(route_path)
+
+
+def test_a_recalled_note_shows_the_day_it_was_written() -> None:
+    row = {"text": "note", "agent": "a", "memory_id": "m", "effective_at": "2026-12-22T10:00:00Z"}
+    assert _render_results({"memories": [row]}) == ["1. Agent: a · 2026-12-22 · ID: m\nnote"]

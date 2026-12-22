@@ -193,6 +193,8 @@ class MemoryQuery(BaseModel):
     kinds: list[MemoryKind] | None = None
     include_superseded: bool = False
     effective_at: datetime | None = None
+    #: Rank by words alone: nothing is embedded, no vector is read, and no floor can judge.
+    keyword_only: bool = False
 
     @field_validator("effective_at")
     @classmethod

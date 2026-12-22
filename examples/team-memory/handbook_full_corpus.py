@@ -1,4 +1,4 @@
-"""Offline full-corpus BEIR retrieval; does not alter the team's 512-chunk service cap.
+"""Offline full-corpus BEIR retrieval; does not alter the team service's section limit.
 
 Uses a pinned local ONNX model. This is ranking evaluation, not a service load test.
 Optional dependencies: numpy, onnxruntime and tokenizers.
@@ -47,7 +47,7 @@ class Corpus:
         return sum(doc not in self.documents for labels in self.gold.values() for doc in labels)
 
 
-def load(dataset: str, path: Path) -> Corpus:
+def load(dataset: str, path: Path, split: str = "test") -> Corpus:
     with path.open("rb") as source:
         if hashlib.file_digest(source, "sha256").hexdigest() != ARCHIVES[dataset]:
             raise ValueError("Expected the pinned BEIR archive")
@@ -60,7 +60,7 @@ def load(dataset: str, path: Path) -> Corpus:
         with archive.open(f"{dataset}/queries.jsonl") as raw:
             queries = {str(row["_id"]): normalized(row["text"]) for row in map(json.loads, raw)}
         gold = defaultdict(dict)
-        with archive.open(f"{dataset}/qrels/test.tsv") as raw, io.TextIOWrapper(raw) as tsv:
+        with archive.open(f"{dataset}/qrels/{split}.tsv") as raw, io.TextIOWrapper(raw) as tsv:
             for row in csv.DictReader(tsv, delimiter="\t"):
                 relevance = int(row["score"])
                 if relevance > 0:
@@ -85,19 +85,24 @@ class OfflineLexical:
                 posts[term].append((index, count))
             for identifier in set(IDENTIFIER.findall(text.casefold())):
                 self.identifiers[identifier].append(index)
-        sizes = np.asarray(lengths, dtype=np.float64)
-        norms = 1.2 * (0.25 + 0.75 * sizes / (sizes.mean() or 1))
-        self.posts = {}
-        for term, occurrences in posts.items():
-            indices, counts = np.asarray(occurrences, dtype=np.intp).T
-            idf = math.log1p((self.size - len(indices) + 0.5) / (len(indices) + 0.5))
-            self.posts[term] = indices, idf * (2.2 * counts) / (counts + norms[indices])
+        self.lengths = np.asarray(lengths, dtype=np.float64)
+        self.counts = {term: np.asarray(rows, dtype=np.intp).T for term, rows in posts.items()}
+        self.posts = self.weights(1.2, 0.75)
 
-    def rank(self, query: str):
+    def weights(self, k1: float, b: float):
+        norms = k1 * ((1 - b) + b * self.lengths / (self.lengths.mean() or 1))
+        posts = {}
+        for term, (indices, counts) in self.counts.items():
+            idf = math.log1p((self.size - len(indices) + 0.5) / (len(indices) + 0.5))
+            posts[term] = indices, idf * ((k1 + 1) * counts) / (counts + norms[indices])
+        return posts
+
+    def rank(self, query: str, posts=None):
+        posts = self.posts if posts is None else posts
         scores = np.zeros(self.size, dtype=np.float64)
         exact = np.zeros(self.size, dtype=np.intp)
-        for term in sorted(set(_terms(query)) & self.posts.keys()):
-            indices, weights = self.posts[term]
+        for term in sorted(set(_terms(query)) & posts.keys()):
+            indices, weights = posts[term]
             scores[indices] += weights
         for key in set(IDENTIFIER.findall(query.casefold())):
             exact[self.identifiers.get(key, [])] += 1
@@ -109,10 +114,11 @@ def positive_ranks(scores, floor: float):
     return indices[np.argsort(-scores[indices], kind="stable")]
 
 
-def fused(query: str, exact, *ranks):
+def fused(query: str, exact, *ranks, k: int = 60):
+    # 60 reproduces the published measurement; the service fuses with team_handbook.RRF_K.
     scores = np.zeros(len(exact), dtype=np.float64)
     for indices in ranks:
-        scores[indices] += 1.0 / (61.0 + np.arange(len(indices)))
+        scores[indices] += 1.0 / (k + 1.0 + np.arange(len(indices)))
     allowed = (scores > 0) & (exact > 0) if IDENTIFIER.fullmatch(query.strip()) else scores > 0
     indices = np.flatnonzero(allowed)
     return indices[np.lexsort((indices, -scores[indices], -exact[indices]))[:K]]

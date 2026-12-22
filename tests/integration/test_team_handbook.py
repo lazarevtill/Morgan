@@ -18,7 +18,13 @@ from starlette.testclient import TestClient
 
 from morgan_brain.slack_team import _render_results
 from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app
-from morgan_brain.team_handbook import HandbookEmbedding, HandbookSource, load_handbooks
+from morgan_brain.team_handbook import (
+    MAX_CHUNKS,
+    MAX_FILES,
+    HandbookEmbedding,
+    HandbookSource,
+    load_handbooks,
+)
 
 
 def git(root: Path, *args: str) -> str:
@@ -403,19 +409,49 @@ def test_team_handbook_section_limit_from_pinned_git(
 ) -> None:
     endpoint, seen, _ = provider
     root, _ = handbook
-    for sections in (512, 513):
-        (root / "Guide.md").write_text(
-            "".join(f"# Section {i}\nBody.\n" for i in range(sections)), encoding="utf-8"
-        )
-        git(root, "add", "Guide.md")
+    # One file cannot hold the whole budget, so the count must run across files.
+    half = MAX_CHUNKS // 2
+    for sections in (MAX_CHUNKS, MAX_CHUNKS + 1):
+        for name, count in (("Guide.md", half), ("More.md", sections - half)):
+            (root / name).write_text(
+                "".join(f"# Section {i}\nBody.\n" for i in range(count)), encoding="utf-8"
+            )
+        git(root, "add", "Guide.md", "More.md")
         git(root, "commit", "-qm", f"Pin {sections} sections")
         cfg, env = configure(tmp_path, (root, git(root, "rev-parse", "HEAD")), endpoint)
-        if sections == 512:
+        body = json.loads(cfg.read_text(encoding="utf-8"))
+        body["handbooks"]["alpha"][0]["files"] = ["Guide.md", "More.md"]
+        cfg.write_text(json.dumps(body), encoding="utf-8")
+        if sections == MAX_CHUNKS:
             TeamMemory.from_file(cfg, env)
         else:
             with pytest.raises(ValueError, match="too many sections"):
                 TeamMemory.from_file(cfg, env)
     assert seen == []
+
+
+def test_team_handbook_file_limit_counts_every_space(
+    tmp_path: Path,
+    handbook: tuple[Path, str],
+    provider: tuple[str, list[str], list[int]],
+) -> None:
+    endpoint, _, _ = provider
+    root, _ = handbook
+    names = [f"Page{i}.md" for i in range(MAX_FILES)]
+    for name in names:
+        (root / name).write_text(f"# {name}\nBody.\n", encoding="utf-8")
+    git(root, "add", "--", ".")
+    git(root, "commit", "-qm", "Pin the largest file list")
+    cfg, env = configure(tmp_path, (root, git(root, "rev-parse", "HEAD")), endpoint)
+    body = json.loads(cfg.read_text(encoding="utf-8"))
+    source = body["handbooks"]["alpha"][0]
+    source["files"] = names
+    cfg.write_text(json.dumps(body), encoding="utf-8")
+    TeamMemory.from_file(cfg, env)
+    body["handbooks"]["beta"] = [source | {"files": ["Guide.md"]}]
+    cfg.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"between 1 and {MAX_FILES} total"):
+        TeamMemory.from_file(cfg, env)
 
 
 def test_duplicate_provider_rows_fall_back_without_hiding_notes(
@@ -443,3 +479,44 @@ def test_duplicate_provider_rows_fall_back_without_hiding_notes(
         assert result["handbook"]["mode"] == "lexical_only"
         assert result["handbook"]["matches"][0]["heading"] == "Restore"
         assert result["memories"][0]["memory_id"] == saved.json()["memory_id"]
+
+
+def test_a_slow_model_still_finishes_the_handbook_index(
+    tmp_path: Path, handbook: tuple[Path, str]
+) -> None:
+    """A tenth of a second a section: a busy CPU, not a broken model."""
+
+    class Slow(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            texts = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["input"]
+            time.sleep(0.1 * len(texts))
+            body = json.dumps(
+                {"data": [{"index": i, "embedding": [1, 0]} for i in range(len(texts))]}
+            ).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:  # The caller stopped waiting.
+                pass
+
+    root, _ = handbook
+    (root / "Guide.md").write_text(
+        "".join(f"# Section {i}\nBody.\n" for i in range(16)), encoding="utf-8"
+    )
+    git(root, "add", "Guide.md")
+    git(root, "commit", "-qm", "Pin 16 sections")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Slow) as model:
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        cfg, env = configure(
+            tmp_path,
+            (root, git(root, "rev-parse", "HEAD")),
+            f"http://127.0.0.1:{model.server_port}/v1",
+        )
+        with TestClient(build_team_app(TeamMemory.from_file(cfg, env))) as client:
+            found = client.post(
+                "/v1/spaces/alpha/recall", headers=headers(env, "R"), json={"query": "body"}
+            ).json()
+        model.shutdown()
+    assert found["handbook"]["mode"] == "hybrid"

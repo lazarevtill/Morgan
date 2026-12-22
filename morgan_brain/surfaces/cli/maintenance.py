@@ -27,7 +27,7 @@ from morgan_brain.memory.checked_embedder import CheckedEmbedder
 from morgan_brain.memory.store import spaces
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.providers.factory import build_embedder
-from morgan_brain.providers.wire import ProviderRefused, ProviderUnreachable
+from morgan_brain.providers.wire import ProviderRefused, ProviderReplyInvalid, ProviderUnreachable
 from morgan_brain.surfaces.cli.payloads import (
     embedding_space_to_dict,
     migration_plan_to_dict,
@@ -147,7 +147,7 @@ async def _check_the_space(settings: Settings) -> dict[str, Any] | None:
             return None
         try:
             await embedder.verify()
-        except (ProviderUnreachable, ProviderRefused) as exc:
+        except (ProviderUnreachable, ProviderRefused, ProviderReplyInvalid) as exc:
             return embedding_space_to_dict(before, fingerprint="unverified", reason=str(exc))
         after = spaces.active(conn) or before
         return embedding_space_to_dict(

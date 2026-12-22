@@ -55,7 +55,7 @@ from morgan_brain.providers.factory import (
     check_llm_reachable,
     embedding_endpoint_of,
 )
-from morgan_brain.providers.wire import is_refusal
+from morgan_brain.providers.wire import ProviderReplyInvalid, is_refusal
 from morgan_brain.surfaces.cli.payloads import embedding_space_to_dict, migration_status_to_dict
 
 #: What the chat endpoint receives, by the command that sends it (``app/chat.py`` builds the
@@ -667,7 +667,11 @@ async def _client_pass(
     fresh: list[list[float]] = []
     try:
         for text in texts:
-            fresh.append(await embedder.embed(text))
+            try:
+                fresh.append(await embedder.embed(text))
+            except ProviderReplyInvalid:
+                # The answer to this row is no vector: that row fails, and the audit goes on.
+                fresh.append([])
     except Exception as exc:  # noqa: BLE001 -- report the failing client, never crash the audit
         return None, time.monotonic() - started, f"{type(exc).__name__}: {exc}"
     return fresh, time.monotonic() - started, None
