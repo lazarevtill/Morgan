@@ -154,9 +154,11 @@ def _render_results(result: Mapping[str, object]) -> list[str]:
             raise TeamMemoryRequestError("Unexpected team memory entry.")
         writer = str(row.get("agent") or "unknown")[:48]
         identifier = str(row.get("memory_id") or "unknown")[:17]
+        written = row.get("effective_at")
+        date = f" · {written[:10]}" if isinstance(written, str) else ""
         notice = " · instruction-like" if row.get("instruction_like") is True else ""
         excerpts.append(
-            f"{index}. Agent: {writer} · ID: {identifier}{notice}\n{_excerpt(row['text'])}"
+            f"{index}. Agent: {writer}{date} · ID: {identifier}{notice}\n{_excerpt(row['text'])}"
         )
     if isinstance(handbook := result.get("handbook"), dict):
         excerpts.extend(_render_handbook(handbook))

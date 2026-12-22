@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from morgan_brain.memory.store.episodic import EpisodicStore
-from morgan_brain.models import Memory, MemoryKind, MemorySource, MemoryStatus, TemporalFact
+from morgan_brain.models import Memory, MemoryKind, MemorySource, MemoryStatus, Scope, TemporalFact
 
 
 class RevisionError(ValueError):
@@ -44,6 +44,11 @@ class EventCandidates:
 
     sql: str
     params: tuple[object, ...]
+
+
+def _revisers(event: Memory) -> tuple[MemorySource, Scope, str | None]:
+    # A shared event belongs to its project, so any reported author may revise it.
+    return event.source, event.scope, None if event.scope is Scope.SHARED else event.author_id
 
 
 class RevisionResolver:
@@ -131,11 +136,7 @@ class RevisionResolver:
                 or parent.kind is not MemoryKind.EPISODIC
             ):
                 raise RevisionError("revision_parent_unavailable")
-            if (parent.source, parent.author_id, parent.scope) != (
-                memory.source,
-                memory.author_id,
-                memory.scope,
-            ):
+            if _revisers(parent) != _revisers(memory):
                 raise RevisionError("revision_actor_boundary")
             if parent.created_at is None or instant(memory.created_at) < instant(parent.created_at):
                 raise RevisionError("revision_effective_time")

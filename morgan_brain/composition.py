@@ -247,7 +247,13 @@ def _require_the_space_width(conn: sqlite3.Connection, settings: Settings) -> No
         raise RuntimeError(mismatch)
 
 
-def build_memory_context(settings: Settings, *, budget: Budget = "interactive") -> MemoryContext:
+def build_memory_context(
+    settings: Settings,
+    *,
+    budget: Budget = "interactive",
+    trust_env: bool = True,
+    max_response_bytes: int | None = None,
+) -> MemoryContext:
     """Open the database and wire the memory core over it. Nothing is embedded.
 
     A writable database with no active embedding space is given the settings' model and
@@ -256,14 +262,21 @@ def build_memory_context(settings: Settings, *, budget: Budget = "interactive") 
     refused here, from the database alone. The model is asked only when something is
     embedded, and its first request carries the space's check (``CheckedEmbedder``). *budget*
     is how long a failing embedding call keeps retrying: ``import`` for ``morgan import``,
-    ``interactive`` for everything else.
+    ``interactive`` for everything else. *trust_env* and *max_response_bytes* go to the
+    embedder: whether it follows the environment's proxies, and the largest reply it reads.
     """
     path = sqlite_path(settings.temporal_db_url)
     if path != ":memory:":
         pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = open_db(path, busy_timeout_ms=settings.db_busy_timeout_ms)
     try:
-        embedder = build_embedder(settings, conn=conn, budget=budget)
+        embedder = build_embedder(
+            settings,
+            conn=conn,
+            budget=budget,
+            trust_env=trust_env,
+            max_response_bytes=max_response_bytes,
+        )
         module = build_memory_module(
             conn,
             embedder=embedder,

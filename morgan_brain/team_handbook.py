@@ -19,13 +19,21 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from morgan_brain.memory.credentials import CredentialRefused, refuse_credentials
 from morgan_brain.memory.embedder import Embedder
+from morgan_brain.providers.rerank import LocalReranker
 from morgan_brain.providers.wire import ProviderRefused, ProviderUnreachable
 
 MAX_FILE = 64 * 1024
-MAX_CHUNKS = 512
+# Totals over all spaces: ranking and vectors stay in this process's CPU time and RAM.
+MAX_FILES = 256
+MAX_CHUNKS = 4096
 CHUNK_CHARS = 1200
 SEMANTIC_DEADLINE = 4.0
+# Measured against 60 in docs/measurements/2026-12-22-handbook-retrieval-tuning.md.
+RRF_K = 10
 SEMANTIC_COOLDOWN = 5.0
+RERANKED = 20
+# Reranking helped short questions and hurt whole-paragraph queries (ArguAna).
+RERANK_QUERY_CHARS = 300
 REF = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 DOC_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.md")
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
@@ -41,7 +49,7 @@ class HandbookSource(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")
     checkout: str = Field(max_length=4096)
     commit: str = Field(max_length=64)
-    files: list[str] = Field(min_length=1, max_length=32)
+    files: list[str] = Field(min_length=1, max_length=MAX_FILES)
 
 
 class HandbookEmbedding(BaseModel):
@@ -283,14 +291,21 @@ def _ranks(scores: list[float], threshold: float) -> list[int]:
 class HandbookIndex:
     """A per-space read-only snapshot; vectors are not persisted across restarts."""
 
-    def __init__(self, chunks: tuple[Chunk, ...], embedder: Embedder) -> None:
+    def __init__(
+        self,
+        chunks: tuple[Chunk, ...],
+        embedder: Embedder,
+        reranker: LocalReranker | None = None,
+    ) -> None:
         self._chunks = chunks
+        self._reranker = reranker
         self._vectors: tuple[tuple[float, ...], ...] | None = None
         self._pending_vectors: list[tuple[float, ...]] = []
         self._lexical = _LexicalIndex(chunks)
         self._embedder = embedder
         self._operation = asyncio.Lock()
         self._retry_after = 0.0
+        self._preparing: asyncio.Task[None] | None = None
 
     async def prepare(self) -> None:
         if self._vectors is not None:
@@ -302,6 +317,17 @@ class HandbookIndex:
         except (LookupError, TypeError, ValueError, RecursionError):
             self._pending_vectors.clear()
             raise
+
+    async def _prepare_past_the_deadline(self) -> None:
+        """Wait for the index, and let it finish in the background if the caller cannot."""
+        self._preparing = asyncio.create_task(self.prepare())
+        self._preparing.add_done_callback(self._preparation_ended)
+        await asyncio.shield(self._preparing)
+
+    def _preparation_ended(self, task: asyncio.Task[None]) -> None:
+        self._preparing = None
+        if not task.cancelled() and task.exception() is not None:
+            self._retry_after = monotonic() + SEMANTIC_COOLDOWN
 
     async def _prepare_batches(self) -> None:
         pending = self._pending_vectors
@@ -329,17 +355,29 @@ class HandbookIndex:
         scores: dict[int, float] = {}
         for ranking in (lexical, semantic or []):
             for rank, index in enumerate(ranking, 1):
-                scores[index] = scores.get(index, 0) + 1 / (60 + rank)
+                scores[index] = scores.get(index, 0) + 1 / (RRF_K + rank)
         # A bare incident key is a lookup, not a request for similar incidents.
         if IDENTIFIER.fullmatch(query.strip()):
             scores = {i: score for i, score in scores.items() if exact[i]}
-        hits = sorted(scores, key=lambda i: (-exact[i], -scores[i], i))[:limit]
-        return {"mode": mode, "matches": [self._chunks[i].payload() for i in hits]}
+        hits = sorted(scores, key=lambda i: (-exact[i], -scores[i], i))
+        result: dict[str, object] = {"mode": mode}
+        if self._reranker is not None:
+            # No embedding means the model is down or the query must not reach one.
+            order = None
+            short = len(query) <= RERANK_QUERY_CHARS
+            if semantic is not None and short and len(hits) > 1:
+                top = hits[:RERANKED]
+                order = await self._reranker.order(query, [self._chunks[i].searchable for i in top])
+                if order is not None:
+                    # A named incident key still outranks anything the model prefers.
+                    hits = sorted((top[i] for i in order), key=lambda i: -exact[i])
+            result["reranked"] = order is not None
+        return result | {"matches": [self._chunks[i].payload() for i in hits[:limit]]}
 
     async def _optional_semantic(self, query: str, *, prepare_if_needed: bool) -> list[int] | None:
         # A concurrent requester must not queue behind the model. All callers share
         # this event loop; there is no await between the check and uncontended acquire.
-        if self._operation.locked() or monotonic() < self._retry_after:
+        if self._operation.locked() or self._preparing or monotonic() < self._retry_after:
             return None
         if self._vectors is None and not prepare_if_needed:
             return None
@@ -351,7 +389,7 @@ class HandbookIndex:
             try:
                 async with asyncio.timeout(SEMANTIC_DEADLINE):
                     if self._vectors is None:
-                        await self.prepare()
+                        await self._prepare_past_the_deadline()
                     return await self._semantic(query)
             except (
                 ProviderRefused,

@@ -86,31 +86,53 @@ class TeamMemoryClient:
         self._opener = build_opener(ProxyHandler({}), _NoRedirects())
 
     def remember(
-        self, space: str, text: str, *, request_id: str | None = None
+        self,
+        space: str,
+        text: str,
+        *,
+        request_id: str | None = None,
+        revises: Sequence[str] = (),
     ) -> dict[str, object]:
-        """Add text to an explicitly named space with the configured agent identity."""
+        """Add text to an explicitly named space with the configured agent identity.
+
+        *revises* names notes of the space that the text replaces in later recalls.
+        """
         body: dict[str, object] = {"text": text}
         if request_id is not None:
             body["request_id"] = request_id
-        return self._request(space, "remember", body)
+        if revises:
+            body["revises"] = list(revises)
+        return self._request(f"/{_space_id(space)}/remember", body)
 
-    def recall(self, space: str, query: str, *, limit: int | None = None) -> dict[str, object]:
-        """Search only the explicitly named space."""
+    def recall(
+        self, space: str, query: str, *, limit: int | None = None, as_of: str | None = None
+    ) -> dict[str, object]:
+        """Search only the explicitly named space, optionally as it stood at an ISO time."""
         body: dict[str, object] = {"query": query}
         if limit is not None:
             body["limit"] = limit
-        return self._request(space, "recall", body)
+        if as_of is not None:
+            body["as_of"] = as_of
+        return self._request(f"/{_space_id(space)}/recall", body)
 
-    def _request(self, space: str, operation: str, payload: dict[str, object]) -> dict[str, object]:
-        body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        if len(body) > _MAX_BODY:
+    def spaces(self) -> dict[str, object]:
+        """List the spaces this agent may use and what it may do in each."""
+        return self._request("", None)
+
+    def _request(self, path: str, payload: dict[str, object] | None) -> dict[str, object]:
+        body = (
+            None
+            if payload is None
+            else json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        )
+        if body is not None and len(body) > _MAX_BODY:
             raise ValueError("Team memory request is too large.")
-        url = f"{self._base_url}/v1/spaces/{_space_id(space)}/{operation}"
+        url = f"{self._base_url}/v1/spaces{path}"
         # _server_url allows HTTPS and explicit developer loopback HTTP only.
         req = Request(  # noqa: S310
             url,
             data=body,
-            method="POST",
+            method="GET" if body is None else "POST",
             headers={
                 "Accept": "application/json",
                 "Authorization": f"Bearer {self._token}",
@@ -190,14 +212,26 @@ class SlackMemoryBridge:
         return route.space
 
     def remember(
-        self, context: VerifiedSlackContext, text: str, *, request_id: str | None = None
+        self,
+        context: VerifiedSlackContext,
+        text: str,
+        *,
+        request_id: str | None = None,
+        revises: Sequence[str] = (),
     ) -> dict[str, object]:
-        return self._client.remember(self._space(context), text, request_id=request_id)
+        return self._client.remember(
+            self._space(context), text, request_id=request_id, revises=revises
+        )
 
     def recall(
-        self, context: VerifiedSlackContext, query: str, *, limit: int | None = None
+        self,
+        context: VerifiedSlackContext,
+        query: str,
+        *,
+        limit: int | None = None,
+        as_of: str | None = None,
     ) -> dict[str, object]:
-        return self._client.recall(self._space(context), query, limit=limit)
+        return self._client.recall(self._space(context), query, limit=limit, as_of=as_of)
 
 
 def _read_cli_input() -> str:
@@ -215,24 +249,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Access Morgan team memory (MORGAN_TEAM_URL and MORGAN_TEAM_TOKEN)."
     )
-    parser.add_argument("--space", required=True)
+    parser.add_argument("--space", help="required by remember and recall")
     actions = parser.add_subparsers(dest="action", required=True)
     remember = actions.add_parser("remember")
     remember.add_argument("--request-id")
+    remember.add_argument(
+        "--revises", action="append", default=[], metavar="MEMORY_ID", help="repeatable"
+    )
     recall = actions.add_parser("recall")
     recall.add_argument("--limit", type=int)
+    recall.add_argument("--as-of", metavar="ISO_TIME")
+    actions.add_parser("spaces")
     args = parser.parse_args(argv)
+    if args.space is None and args.action != "spaces":
+        parser.error("--space is required")
 
     try:
         client = TeamMemoryClient(
             os.environ.get("MORGAN_TEAM_URL", ""), os.environ.get("MORGAN_TEAM_TOKEN", "")
         )
-        value = _read_cli_input()
-        result = (
-            client.remember(args.space, value, request_id=args.request_id)
-            if args.action == "remember"
-            else client.recall(args.space, value, limit=args.limit)
-        )
+        if args.action == "spaces":
+            result = client.spaces()
+        elif args.action == "remember":
+            result = client.remember(
+                args.space, _read_cli_input(), request_id=args.request_id, revises=args.revises
+            )
+        else:
+            result = client.recall(
+                args.space, _read_cli_input(), limit=args.limit, as_of=args.as_of
+            )
     except (ValueError, TeamMemoryRequestError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

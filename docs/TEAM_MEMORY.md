@@ -103,11 +103,12 @@ All data and keys from this demo are disposable; it does not connect to Slack.
 
 | Operation | Route | Input |
 | --- | --- | --- |
-| Remember | `POST /v1/spaces/{space}/remember` | `{"text":"…","request_id":"optional-stable-id"}` |
-| Recall | `POST /v1/spaces/{space}/recall` | `{"query":"…","limit":5}` |
+| List spaces | `GET /v1/spaces` | none; returns the caller's spaces and permissions |
+| Remember | `POST /v1/spaces/{space}/remember` | `{"text":"…","request_id":"optional-stable-id","revises":["memory-id"]}` |
+| Recall | `POST /v1/spaces/{space}/recall` | `{"query":"…","limit":5,"as_of":"2026-12-01T00:00:00Z"}` |
 
-Both use a per-agent bearer credential. JSON must be UTF-8 and no larger than
-64 KiB on the wire; prefer raw UTF-8 over escaping every non-ASCII character.
+`revises` and `as_of` are optional. All use a per-agent bearer credential. JSON must be UTF-8 and
+no larger than 64 KiB on the wire; prefer raw UTF-8 over escaping every non-ASCII character.
 `request_id` makes write delivery
 idempotent per space and authenticated agent: same text returns the same ID;
 different text with the same ID returns 409 and leaves the first record intact.
@@ -120,14 +121,66 @@ search, public access, delete/forget, model execution, or policy-modification
 endpoint. An operator changes grants or revokes a token by editing the deployment
 config/secrets and restarting the server.
 
-Team memory uses Morgan's retrieval core with the built-in deterministic
-embedding backend and text index. It requires no LLM or external embedding
-provider and never imports personal memory. Results are retrieved notes, not
-validated facts or agent instructions; the requester must check the source and
-should treat every note as untrusted input. The workspaces are isolated at the
+Without `note_embedding`, team memory ranks notes with Morgan's text index alone:
+it matches exact words, not meaning or other forms of a word, and needs no model.
+A query that shares no word with any note returns none. It never imports personal memory.
+Results are retrieved notes, not validated facts or agent instructions; the requester must check
+the source and should treat every note as untrusted input. The workspaces are isolated at the
 service/application level and kept in separate SQLite files, not isolated from
 the host administrator or the process owner. Do not use one service for parties
 that require independent administrator or runtime boundaries.
+
+## Correct a note
+
+Send `revises` with the IDs of the notes the new text replaces (at most eight).
+Later recalls return the correction instead of them. Every recalled note carries
+`effective_at`, the time it was written, and `revises`; Slack shows the date.
+Recall with `as_of`, an ISO time with a zone, returns the notes
+in force at that moment. Nothing is deleted.
+
+```sh
+printf '%s' 'Timeout is now 10 seconds' | \
+  morgan-team-client --space platform remember --revises MEMORY_ID
+printf '%s' 'timeout' | \
+  morgan-team-client --space platform recall --as-of 2026-12-01T00:00:00Z
+morgan-team-client spaces
+```
+
+Any agent with write permission may correct any note of that space; the
+correction records its own writer. If two agents correct the same note, recall
+returns both until a correction names both. A note of another space, or an
+unknown ID, returns 409 `revision_refused` with a reason. The server infers no
+correction from text: the caller names it. Notes written by a server
+without `revises` support have no recorded source and cannot be corrected.
+Python callers use the same arguments on `TeamMemoryClient` and
+`SlackMemoryBridge`; the `/morgan-remember` command does not accept them.
+
+## Optional: search notes by meaning
+
+```json
+{
+  "note_embedding": {
+    "endpoint": "http://127.0.0.1:8082/v1",
+    "model": "local-embedding-model",
+    "dimension": 384
+  }
+}
+```
+
+The model is an OpenAI-compatible embedding server on loopback that the operator
+starts; `dimension` is its vector width. It receives every note and every
+authorized query, never a team token. Morgan adds no query or document prefix, so
+a model that requires them loses quality.
+
+- Enable it with a new data directory. A space that holds hash vectors, or
+  vectors of another model or width, returns 503 `embedding_space_mismatch` for
+  reads and writes and is left unchanged. Morgan does not re-embed a space.
+- While the model is unavailable, reads rank by words alone, and for a few
+  seconds after a failure they do not ask the model again. `mode` in the recall
+  response is `hybrid` or `lexical_only`; it is absent without `note_embedding`.
+  Writes return 503 `embedding_unavailable` and store nothing.
+- A request holds its space while its text is embedded: at most about two seconds
+  for a read and six for a write.
 
 ## Storage budget and availability
 
@@ -197,7 +250,10 @@ with a model name that matches its API. The app does not start the model server.
   Markdown file is read from the commit, not the checkout's working tree.
   There is no clone, fetch, hook, link following, or repo modification.
   Symlinks, LFS pointers, missing files and invalid UTF-8 are rejected.
-  Limit: 32 explicitly listed files, 64 KiB each, and 512 chunks in total.
+  Limit: 256 explicitly listed files, 64 KiB each, and 4,096 sections, in total
+  over all spaces. The configuration file itself may be at most 64 KiB. At the
+  section limit a 384-wide model takes about 100 MB of RAM and 30 ms of ranking
+  per question; vector memory grows with the model's width.
   To refresh or remove content, update the file list or commit and restart
   the service. Invalid inputs fail startup rather than quietly replacing a
   valid source with an empty index. Vectors are held in RAM and rebuilt.
@@ -217,13 +273,26 @@ with a model name that matches its API. The app does not start the model server.
   The optional provider must return uncompressed JSON (at most 2 MiB per
   response), with one distinct input index per requested vector. Invalid
   responses fall back to lexical retrieval without hiding ordinary notes.
-  Large snapshots may finish their index over several requests; partially
+  A large snapshot finishes its index in the background after the recall that
+  started it has returned; until then recalls are `lexical_only`, and partially
   prepared vectors are never searched. Restart when replacing a model or its
   weights, even if its name is unchanged.
+- `handbook_reranker` is optional: `{"endpoint": "http://127.0.0.1:8083/v1",
+  "model": "local-reranker"}`, a loopback server with the common `/rerank` API
+  (`query`, `documents` in; `results` with `index` and `relevance_score` out).
+  It receives the question and the 20 best sections of the fused list and
+  decides their order; a section naming an incident key from the question stays
+  first. One request runs at a time and recall waits at most three seconds. A
+  slow, invalid or unavailable reranker leaves the fused order, and is not asked
+  again for five seconds. A question that does not go to the embedding model
+  does not go to the reranker either, nor does one longer than 300 characters:
+  reranking helped short questions and hurt whole-paragraph queries. It never reorders `memories`.
+  `examples/team-memory/onnx_rerank_server.py` is a reference server.
 - The existing recall response gains a `handbook` field only for configured
   spaces. Its `matches` are ranked by fusing BM25 and cosine
   similarity. An exact incident key such as `OPS-142` outranks approximate
   matches; a query consisting only of a key returns that key or nothing.
+  With a reranker configured, `reranked` says whether it ordered this answer.
   `mode` is `hybrid` or `lexical_only` (when embeddings are not
   available or a query cannot safely go to the model). Agent-written
   `memories` stay separate and unchanged; their prior ranking is unaffected.

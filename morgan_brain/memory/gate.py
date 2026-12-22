@@ -63,8 +63,8 @@ class ForgetReport:
 #: (abstained). ``declined``: the relevance floor judged that nothing stood out above the
 #: background (abstained). ``too_few_to_judge``: fewer than ``floor.MIN_RESULTS_TO_JUDGE``
 #: vector hits, returned unjudged. ``no_floor``: returned, and no floor is configured.
-#: ``keyword_only``: reserved for a fallback when embeddings are down, which is not built;
-#: nothing emits it. ``None`` on the outcome: the floor judged the query and it answered.
+#: ``keyword_only``: returned on words alone, because the caller asked for that. ``None`` on the
+#: outcome: the floor judged the query and it answered.
 RecallReason = Literal["empty", "declined", "too_few_to_judge", "no_floor", "keyword_only"]
 
 

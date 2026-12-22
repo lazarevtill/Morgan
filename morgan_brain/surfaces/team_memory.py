@@ -12,31 +12,53 @@ import secrets
 import sqlite3
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Literal
+from time import monotonic
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 import structlog
 import uvicorn
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    ValidationError,
+)
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
 from starlette.applications import Starlette
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from morgan_brain.composition import build_memory_context
+from morgan_brain.composition import MemoryContext, build_memory_context
 from morgan_brain.config import Settings
 from morgan_brain.logging_setup import configure_logging
 from morgan_brain.memory.credentials import CredentialRefused
+from morgan_brain.memory.embedder import Embedder
+from morgan_brain.memory.revisions import RevisionError
+from morgan_brain.memory.store import spaces as embedding_spaces
 from morgan_brain.memory.store.episodic import EventIdentityConflict
-from morgan_brain.models import Memory, MemoryQuery, OriginKind, Scope
+from morgan_brain.memory.store.vectors import declared_width
+from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind, Scope
 from morgan_brain.providers.factory import build_embedder
+from morgan_brain.providers.rerank import LocalReranker
+from morgan_brain.providers.wire import (
+    EmbeddingSpaceMismatch,
+    ProviderRefused,
+    ProviderUnreachable,
+)
 from morgan_brain.team_handbook import (
     MAX_CHUNKS,
+    MAX_FILES,
+    SEMANTIC_COOLDOWN,
+    SEMANTIC_DEADLINE,
     HandbookEmbedding,
     HandbookIndex,
     HandbookSource,
@@ -48,6 +70,7 @@ SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
 TOKEN_ENV = re.compile(r"MORGAN_TEAM_KEY_[A-Z][A-Z0-9_]{0,70}")
 MAX_BODY = 65536
+MAX_EMBEDDING_RESPONSE = 2 * 1024 * 1024
 # SQLite PRAGMA setters do not take bind parameters. Select a fixed statement
 # from the supported budget presets; never interpolate config values into SQL.
 _PAGE_LIMITS = {
@@ -91,6 +114,10 @@ class _AgentConfig(_Strict):
     grants: dict[str, list[Permission]] = Field(min_length=1, max_length=128)
 
 
+class _NoteEmbedding(HandbookEmbedding):
+    dimension: int = Field(ge=1, le=4096)
+
+
 class _Config(_Strict):
     version: Literal[1]
     data_dir: str
@@ -99,16 +126,30 @@ class _Config(_Strict):
     agents: dict[str, _AgentConfig] = Field(min_length=1, max_length=256)
     handbooks: dict[str, list[HandbookSource]] = Field(default_factory=dict, max_length=16)
     handbook_embedding: HandbookEmbedding | None = None
+    handbook_reranker: HandbookEmbedding | None = None
+    note_embedding: _NoteEmbedding | None = None
 
 
 class _Remember(_Strict):
     text: str = Field(min_length=1, max_length=16000)
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    revises: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]] = Field(
+        default_factory=list, max_length=8
+    )
 
 
 class _Recall(_Strict):
     query: str = Field(min_length=1, max_length=4000)
     limit: int = Field(default=5, ge=1, le=20)
+    as_of: str | None = Field(default=None, max_length=64)
+
+    def cutoff(self) -> datetime | None:
+        if self.as_of is None:
+            return None
+        value = datetime.fromisoformat(self.as_of)
+        if value.utcoffset() is None:
+            raise ValueError("as_of needs a time zone")
+        return value
 
 
 class _StoreSettings(Settings):
@@ -220,6 +261,32 @@ class _SpaceCapacity(ValueError):
     pass
 
 
+class _EmbeddingMode(ValueError):
+    """The space's stored vectors were not written by the configured kind of embedding."""
+
+
+def _require_embedding_mode(path: Path, *, dimension: int | None) -> None:
+    """Keep vectors of different origin apart. *dimension* is the model's, None for hash.
+
+    A model registers its space before it writes and the hash backend registers none, so notes
+    without a registered space hold hash vectors. A swap at the same width is caught later, by
+    the space's fingerprint.
+    """
+    with contextlib.closing(sqlite3.connect(path, timeout=0.1)) as conn:
+        conn.row_factory = sqlite3.Row
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema")}
+        space = embedding_spaces.active(conn) if "embedding_spaces" in tables else None
+        if dimension is None:
+            fits = space is None
+        elif space is not None:
+            fits = space.dims == dimension
+        else:
+            notes = "memories" in tables and conn.execute("SELECT 1 FROM memories").fetchone()
+            fits = not notes and declared_width(conn, table_name="vec_items") in (None, dimension)
+    if not fits:
+        raise _EmbeddingMode("The space holds vectors of another embedding backend")
+
+
 def _limit_database(conn: sqlite3.Connection, pages: int) -> None:
     # SQLite never lowers max_page_count below the size of an existing database.
     # In that case reject writes rather than silently accepting the larger ceiling.
@@ -232,6 +299,8 @@ def _limit_database(conn: sqlite3.Connection, pages: int) -> None:
 def _handbook_indexes(config: _Config, spaces: frozenset[str]) -> dict[str, HandbookIndex]:
     if not config.handbooks.keys() <= spaces:
         raise ValueError("Handbooks must be assigned to an existing space")
+    if config.handbook_reranker is not None and not config.handbooks:
+        raise ValueError("A handbook reranker needs handbook sources")
     if not config.handbooks and config.handbook_embedding is None:
         return {}
     if not config.handbooks or config.handbook_embedding is None:
@@ -239,22 +308,14 @@ def _handbook_indexes(config: _Config, spaces: frozenset[str]) -> dict[str, Hand
     if (
         any(not sources for sources in config.handbooks.values())
         or sum(len(source.files) for sources in config.handbooks.values() for source in sources)
-        > 32
+        > MAX_FILES
     ):
-        raise ValueError("Configure between 1 and 32 total handbook files")
-    model = config.handbook_embedding
-    embedder = build_embedder(
-        _StoreSettings(
-            embedding_backend="provider",
-            embedding_endpoint=model.local_endpoint(),
-            embedding_model=model.model,
-            embedding_timeout_seconds=1.25,
-            embedding_retry_budget_seconds=2,
-            embedding_unreachable_budget_seconds=0.5,
-            embedding_retry_backoff_seconds=0.1,
-        ),
-        trust_env=False,
-        max_response_bytes=2 * 1024 * 1024,
+        raise ValueError(f"Configure between 1 and {MAX_FILES} total handbook files")
+    embedder = _handbook_embedder(config.handbook_embedding)
+    reranker = (
+        LocalReranker(config.handbook_reranker.local_endpoint(), config.handbook_reranker.model)
+        if config.handbook_reranker is not None
+        else None
     )
     indexes = {}
     total = 0
@@ -263,8 +324,41 @@ def _handbook_indexes(config: _Config, spaces: frozenset[str]) -> dict[str, Hand
         total += len(chunks)
         if total > MAX_CHUNKS or not chunks:
             raise ValueError("Handbook snapshot is empty or exceeds the total section limit")
-        indexes[space] = HandbookIndex(chunks, embedder)
+        indexes[space] = HandbookIndex(chunks, embedder, reranker)
     return indexes
+
+
+def _handbook_embedder(model: HandbookEmbedding) -> Embedder:
+    return build_embedder(
+        _StoreSettings(
+            embedding_backend="provider",
+            embedding_endpoint=model.local_endpoint(),
+            embedding_model=model.model,
+            # A busy CPU needs seconds for a batch of sections. One that never fits in an attempt
+            # would leave the index unbuilt for good.
+            embedding_timeout_seconds=SEMANTIC_DEADLINE,
+            embedding_retry_budget_seconds=SEMANTIC_DEADLINE,
+            embedding_unreachable_budget_seconds=0.5,
+            embedding_retry_backoff_seconds=0.1,
+        ),
+        trust_env=False,
+        max_response_bytes=MAX_EMBEDDING_RESPONSE,
+    )
+
+
+def _note_model_settings(model: _NoteEmbedding, *, reading: bool) -> dict[str, Any]:
+    return {
+        "embedding_backend": "provider",
+        "embedding_endpoint": model.local_endpoint(),
+        "embedding_model": model.model,
+        "embedding_dim": model.dimension,
+        # The space is locked while its text is embedded. A read has keywords to fall back
+        # on, so it waits less.
+        "embedding_timeout_seconds": 1.25 if reading else 5,
+        "embedding_retry_budget_seconds": 2 if reading else 6,
+        "embedding_unreachable_budget_seconds": 0.5 if reading else 1,
+        "embedding_retry_backoff_seconds": 0.1 if reading else 0.2,
+    }
 
 
 class TeamMemory:
@@ -276,12 +370,15 @@ class TeamMemory:
         *,
         page_budget: int,
         handbooks: Mapping[str, HandbookIndex] | None = None,
+        note_embedding: _NoteEmbedding | None = None,
     ) -> None:
         self.root = root
         self.spaces = spaces
         self._agents = agents
         self._page_budget = page_budget
         self._handbooks = dict(handbooks or {})
+        self._note_embedding = note_embedding
+        self._note_model_retry_after = 0.0
 
     @classmethod
     def from_file(cls, path: Path, env: Mapping[str, str]) -> TeamMemory:
@@ -321,6 +418,8 @@ class TeamMemory:
                 )
             )
         handbooks = _handbook_indexes(config, spaces)
+        if config.note_embedding is not None:
+            config.note_embedding.local_endpoint()
         _team_root(root)
         return cls(
             root,
@@ -328,6 +427,7 @@ class TeamMemory:
             tuple(agents),
             page_budget=config.max_db_pages_per_space,
             handbooks=handbooks,
+            note_embedding=config.note_embedding,
         )
 
     def principal(self, header: str) -> _Agent | None:
@@ -341,7 +441,7 @@ class TeamMemory:
                 found = agent
         return found
 
-    def _store_settings(self, space: str) -> Settings:
+    def _store_settings(self, space: str, *, reading: bool) -> Settings:
         if space not in self.spaces:
             raise ValueError("Unknown team space")
         data_dir = self.root / space
@@ -362,29 +462,58 @@ class TeamMemory:
             with contextlib.suppress(FileNotFoundError):  # SQLite may checkpoint concurrently.
                 _private_file(sidecar)
         _bind_database(database, space)
+        model = self._note_embedding
+        _require_embedding_mode(database, dimension=model.dimension if model else None)
+        embedding: dict[str, Any] = (
+            {"embedding_backend": "hash"}
+            if model is None
+            else _note_model_settings(model, reading=reading)
+        )
         return _StoreSettings(
             owner_user_id="team",
             data_dir=str(data_dir),
-            embedding_backend="hash",
             db_busy_timeout_ms=100,
+            **embedding,
+        )
+
+    def _open(self, space: str, *, reading: bool) -> MemoryContext:
+        return build_memory_context(
+            self._store_settings(space, reading=reading),
+            trust_env=False,
+            max_response_bytes=MAX_EMBEDDING_RESPONSE,
         )
 
     async def remember(
-        self, space: str, text: str, *, agent: str, request_id: str | None
+        self,
+        space: str,
+        text: str,
+        *,
+        agent: str,
+        request_id: str | None,
+        revises: Sequence[str] = (),
     ) -> dict[str, Any]:
         identity = (
             "team-" + sha256(f"{space}\0{agent}\0{request_id}".encode()).hexdigest()
             if request_id is not None
             else uuid4().hex
         )
-        ctx = build_memory_context(self._store_settings(space))
+        ctx = self._open(space, reading=False)
         try:
+            # A retry carries a new clock reading, so it is recognised before one is taken.
+            stored = await ctx.gate.get(identity, user_id="team")
+            if stored is not None:
+                if (stored.content, stored.revises_event_ids) != (text, sorted(revises)):
+                    raise EventIdentityConflict(["content"])
+                return {"space": space, "memory_id": identity}
             _limit_database(ctx.conn, self._page_budget)
             memory_id = await ctx.gate.store(
                 Memory(
                     user_id="team",
                     project=space,
                     content=text,
+                    source=MemorySource.USER_STATED,
+                    created_at=datetime.now(UTC),
+                    revises_event_ids=list(revises),
                     author_id=agent,
                     origin_kind=OriginKind.REMEMBER,
                     client=agent,
@@ -401,17 +530,27 @@ class TeamMemory:
             ctx.conn.close()
         return {"space": space, "memory_id": memory_id}
 
-    async def recall(self, space: str, query: str, *, limit: int) -> dict[str, Any]:
-        ctx = build_memory_context(self._store_settings(space))
+    async def recall(
+        self, space: str, query: str, *, limit: int, as_of: datetime | None = None
+    ) -> dict[str, Any]:
+        # Hash vectors carry no meaning, so without a model they would only displace the words.
+        request = MemoryQuery(
+            user_id="team",
+            project=space,
+            text=query,
+            top_k=limit,
+            effective_at=as_of,
+            keyword_only=self._note_embedding is None or monotonic() < self._note_model_retry_after,
+        )
+        ctx = self._open(space, reading=True)
         try:
-            result = await ctx.gate.recall(
-                MemoryQuery(
-                    user_id="team",
-                    project=space,
-                    text=query,
-                    top_k=limit,
-                )
-            )
+            try:
+                result = await ctx.gate.recall(request)
+            except (ProviderUnreachable, ProviderRefused) as exc:
+                log.warning("team-memory.recall-by-keywords", error_type=type(exc).__name__)
+                self._note_model_retry_after = monotonic() + SEMANTIC_COOLDOWN
+                request = request.model_copy(update={"keyword_only": True})
+                result = await ctx.gate.recall(request)
         finally:
             ctx.conn.close()
         response: dict[str, Any] = {
@@ -422,10 +561,14 @@ class TeamMemory:
                     "text": row.content,
                     "agent": row.author_id,
                     "instruction_like": row.instruction_like,
+                    "effective_at": row.effective_at.isoformat() if row.effective_at else None,
+                    "revises": row.revises_event_ids,
                 }
                 for row in result.memories
             ],
         }
+        if self._note_embedding is not None:
+            response["mode"] = "lexical_only" if request.keyword_only else "hybrid"
         return response
 
     async def recall_handbook(self, space: str, query: str, limit: int) -> dict[str, object] | None:
@@ -472,10 +615,16 @@ async def _team_operation(
         async with lock:
             if isinstance(body, _Remember):
                 saved = await service.remember(
-                    space, body.text, agent=agent, request_id=body.request_id
+                    space,
+                    body.text,
+                    agent=agent,
+                    request_id=body.request_id,
+                    revises=body.revises,
                 )
                 return _reply(201, saved)
-            response = await service.recall(space, body.query, limit=body.limit)
+            response = await service.recall(
+                space, body.query, limit=body.limit, as_of=body.cutoff()
+            )
         # The note database is closed and writers are no longer blocked.
         handbook = await service.recall_handbook(space, body.query, body.limit)
         if handbook is not None:
@@ -485,6 +634,14 @@ async def _team_operation(
         return _reply(400, {"error": "credential_refused"})
     except EventIdentityConflict:
         return _reply(409, {"error": "request_conflict"})
+    except RevisionError as exc:
+        return _reply(409, {"error": "revision_refused", "reason": exc.reason})
+    except (_EmbeddingMode, EmbeddingSpaceMismatch) as exc:
+        log.warning("team-memory.embedding-space-mismatch", error_type=type(exc).__name__)
+        return _reply(503, {"error": "embedding_space_mismatch"})
+    except (ProviderUnreachable, ProviderRefused) as exc:
+        log.warning("team-memory.embedding-unavailable", error_type=type(exc).__name__)
+        return _reply(503, {"error": "embedding_unavailable"})
     except _SpaceCapacity:
         return _reply(507, {"error": "team_storage_capacity"})
     except Exception as exc:  # noqa: BLE001 -- sanitize service failures at HTTP boundary
@@ -497,9 +654,12 @@ async def _validated_body(request: Request, permission: Permission) -> _Remember
     if permission == "write":
         write = _Remember.model_validate(data)
         _text(write.text)
+        if len(set(write.revises)) != len(write.revises):
+            raise ValueError("A correction names each note once")
         return write
     read = _Recall.model_validate(data)
     _text(read.query)
+    read.cutoff()
     return read
 
 
@@ -508,9 +668,22 @@ class _TeamRoutes:
         self._service = service
         self._locks = {space: asyncio.Lock() for space in service.spaces}
 
-    async def handle(self, request: Request, permission: Permission) -> JSONResponse:
+    def _agent(self, request: Request) -> _Agent | None:
         authorization = request.headers.getlist("authorization")
-        agent = self._service.principal(authorization[0]) if len(authorization) == 1 else None
+        return self._service.principal(authorization[0]) if len(authorization) == 1 else None
+
+    async def spaces(self, request: Request) -> JSONResponse:
+        agent = self._agent(request)
+        if agent is None:
+            return _reply(401, {"error": "authentication_required"})
+        granted = [
+            {"space": space, "permissions": sorted(permissions)}
+            for space, permissions in sorted(agent.grants.items())
+        ]
+        return _reply(200, {"agent": agent.name, "spaces": granted})
+
+    async def handle(self, request: Request, permission: Permission) -> JSONResponse:
+        agent = self._agent(request)
         if agent is None:
             return _reply(401, {"error": "authentication_required"})
         space = str(request.path_params["space"])
@@ -540,6 +713,7 @@ def build_team_app(service: TeamMemory) -> Starlette:
 
     app = Starlette(
         routes=[
+            Route("/v1/spaces", routes.spaces, methods=["GET"]),
             Route("/v1/spaces/{space}/remember", routes.remember, methods=["POST"]),
             Route("/v1/spaces/{space}/recall", routes.recall, methods=["POST"]),
         ],

@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 from collections.abc import AsyncIterator, Mapping
 from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +101,8 @@ async def test_shared_readback_and_space_isolation(team: tuple[Path, dict[str, s
             headers=auth(env, "LOCAL"),
         )
         assert found.status_code == 200, found.text
+        written = found.json()["memories"][0]["effective_at"]
+        assert datetime.fromisoformat(written).utcoffset() == timedelta(0)
         assert found.json() == {
             "space": "platform",
             "memories": [
@@ -108,6 +111,8 @@ async def test_shared_readback_and_space_isolation(team: tuple[Path, dict[str, s
                     "text": text,
                     "agent": "slack-agent",
                     "instruction_like": False,
+                    "effective_at": written,
+                    "revises": [],
                 }
             ],
         }
