@@ -190,6 +190,17 @@ def _degraded(notes: Mapping[str, object], handbook: object) -> list[str]:
     ]
 
 
+def _decision(row: Mapping[str, object]) -> str:
+    if "decision" not in row:
+        return ""
+    line = f"\nDecision {row['decision']} · {row.get('status')} · effective {row.get('effective')}"
+    newer = row.get("superseded_by")
+    if not isinstance(newer, list) or not newer:
+        return line
+    names = ", ".join(str(new.get("decision")) for new in newer[:3] if isinstance(new, dict))
+    return f"{line}\nWARNING: superseded by {names}"
+
+
 def _render_handbook(handbook: Mapping[str, object]) -> list[str]:
     found = handbook.get("matches")
     if not isinstance(found, list):
@@ -201,7 +212,10 @@ def _render_handbook(handbook: Mapping[str, object]) -> list[str]:
         citation = f"{row.get('path')}:{row.get('first_line')}-{row.get('last_line')}"
         source = str(row.get("source", ""))[:48]
         rev = str(row.get("commit", ""))[:12]
-        sections.append(f"Handbook: {source} · {citation[:260]} @ {rev}\n{_excerpt(row['text'])}")
+        sections.append(
+            f"Handbook: {source} · {citation[:260]} @ {rev}{_decision(row)}"
+            f"\n{_excerpt(row['text'])}"
+        )
     return sections
 
 

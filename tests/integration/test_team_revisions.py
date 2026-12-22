@@ -96,6 +96,30 @@ async def test_a_correction_replaces_the_note_and_as_of_returns_the_old_one(api:
     assert [row["text"] for row in before] == [OLD]
 
 
+async def test_a_reviewed_older_note_holds_from_its_own_date(api: Api) -> None:
+    march = {"text": OLD, "effective_at": "2026-03-01T09:00:00+03:00", "request_id": "import-1"}
+    first = await api.remember("SLACK", march)
+    assert first.status_code == 201
+    assert (await api.remember("SLACK", march)).json() == first.json()
+    moved = await api.remember("SLACK", march | {"effective_at": "2026-04-01T00:00:00Z"})
+    assert (moved.status_code, moved.json()) == (409, {"error": "request_conflict"})
+
+    (row,) = await api.recall(as_of="2026-03-02T00:00:00Z")
+    assert row["effective_at"] == "2026-03-01T06:00:00+00:00"
+    assert datetime.fromisoformat(row["recorded_at"]) > datetime(2026, 3, 2, tzinfo=UTC)
+    assert await api.recall(as_of="2026-02-28T00:00:00Z") == []
+
+    early = {"text": NEW, "revises": [row["memory_id"]], "effective_at": "2026-02-01T00:00:00Z"}
+    refused = await api.remember("SLACK", early)
+    assert (refused.status_code, refused.json()["reason"]) == (409, "revision_effective_time")
+
+
+@pytest.mark.parametrize("value", ["2026-03-01T00:00:00", "2999-01-01T00:00:00Z", "March", ""])
+async def test_an_effective_time_needs_a_zone_and_a_past(api: Api, value: str) -> None:
+    refused = await api.remember("SLACK", {"text": OLD, "effective_at": value})
+    assert (refused.status_code, refused.json()) == (400, {"error": "invalid_request"})
+
+
 async def test_a_retried_correction_is_the_same_note(api: Api) -> None:
     old = await api.saved("SLACK", OLD)
     body = {"text": NEW, "revises": [old], "request_id": "thread-7"}

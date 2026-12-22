@@ -12,9 +12,9 @@ import secrets
 import sqlite3
 import stat
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
@@ -76,6 +76,8 @@ MAX_EMBEDDING_RESPONSE = 2 * 1024 * 1024
 NOTE_SEARCH_SECONDS = 2.0
 #: Kept back from every recall's model work for the text searches and the reply.
 RECALL_MARGIN_SECONDS = 0.25
+#: A note recorded this much later than it took effect was given its date by the writer.
+BACKDATED = timedelta(minutes=1)
 # SQLite PRAGMA setters do not take bind parameters. Select a fixed statement
 # from the supported budget presets; never interpolate config values into SQL.
 _PAGE_LIMITS = {
@@ -137,12 +139,28 @@ class _Config(_Strict):
     recall_deadline_seconds: float = Field(default=4.0, ge=1, le=9)
 
 
+def _instant(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    parsed = datetime.fromisoformat(value)
+    if parsed.utcoffset() is None:
+        raise ValueError("A time needs a time zone")
+    return parsed.astimezone(UTC)
+
+
 class _Remember(_Strict):
     text: str = Field(min_length=1, max_length=16000)
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     revises: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]] = Field(
         default_factory=list, max_length=8
     )
+    effective_at: str | None = Field(default=None, max_length=64)
+
+    def effective(self) -> datetime | None:
+        value = _instant(self.effective_at)
+        if value is not None and value > datetime.now(UTC):
+            raise ValueError("effective_at is in the future")
+        return value
 
 
 class _Recall(_Strict):
@@ -151,12 +169,11 @@ class _Recall(_Strict):
     as_of: str | None = Field(default=None, max_length=64)
 
     def cutoff(self) -> datetime | None:
-        if self.as_of is None:
-            return None
-        value = datetime.fromisoformat(self.as_of)
-        if value.utcoffset() is None:
-            raise ValueError("as_of needs a time zone")
-        return value
+        return _instant(self.as_of)
+
+
+class _Decisions(_Strict):
+    limit: int = Field(default=3, ge=1, le=20)
 
 
 class _StoreSettings(Settings):
@@ -535,6 +552,7 @@ class TeamMemory:
         agent: str,
         request_id: str | None,
         revises: Sequence[str] = (),
+        effective_at: datetime | None = None,
     ) -> dict[str, Any]:
         identity = (
             "team-" + sha256(f"{space}\0{agent}\0{request_id}".encode()).hexdigest()
@@ -544,7 +562,7 @@ class TeamMemory:
         ctx = self._open(space, reading=False)
         try:
             # A retry carries a new clock reading, so it is recognised before one is taken.
-            if await _delivered(ctx, identity, text, revises):
+            if await _delivered(ctx, identity, text, revises, effective_at):
                 return {"space": space, "memory_id": identity}
             _limit_database(ctx.conn, self._page_budget)
             await self._note_model.prove(space, ctx)
@@ -554,7 +572,7 @@ class TeamMemory:
                     project=space,
                     content=text,
                     source=MemorySource.USER_STATED,
-                    created_at=datetime.now(UTC),
+                    created_at=effective_at or datetime.now(UTC),
                     revises_event_ids=list(revises),
                     author_id=agent,
                     origin_kind=OriginKind.REMEMBER,
@@ -566,7 +584,7 @@ class TeamMemory:
             )
         except EventIdentityConflict:
             # The same delivery may have been stored while this one was being embedded.
-            await _delivered(ctx, identity, text, revises)
+            await _delivered(ctx, identity, text, revises, effective_at)
         except _NOTE_MODEL_FAILURES as exc:
             self._note_model.failed(space, exc)
             raise
@@ -586,9 +604,18 @@ class TeamMemory:
         response = await self._recall_notes(space, query, limit=limit, as_of=as_of)
         if (handbook := self._handbooks.get(space)) is not None:
             response["handbook"] = await handbook.search(
-                query, limit, prepare_if_needed=True, seconds=model_deadline - monotonic()
+                query,
+                limit,
+                prepare_if_needed=True,
+                seconds=model_deadline - monotonic(),
+                as_of=as_of,
             )
         return response
+
+    def decisions(self, space: str, limit: int) -> dict[str, Any] | None:
+        """The newest decisions of the space's handbook; ``None`` when it has no handbook."""
+        handbook = self._handbooks.get(space)
+        return None if handbook is None else {"space": space} | handbook.decisions(limit)
 
     async def _recall_notes(
         self, space: str, query: str, *, limit: int, as_of: datetime | None
@@ -628,13 +655,21 @@ class TeamMemory:
         return min(NOTE_SEARCH_SECONDS, self._recall_seconds - RECALL_MARGIN_SECONDS)
 
 
-async def _delivered(ctx: MemoryContext, identity: str, text: str, revises: Sequence[str]) -> bool:
+async def _delivered(
+    ctx: MemoryContext,
+    identity: str,
+    text: str,
+    revises: Sequence[str],
+    effective_at: datetime | None,
+) -> bool:
     """Whether this exact note is stored under *identity*; another note there is a conflict."""
     stored = await ctx.gate.get(identity, user_id="team")
     if stored is None:
         return False
     if (stored.content, stored.revises_event_ids) != (text, sorted(revises)):
         raise EventIdentityConflict(["content"])
+    if effective_at is not None and stored.created_at != effective_at:
+        raise EventIdentityConflict(["created_at"])
     return True
 
 
@@ -647,6 +682,8 @@ def _note(row: Memory) -> dict[str, Any]:
         "effective_at": row.effective_at.isoformat() if row.effective_at else None,
         "revises": row.revises_event_ids,
     }
+    if row.effective_at and row.recorded_at and row.recorded_at - row.effective_at > BACKDATED:
+        note["recorded_at"] = row.recorded_at.isoformat()
     if row.revision_state == "conflicted":
         # The rivals may rank below the limit or share no word with the query.
         note["revision_state"] = row.revision_state
@@ -682,22 +719,32 @@ def _text(value: str) -> None:
     value.encode("utf-8")
 
 
-async def _team_operation(
-    service: TeamMemory,
-    space: str,
-    agent: str,
-    body: _Remember | _Recall,
-) -> JSONResponse:
-    try:
-        # No lock is held: storage calls never await, so only waits for a model interleave, and
-        # the store checks again after such a wait before it commits.
-        if isinstance(body, _Remember):
-            saved = await service.remember(
-                space, body.text, agent=agent, request_id=body.request_id, revises=body.revises
-            )
-            return _reply(201, saved)
+_Body = _Remember | _Recall | _Decisions
+
+
+async def _perform(service: TeamMemory, space: str, agent: str, body: _Body) -> JSONResponse:
+    # No lock is held: storage calls never await, so only waits for a model interleave, and
+    # the store checks again after such a wait before it commits.
+    if isinstance(body, _Remember):
+        saved = await service.remember(
+            space,
+            body.text,
+            agent=agent,
+            request_id=body.request_id,
+            revises=body.revises,
+            effective_at=body.effective(),
+        )
+        return _reply(201, saved)
+    if isinstance(body, _Recall):
         found = await service.recall(space, body.query, limit=body.limit, as_of=body.cutoff())
         return _reply(200, found)
+    listed = service.decisions(space, body.limit)
+    return _reply(404, {"error": "no_handbook"}) if listed is None else _reply(200, listed)
+
+
+async def _team_operation(service: TeamMemory, space: str, agent: str, body: _Body) -> JSONResponse:
+    try:
+        return await _perform(service, space, agent, body)
     except CredentialRefused:
         return _reply(400, {"error": "credential_refused"})
     except EventIdentityConflict:
@@ -717,14 +764,16 @@ async def _team_operation(
         return _reply(503, {"error": "team_store_unavailable"})
 
 
-async def _validated_body(request: Request, permission: Permission) -> _Remember | _Recall:
-    data = await _body(request)
-    if permission == "write":
-        write = _Remember.model_validate(data)
-        _text(write.text)
-        if len(set(write.revises)) != len(write.revises):
-            raise ValueError("A correction names each note once")
-        return write
+def _write_body(data: Any) -> _Remember:
+    write = _Remember.model_validate(data)
+    _text(write.text)
+    write.effective()
+    if len(set(write.revises)) != len(write.revises):
+        raise ValueError("A correction names each note once")
+    return write
+
+
+def _read_body(data: Any) -> _Recall:
     read = _Recall.model_validate(data)
     _text(read.query)
     read.cutoff()
@@ -749,7 +798,9 @@ class _TeamRoutes:
         ]
         return _reply(200, {"agent": agent.name, "spaces": granted})
 
-    async def handle(self, request: Request, permission: Permission) -> JSONResponse:
+    async def handle(
+        self, request: Request, permission: Permission, validated: Callable[[Any], _Body]
+    ) -> JSONResponse:
         agent = self._agent(request)
         if agent is None:
             return _reply(401, {"error": "authentication_required"})
@@ -761,7 +812,7 @@ class _TeamRoutes:
         if content_type != "application/json":
             return _reply(415, {"error": "json_required"})
         try:
-            body = await _validated_body(request, permission)
+            body = validated(await _body(request))
         except _LargeBody:
             return _reply(413, {"error": "request_too_large"})
         except (ValidationError, ValueError, RecursionError, ClientDisconnect):
@@ -769,10 +820,13 @@ class _TeamRoutes:
         return await _team_operation(self._service, space, agent.name, body)
 
     async def remember(self, request: Request) -> JSONResponse:
-        return await self.handle(request, "write")
+        return await self.handle(request, "write", _write_body)
 
     async def recall(self, request: Request) -> JSONResponse:
-        return await self.handle(request, "read")
+        return await self.handle(request, "read", _read_body)
+
+    async def decisions(self, request: Request) -> JSONResponse:
+        return await self.handle(request, "read", _Decisions.model_validate)
 
 
 def build_team_app(service: TeamMemory) -> Starlette:
@@ -783,6 +837,7 @@ def build_team_app(service: TeamMemory) -> Starlette:
             Route("/v1/spaces", routes.spaces, methods=["GET"]),
             Route("/v1/spaces/{space}/remember", routes.remember, methods=["POST"]),
             Route("/v1/spaces/{space}/recall", routes.recall, methods=["POST"]),
+            Route("/v1/spaces/{space}/decisions", routes.decisions, methods=["POST"]),
         ],
     )
     app.router.redirect_slashes = False

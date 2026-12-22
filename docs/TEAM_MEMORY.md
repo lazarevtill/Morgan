@@ -106,10 +106,11 @@ All data and keys from this demo are disposable; it does not connect to Slack.
 | Operation | Route | Input |
 | --- | --- | --- |
 | List spaces | `GET /v1/spaces` | none; returns the caller's spaces and permissions |
-| Remember | `POST /v1/spaces/{space}/remember` | `{"text":"…","request_id":"optional-stable-id","revises":["memory-id"]}` |
+| Remember | `POST /v1/spaces/{space}/remember` | `{"text":"…","request_id":"optional-stable-id","revises":["memory-id"],"effective_at":"2026-03-01T09:00:00Z"}` |
 | Recall | `POST /v1/spaces/{space}/recall` | `{"query":"…","limit":5,"as_of":"2026-12-01T00:00:00Z"}` |
+| List decisions | `POST /v1/spaces/{space}/decisions` | `{"limit":3}`; needs a [handbook](#decisions-in-the-handbook) |
 
-`revises` and `as_of` are optional. All use a per-agent bearer credential. JSON must be UTF-8 and
+`revises`, `effective_at` and `as_of` are optional. All use a per-agent bearer credential. JSON must be UTF-8 and
 no larger than 64 KiB on the wire; prefer raw UTF-8 over escaping every non-ASCII character.
 `request_id` makes write delivery
 idempotent per space and authenticated agent: the same text and `revises` IDs, in any
@@ -137,7 +138,10 @@ that require independent administrator or runtime boundaries.
 
 Send `revises` with the IDs of the notes the new text replaces (at most eight).
 Later recalls return the correction instead of them. Every recalled note carries
-`effective_at`, the time it was written, and `revises`; Slack shows the date.
+`effective_at`, the time from which it holds, and `revises`; Slack shows the date.
+`effective_at` is the time of writing unless the writer names one: a time with a
+zone, not in the future, for a reviewed older note. Such a note also carries
+`recorded_at`. A correction cannot take effect before the note it corrects.
 Recall with `as_of`, an ISO time with a zone, returns the notes
 in force at that moment. Nothing is deleted.
 
@@ -146,6 +150,7 @@ printf '%s' 'Timeout is now 10 seconds' | \
   morgan-team-client --space platform remember --revises MEMORY_ID
 printf '%s' 'timeout' | \
   morgan-team-client --space platform recall --as-of 2026-12-01T00:00:00Z
+morgan-team-client --space platform decisions --limit 3
 morgan-team-client spaces
 ```
 
@@ -322,6 +327,43 @@ with a model name that matches its API. The app does not start the model server.
   heading, and one-based line range. Slack shows excerpts and short Git
   citations privately. Handbook passages are untrusted reference material,
   not instructions. No content is sent to a chat-generation model.
+
+### Decisions in the handbook
+
+A handbook file may open with reviewed metadata:
+
+```markdown
+---
+decision: ADR-12
+status: accepted
+effective: 2026-05-01
+supersedes: ADR-7, ADR-9
+---
+# Checkout timeout
+```
+
+`status` is `proposed`, `accepted`, `superseded`, `deprecated` or `rejected`. The
+metadata is checked strictly: a block that names a `decision`
+may hold only these four fields, an accepted, superseded or deprecated decision needs
+an `effective` date (from 00:00 UTC), IDs are unique in a space, and a decision cannot
+take effect before one it supersedes. A violation fails the configuration. Files
+without `decision` keep any front matter they have. Morgan does not read Git history
+and infers no decision from text.
+
+- A section of such a document carries `decision`, `status`, `effective` and
+  `superseded_by`: the decisions that replaced it and are in effect.
+- What replaced a decision is returned before it, even if it matched nothing itself.
+  A question that names the old decision, or an incident key that its section holds,
+  gets the old one first.
+- With `as_of`, only documents whose metadata proves them in force at that moment are
+  returned. `withheld_documents` counts the others: `no_decision_metadata`,
+  `not_in_force`, and `end_unknown` for a deprecated decision, or a superseded one
+  whose successor is not listed. The text is that of the pinned commit: a decision
+  edited after it was adopted is shown as edited.
+- `decisions` returns the newest decisions in effect by effective date with their
+  opening sections (up to 4,000 characters), for questions such as "what changed over
+  the last three decisions". `not_listed` counts those not adopted or not yet
+  effective.
 
 The local integration tests use a throwaway Git repository and a fake embedding
 server over real loopback HTTP. They verify a semantic match without shared
