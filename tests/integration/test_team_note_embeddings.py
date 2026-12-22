@@ -32,6 +32,7 @@ class Model:
     name: str = "team-notes-v1"
     axis: int = 0
     up: bool = True
+    refuses: str = ""  # A text the model answers with HTTP 413.
     reply: Any = None  # None: one vector per text.
     seen: list[str] = field(default_factory=list)
     endpoint: str = ""
@@ -55,7 +56,8 @@ def model() -> Iterator[Model]:
             state.seen.extend(texts)
             rows = [{"index": i, "embedding": state.vector(t)} for i, t in enumerate(texts)]
             body = json.dumps({"data": rows} if state.reply is None else state.reply).encode()
-            self.send_response(200 if state.up else 503)
+            refused = bool(state.refuses) and state.refuses in texts
+            self.send_response(413 if refused else 200 if state.up else 503)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -101,10 +103,15 @@ def app(tmp_path: Path, env: dict[str, str], model: Model | None) -> TestClient:
 
 
 def call(
-    api: TestClient, env: dict[str, str], operation: str, key: str = "A", **body: Any
+    api: TestClient,
+    env: dict[str, str],
+    operation: str,
+    key: str = "A",
+    space: str = "platform",
+    **body: Any,
 ) -> tuple[int, dict[str, Any]]:
     response = api.post(
-        f"/v1/spaces/platform/{operation}",
+        f"/v1/spaces/{space}/{operation}",
         json=body,
         headers={"Authorization": f"Bearer {env[f'MORGAN_TEAM_KEY_{key}']}"},
     )
@@ -163,6 +170,48 @@ def test_reads_fall_back_to_keywords_while_the_model_is_down(
         clock[0] += 60
         status, found = call(api, env, "recall", query=QUESTION, limit=1)
         assert (found["mode"], [row["text"] for row in found["memories"]]) == ("hybrid", [NOTE])
+
+
+def test_one_refused_question_leaves_every_other_question_its_model(
+    tmp_path: Path, env: dict[str, str], model: Model
+) -> None:
+    with app(tmp_path, env, model) as api:
+        model.refuses = "too long"
+        assert call(api, env, "recall", query="too long")[1]["mode"] == "lexical_only"
+        sales = call(api, env, "recall", key="B", space="sales", query=QUESTION)
+        assert (sales[0], sales[1]["mode"]) == (200, "hybrid")
+        assert call(api, env, "recall", query=QUESTION)[1]["mode"] == "hybrid"
+
+
+def test_an_outage_seen_by_one_space_does_not_silence_another(
+    tmp_path: Path, env: dict[str, str], model: Model
+) -> None:
+    with app(tmp_path, env, model) as api:
+        model.up = False
+        assert call(api, env, "recall", query=QUESTION)[1]["mode"] == "lexical_only"
+        model.up = True
+        sales = call(api, env, "recall", key="B", space="sales", query=QUESTION)
+        assert sales[1]["mode"] == "hybrid"
+        assert call(api, env, "recall", query=QUESTION)[1]["mode"] == "lexical_only"
+
+
+@pytest.mark.parametrize("written_before", [True, False])
+def test_a_model_that_comes_back_is_identified_before_it_writes(
+    tmp_path: Path, env: dict[str, str], model: Model, written_before: bool
+) -> None:
+    with app(tmp_path, env, model) as api:
+        if written_before:
+            assert call(api, env, "remember", text=NOTE)[0] == 201
+        model.up = False
+        assert call(api, env, "remember", text=OTHER)[0] == 503
+        model.up, model.axis = True, 4  # Same address, name and width; other weights.
+        came_back = call(api, env, "remember", text=OTHER)
+        if not written_before:  # Nothing was stored, so there is nothing to contradict.
+            assert came_back[0] == 201
+            return
+        assert came_back == (503, {"error": "embedding_space_mismatch"})
+        model.axis = 0
+        assert call(api, env, "remember", text=OTHER)[0] == 201
 
 
 @pytest.mark.parametrize(

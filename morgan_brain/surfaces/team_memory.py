@@ -72,6 +72,10 @@ TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
 TOKEN_ENV = re.compile(r"MORGAN_TEAM_KEY_[A-Z][A-Z0-9_]{0,70}")
 MAX_BODY = 65536
 MAX_EMBEDDING_RESPONSE = 2 * 1024 * 1024
+#: The most of a recall that searching notes by meaning may take. Words are searched after it.
+NOTE_SEARCH_SECONDS = 2.0
+#: Kept back from every recall's model work for the text searches and the reply.
+RECALL_MARGIN_SECONDS = 0.25
 # SQLite PRAGMA setters do not take bind parameters. Select a fixed statement
 # from the supported budget presets; never interpolate config values into SQL.
 _PAGE_LIMITS = {
@@ -129,6 +133,8 @@ class _Config(_Strict):
     handbook_embedding: HandbookEmbedding | None = None
     handbook_reranker: HandbookEmbedding | None = None
     note_embedding: _NoteEmbedding | None = None
+    # The client gives up after ten seconds.
+    recall_deadline_seconds: float = Field(default=4.0, ge=1, le=9)
 
 
 class _Remember(_Strict):
@@ -353,13 +359,47 @@ def _note_model_settings(model: _NoteEmbedding, *, reading: bool) -> dict[str, A
         "embedding_endpoint": model.local_endpoint(),
         "embedding_model": model.model,
         "embedding_dim": model.dimension,
-        # The space is locked while its text is embedded. A read has keywords to fall back
-        # on, so it waits less.
+        # A read has keywords to fall back on, so it waits less.
         "embedding_timeout_seconds": 1.25 if reading else 5,
-        "embedding_retry_budget_seconds": 2 if reading else 6,
+        "embedding_retry_budget_seconds": NOTE_SEARCH_SECONDS if reading else 6,
         "embedding_unreachable_budget_seconds": 0.5 if reading else 1,
         "embedding_retry_backoff_seconds": 0.1 if reading else 0.2,
     }
+
+
+_NOTE_MODEL_FAILURES = (ProviderUnreachable, ProviderRefused, ProviderReplyInvalid)
+
+
+class _NoteModel:
+    """What the service knows of the note model: who waits after a failure, and its identity."""
+
+    def __init__(self) -> None:
+        self._retry_after: dict[str, float] = {}
+        self._failures = 0
+        self._proven: dict[str, int] = {}
+
+    def resting(self, space: str) -> bool:
+        return monotonic() < self._retry_after.get(space, 0.0)
+
+    def failed(self, space: str, error: Exception) -> None:
+        self._failures += 1
+        # A refusal is about one request. The next one may be answered.
+        if not isinstance(error, ProviderRefused):
+            self._retry_after[space] = monotonic() + SEMANTIC_COOLDOWN
+
+    async def prove(self, space: str, ctx: MemoryContext) -> None:
+        """Compare the model with the space's fingerprint once, and again after any failure.
+
+        Another model of the same width may have come back at the same address.
+        """
+        failures = self._failures
+        if self._proven.get(space) == failures:
+            return
+        active = embedding_spaces.active(ctx.conn)
+        # Without a recorded fingerprint the first embedding call makes this check itself.
+        if active is not None and active.fingerprint is not None:
+            await ctx.gate.check_embedding_space()
+        self._proven[space] = failures
 
 
 class TeamMemory:
@@ -372,6 +412,7 @@ class TeamMemory:
         page_budget: int,
         handbooks: Mapping[str, HandbookIndex] | None = None,
         note_embedding: _NoteEmbedding | None = None,
+        recall_seconds: float = 4.0,
     ) -> None:
         self.root = root
         self.spaces = spaces
@@ -379,7 +420,8 @@ class TeamMemory:
         self._page_budget = page_budget
         self._handbooks = dict(handbooks or {})
         self._note_embedding = note_embedding
-        self._note_model_retry_after = 0.0
+        self._note_model = _NoteModel()
+        self._recall_seconds = recall_seconds
 
     @classmethod
     def from_file(cls, path: Path, env: Mapping[str, str]) -> TeamMemory:
@@ -429,6 +471,7 @@ class TeamMemory:
             page_budget=config.max_db_pages_per_space,
             handbooks=handbooks,
             note_embedding=config.note_embedding,
+            recall_seconds=config.recall_deadline_seconds,
         )
 
     def principal(self, header: str) -> _Agent | None:
@@ -501,13 +544,11 @@ class TeamMemory:
         ctx = self._open(space, reading=False)
         try:
             # A retry carries a new clock reading, so it is recognised before one is taken.
-            stored = await ctx.gate.get(identity, user_id="team")
-            if stored is not None:
-                if (stored.content, stored.revises_event_ids) != (text, sorted(revises)):
-                    raise EventIdentityConflict(["content"])
+            if await _delivered(ctx, identity, text, revises):
                 return {"space": space, "memory_id": identity}
             _limit_database(ctx.conn, self._page_budget)
-            memory_id = await ctx.gate.store(
+            await self._note_model.prove(space, ctx)
+            await ctx.gate.store(
                 Memory(
                     user_id="team",
                     project=space,
@@ -523,16 +564,34 @@ class TeamMemory:
                     id=identity,
                 )
             )
+        except EventIdentityConflict:
+            # The same delivery may have been stored while this one was being embedded.
+            await _delivered(ctx, identity, text, revises)
+        except _NOTE_MODEL_FAILURES as exc:
+            self._note_model.failed(space, exc)
+            raise
         except sqlite3.Error as exc:
             if exc.sqlite_errorcode == sqlite3.SQLITE_FULL:
                 raise _SpaceCapacity("Team storage cannot accept additional data") from None
             raise
         finally:
             ctx.conn.close()
-        return {"space": space, "memory_id": memory_id}
+        return {"space": space, "memory_id": identity}
 
     async def recall(
         self, space: str, query: str, *, limit: int, as_of: datetime | None = None
+    ) -> dict[str, Any]:
+        """Notes and handbook sections within one deadline; a model gets the time left of it."""
+        model_deadline = monotonic() + self._recall_seconds - RECALL_MARGIN_SECONDS
+        response = await self._recall_notes(space, query, limit=limit, as_of=as_of)
+        if (handbook := self._handbooks.get(space)) is not None:
+            response["handbook"] = await handbook.search(
+                query, limit, prepare_if_needed=True, seconds=model_deadline - monotonic()
+            )
+        return response
+
+    async def _recall_notes(
+        self, space: str, query: str, *, limit: int, as_of: datetime | None
     ) -> dict[str, Any]:
         # Hash vectors carry no meaning, so without a model they would only displace the words.
         request = MemoryQuery(
@@ -541,15 +600,18 @@ class TeamMemory:
             text=query,
             top_k=limit,
             effective_at=as_of,
-            keyword_only=self._note_embedding is None or monotonic() < self._note_model_retry_after,
+            keyword_only=self._note_embedding is None or self._note_model.resting(space),
         )
         ctx = self._open(space, reading=True)
         try:
             try:
-                result = await ctx.gate.recall(request)
-            except (ProviderUnreachable, ProviderRefused, ProviderReplyInvalid) as exc:
+                async with asyncio.timeout(self._note_search_seconds()):
+                    if not request.keyword_only:
+                        await self._note_model.prove(space, ctx)
+                    result = await ctx.gate.recall(request)
+            except (*_NOTE_MODEL_FAILURES, TimeoutError) as exc:
                 log.warning("team-memory.recall-by-keywords", error_type=type(exc).__name__)
-                self._note_model_retry_after = monotonic() + SEMANTIC_COOLDOWN
+                self._note_model.failed(space, exc)
                 request = request.model_copy(update={"keyword_only": True})
                 result = await ctx.gate.recall(request)
         finally:
@@ -562,10 +624,18 @@ class TeamMemory:
             response["mode"] = "lexical_only" if request.keyword_only else "hybrid"
         return response
 
-    async def recall_handbook(self, space: str, query: str, limit: int) -> dict[str, object] | None:
-        if (handbook := self._handbooks.get(space)) is None:
-            return None
-        return await handbook.search(query, limit, prepare_if_needed=True)
+    def _note_search_seconds(self) -> float:
+        return min(NOTE_SEARCH_SECONDS, self._recall_seconds - RECALL_MARGIN_SECONDS)
+
+
+async def _delivered(ctx: MemoryContext, identity: str, text: str, revises: Sequence[str]) -> bool:
+    """Whether this exact note is stored under *identity*; another note there is a conflict."""
+    stored = await ctx.gate.get(identity, user_id="team")
+    if stored is None:
+        return False
+    if (stored.content, stored.revises_event_ids) != (text, sorted(revises)):
+        raise EventIdentityConflict(["content"])
+    return True
 
 
 def _note(row: Memory) -> dict[str, Any]:
@@ -614,30 +684,20 @@ def _text(value: str) -> None:
 
 async def _team_operation(
     service: TeamMemory,
-    lock: asyncio.Lock,
     space: str,
     agent: str,
     body: _Remember | _Recall,
 ) -> JSONResponse:
     try:
-        async with lock:
-            if isinstance(body, _Remember):
-                saved = await service.remember(
-                    space,
-                    body.text,
-                    agent=agent,
-                    request_id=body.request_id,
-                    revises=body.revises,
-                )
-                return _reply(201, saved)
-            response = await service.recall(
-                space, body.query, limit=body.limit, as_of=body.cutoff()
+        # No lock is held: storage calls never await, so only waits for a model interleave, and
+        # the store checks again after such a wait before it commits.
+        if isinstance(body, _Remember):
+            saved = await service.remember(
+                space, body.text, agent=agent, request_id=body.request_id, revises=body.revises
             )
-        # The note database is closed and writers are no longer blocked.
-        handbook = await service.recall_handbook(space, body.query, body.limit)
-        if handbook is not None:
-            response["handbook"] = handbook
-        return _reply(200, response)
+            return _reply(201, saved)
+        found = await service.recall(space, body.query, limit=body.limit, as_of=body.cutoff())
+        return _reply(200, found)
     except CredentialRefused:
         return _reply(400, {"error": "credential_refused"})
     except EventIdentityConflict:
@@ -647,7 +707,7 @@ async def _team_operation(
     except (_EmbeddingMode, EmbeddingSpaceMismatch) as exc:
         log.warning("team-memory.embedding-space-mismatch", error_type=type(exc).__name__)
         return _reply(503, {"error": "embedding_space_mismatch"})
-    except (ProviderUnreachable, ProviderRefused, ProviderReplyInvalid) as exc:
+    except _NOTE_MODEL_FAILURES as exc:
         log.warning("team-memory.embedding-unavailable", error_type=type(exc).__name__)
         return _reply(503, {"error": "embedding_unavailable"})
     except _SpaceCapacity:
@@ -674,7 +734,6 @@ async def _validated_body(request: Request, permission: Permission) -> _Remember
 class _TeamRoutes:
     def __init__(self, service: TeamMemory) -> None:
         self._service = service
-        self._locks = {space: asyncio.Lock() for space in service.spaces}
 
     def _agent(self, request: Request) -> _Agent | None:
         authorization = request.headers.getlist("authorization")
@@ -707,7 +766,7 @@ class _TeamRoutes:
             return _reply(413, {"error": "request_too_large"})
         except (ValidationError, ValueError, RecursionError, ClientDisconnect):
             return _reply(400, {"error": "invalid_request"})
-        return await _team_operation(self._service, self._locks[space], space, agent.name, body)
+        return await _team_operation(self._service, space, agent.name, body)
 
     async def remember(self, request: Request) -> JSONResponse:
         return await self.handle(request, "write")

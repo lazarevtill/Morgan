@@ -16,9 +16,10 @@ from morgan_brain.providers.embeddings import _read_bounded
 log = structlog.get_logger("rerank")
 
 MAX_RESPONSE = 64 * 1024
-# With the four seconds the index may take, a recall still ends inside the client's ten.
 DEADLINE = 3.0
 COOLDOWN = 5.0
+#: With less time than this left, a model is not asked at all.
+MIN_SECONDS = 0.25
 
 
 class LocalReranker:
@@ -30,12 +31,18 @@ class LocalReranker:
         self._one_at_a_time = asyncio.Lock()
         self._retry_after = 0.0
 
-    async def order(self, query: str, documents: list[str]) -> list[int] | None:
-        """Positions in *documents*, best first; ``None`` when the model did not answer in time."""
-        if monotonic() < self._retry_after:
+    async def order(
+        self, query: str, documents: list[str], *, seconds: float = math.inf
+    ) -> list[int] | None:
+        """Positions in *documents*, best first; ``None`` when the model did not answer in time.
+
+        *seconds* is what the caller has left, when that is less than ``DEADLINE``.
+        """
+        budget = min(DEADLINE, seconds)
+        if monotonic() < self._retry_after or seconds < MIN_SECONDS:
             return None
         try:
-            async with asyncio.timeout(DEADLINE), self._one_at_a_time:
+            async with asyncio.timeout(budget), self._one_at_a_time:
                 scores = await self._scores(query, documents)
         except (
             httpx.HTTPError,
@@ -46,7 +53,9 @@ class LocalReranker:
             OverflowError,  # isfinite() of an integer too large for a float
         ) as exc:
             log.warning("rerank.skipped", error_type=type(exc).__name__)
-            self._retry_after = monotonic() + COOLDOWN
+            # Every space shares this model: one hurried caller must not silence it for the rest.
+            if budget == DEADLINE or not isinstance(exc, TimeoutError):
+                self._retry_after = monotonic() + COOLDOWN
             return None
         return sorted(range(len(scores)), key=lambda i: (-scores[i], i))
 

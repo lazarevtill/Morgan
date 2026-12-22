@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from morgan_brain.memory.credentials import CredentialRefused, refuse_credentials
 from morgan_brain.memory.embedder import Embedder
-from morgan_brain.providers.rerank import LocalReranker
+from morgan_brain.providers.rerank import MIN_SECONDS, LocalReranker
 from morgan_brain.providers.wire import ProviderRefused, ProviderUnreachable
 
 MAX_FILE = 64 * 1024
@@ -347,10 +347,19 @@ class HandbookIndex:
         pending.clear()
 
     async def search(
-        self, query: str, limit: int, *, prepare_if_needed: bool = False
+        self,
+        query: str,
+        limit: int,
+        *,
+        prepare_if_needed: bool = False,
+        seconds: float = math.inf,
     ) -> dict[str, object]:
+        """Rank the sections. *seconds* bounds all model work; words are searched regardless."""
+        deadline = monotonic() + seconds
         lexical, exact = self._lexical.rank(query)
-        semantic = await self._optional_semantic(query, prepare_if_needed=prepare_if_needed)
+        semantic = await self._optional_semantic(
+            query, prepare_if_needed=prepare_if_needed, seconds=seconds
+        )
         mode = "lexical_only" if semantic is None else "hybrid"
         scores: dict[int, float] = {}
         for ranking in (lexical, semantic or []):
@@ -367,14 +376,22 @@ class HandbookIndex:
             short = len(query) <= RERANK_QUERY_CHARS
             if semantic is not None and short and len(hits) > 1:
                 top = hits[:RERANKED]
-                order = await self._reranker.order(query, [self._chunks[i].searchable for i in top])
+                order = await self._reranker.order(
+                    query,
+                    [self._chunks[i].searchable for i in top],
+                    seconds=deadline - monotonic(),
+                )
                 if order is not None:
                     # A named incident key still outranks anything the model prefers.
                     hits = sorted((top[i] for i in order), key=lambda i: -exact[i])
             result["reranked"] = order is not None
         return result | {"matches": [self._chunks[i].payload() for i in hits[:limit]]}
 
-    async def _optional_semantic(self, query: str, *, prepare_if_needed: bool) -> list[int] | None:
+    async def _optional_semantic(
+        self, query: str, *, prepare_if_needed: bool, seconds: float
+    ) -> list[int] | None:
+        if seconds < MIN_SECONDS:
+            return None
         # A concurrent requester must not queue behind the model. All callers share
         # this event loop; there is no await between the check and uncontended acquire.
         if self._operation.locked() or self._preparing or monotonic() < self._retry_after:
@@ -387,7 +404,7 @@ class HandbookIndex:
             return None
         async with self._operation:
             try:
-                async with asyncio.timeout(SEMANTIC_DEADLINE):
+                async with asyncio.timeout(min(SEMANTIC_DEADLINE, seconds)):
                     if self._vectors is None:
                         await self._prepare_past_the_deadline()
                     return await self._semantic(query)

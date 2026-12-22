@@ -184,11 +184,25 @@ a model that requires them loses quality.
   While the model is unavailable, only a different width is recognised: reads then
   use words alone and search no vectors.
 - While the model is unavailable, reads rank by words alone, and for a few
-  seconds after a failure they do not ask the model again. `mode` in the recall
+  seconds after a failure the reads of that space do not ask the model again. A
+  request the model refuses starts no such pause. After any failure Morgan compares
+  the model with the space's recorded fingerprint before it searches or writes with
+  it: another model at the same address gets 503 `embedding_space_mismatch`. `mode` in the recall
   response is `hybrid` or `lexical_only`; it is absent without `note_embedding`.
   Writes return 503 `embedding_unavailable` and store nothing.
-- A request holds its space while its text is embedded: at most about two seconds
-  for a read and six for a write.
+- Searching notes by meaning takes at most two seconds of a recall. A write waits
+  for the model for about six seconds, longer than the recall deadline below; other
+  requests of the space are served meanwhile.
+
+## Recall deadline
+
+`recall_deadline_seconds` (default 4, from 1 to 9) covers a whole recall: notes,
+handbook and reranking. Models get only the time that is left, in that order, and
+one with less than a quarter of a second left is not asked. The text searches always
+run, so notes and sections sharing a word with the query are returned at the deadline
+at the latest, plus the time SQLite needs. The response names every step that did
+not take part: `mode: "lexical_only"` for the notes, `handbook.mode:
+"lexical_only"` for the handbook and `handbook.reranked: false` for the reranker.
 
 ## Storage budget and availability
 
@@ -215,8 +229,8 @@ readable with an authorized key before opening access. An absent file is treated
 as a new space, and a same-named space from a different deployment is not
 distinguished by the marker; keep backups labeled with their deployment.
 
-Run one server process per storage root. Requests for one space are serialized
-inside that process, with a short SQLite lock wait. Shared or writable ancestor
+Run one server process per storage root. Its storage operations run one at a time,
+with a short SQLite lock wait. Shared or writable ancestor
 directories remain the operator's responsibility. This is not a multi-replica
 store.
 
@@ -275,8 +289,8 @@ with a model name that matches its API. The app does not start the model server.
   token. No environment proxies or redirects are used. Treat the service and
   its logs as sensitive. Opening the service
   sends no embeddings. Preparation starts on an authorized recall. Optional model
-  work is bounded to four seconds; slow, invalid, or busy providers return lexical
-  results alongside ordinary memories and do not hold the note lock. After a
+  work is bounded by the recall deadline; slow, invalid, or busy providers return lexical
+  results alongside ordinary memories. After a
   provider failure, the space tries again on demand after a short cooldown.
   The optional provider must return uncompressed JSON (at most 2 MiB per
   response), with one distinct input index per requested vector. Invalid
@@ -292,7 +306,7 @@ with a model name that matches its API. The app does not start the model server.
   decides their order; a section naming an incident key from the question stays
   first. One request runs at a time and recall waits at most three seconds. A
   slow, invalid or unavailable reranker leaves the fused order, and is not asked
-  again for five seconds. A question that does not go to the embedding model
+  again for five seconds, unless the recall deadline cut it short. A question that does not go to the embedding model
   does not go to the reranker either, nor does one longer than 300 characters:
   reranking helped short questions and hurt whole-paragraph queries. It never reorders `memories`.
   `examples/team-memory/onnx_rerank_server.py` is a reference server.
