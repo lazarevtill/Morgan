@@ -173,16 +173,27 @@ def _render_results(result: Mapping[str, object]) -> list[str]:
             f"{index}. Agent: {writer}{date} · ID: {identifier}{notice}{_conflict(row)}"
             f"\n{_excerpt(row['text'])}"
         )
-    if isinstance(handbook := result.get("handbook"), dict):
+    handbook = result.get("handbook")
+    if isinstance(handbook, dict):
         excerpts.extend(_render_handbook(handbook))
-    return excerpts or ["No matching team memories."]
+    return _degraded(result, handbook) + (excerpts or ["No matching team memories."])
+
+
+def _degraded(notes: Mapping[str, object], handbook: object) -> list[str]:
+    """Say which searches lost their model, whether or not anything was found."""
+    searches = {"Team notes": notes, "The handbook": handbook}
+    return [
+        f"WARNING: {name}: keyword search only, the search by meaning is unavailable. "
+        "An answer in other words may be missing."
+        for name, found in searches.items()
+        if isinstance(found, dict) and found.get("mode") == "lexical_only"
+    ]
 
 
 def _render_handbook(handbook: Mapping[str, object]) -> list[str]:
     found = handbook.get("matches")
     if not isinstance(found, list):
         raise TeamMemoryRequestError("Unexpected handbook response.")
-    mode = " (keyword only)" if handbook.get("mode") == "lexical_only" else ""
     sections = []
     for row in found[:3]:
         if not isinstance(row, dict) or not isinstance(row.get("text"), str):
@@ -190,9 +201,7 @@ def _render_handbook(handbook: Mapping[str, object]) -> list[str]:
         citation = f"{row.get('path')}:{row.get('first_line')}-{row.get('last_line')}"
         source = str(row.get("source", ""))[:48]
         rev = str(row.get("commit", ""))[:12]
-        sections.append(
-            f"Handbook{mode}: {source} · {citation[:260]} @ {rev}\n{_excerpt(row['text'])}"
-        )
+        sections.append(f"Handbook: {source} · {citation[:260]} @ {rev}\n{_excerpt(row['text'])}")
     return sections
 
 

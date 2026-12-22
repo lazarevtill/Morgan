@@ -90,6 +90,8 @@ All data and keys from this demo are disposable; it does not connect to Slack.
    warning when the note starts with an explicit directive such as
    `Instructions:`, `Do not …` or `Выполни …`. This is a conservative
    prefix heuristic, not a trust decision; unflagged text is also untrusted.
+   When a configured model did not take part in the search, a warning says so for
+   notes and for the handbook separately, also when nothing was found.
    The writer is the Slack agent, not the individual Slack user.
    No channel history, event subscriptions, or automatic
    ingestion are needed. Do not add the app to a real company workspace without

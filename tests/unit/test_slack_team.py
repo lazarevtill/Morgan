@@ -381,3 +381,31 @@ def test_a_note_with_rival_corrections_carries_a_warning() -> None:
     (shown,) = _render_results({"memories": [row]})
     assert "WARNING: unresolved conflict" in shown
     assert "2 versions are current. Others: m2\nten seconds" in shown
+
+
+_NOTE = {"text": "note", "agent": "a", "memory_id": "m"}
+_SECTION = {"text": "section", "source": "guide", "path": "a.md", "commit": "c" * 40}
+
+
+@pytest.mark.parametrize("found", [True, False])
+@pytest.mark.parametrize("notes", ["hybrid", "lexical_only"])
+@pytest.mark.parametrize("handbook", ["hybrid", "lexical_only"])
+def test_a_degraded_search_is_stated_with_and_without_results(
+    found: bool, notes: str, handbook: str
+) -> None:
+    shown = _render_results(
+        {
+            "mode": notes,
+            "memories": [_NOTE] if found else [],
+            "handbook": {"mode": handbook, "matches": [_SECTION] if found else []},
+        }
+    )
+    warnings = [line for line in shown if line.startswith("WARNING")]
+    assert any("Team notes: keyword" in line for line in warnings) is (notes == "lexical_only")
+    assert any("handbook: keyword" in line for line in warnings) is (handbook == "lexical_only")
+    results = shown[len(warnings) :]
+    assert len(results) == 2 if found else results == ["No matching team memories."]
+
+
+def test_a_server_without_a_note_model_is_not_degraded() -> None:
+    assert _render_results({"memories": []}) == ["No matching team memories."]
