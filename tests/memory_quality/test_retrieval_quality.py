@@ -151,7 +151,8 @@ async def test_report_what_each_relevance_floor_would_cost(tmp_path, capsys):
             embedder=embedder,
             dim=settings.embedding_dim,
             floor_margin=margin,
-            query_prefix=settings.query_prefix,
+            # What an owner who configures this margin would send: a floor turns off the prefix.
+            query_prefix=settings.model_copy(update={"recall_floor_margin": margin}).query_prefix,
         )
         card = score_run(
             await run_probes(fit_half, gate=MemoryGate(module), user_id="owner", k=K), k=K

@@ -118,8 +118,8 @@ floor it supports.
 
 PR #134 replaced a recall for an empty string with the 50 newest eligible sources, cited by a
 fact or not, so older ones were never read while no memory was added. The sources no fact cites
-now come first, newest first. As before, the model is shown at most 30 of the 50, those that say
-most beyond the current facts.
+now come first, newest first. As before, the model is shown at most 30 of the 50: explicit
+revisions, then those that say most beyond the current facts.
 `tests/unit/memory/knowledge/test_consolidation_selection.py` covers a 70-memory project across
 two runs.
 
@@ -169,7 +169,7 @@ Ollama. 40 notes fit in one read of 50, so this does not exercise the source ord
 macOS arm64, Python 3.12.13, and GitHub's Linux runner with Python 3.12.16.
 
 - The whole suite, Ruff, `mypy --strict`, Bandit and the dependency audit passed in GitHub CI on
-  `e530e31`, the last commit that changes code.
+  `e530e31`. Later commits have their results on PR #137.
 - The same suite on the Mac had 2,427 passes and 38 failures, at a load average of 160 to 300 from
   other work. Those rerun failed mostly on 15-second limits for a helper process. Four of them,
   tried twice on unmodified `main` in the same hour, all failed and then all passed.
@@ -178,3 +178,7 @@ macOS arm64, Python 3.12.13, and GitHub's Linux runner with Python 3.12.16.
   overall bar and with bge-m3 on the temporal one.
 - A database written with `mxbai-embed-large` and opened with the new default was refused, stored
   nothing, and found its Russian note first after `morgan reembed`.
+- So was one from before `morgan migrate` recorded a database's model, holding three
+  `mxbai-embed-large` vectors. Until review of this change, `recall` searched such a database with
+  whatever model was configured. It now compares a sample of the stored rows first: the default was
+  refused (cosine -0.01), `mxbai-embed-large` answered, and `migrate` then `reembed` moved it over.

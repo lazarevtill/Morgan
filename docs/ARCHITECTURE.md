@@ -165,8 +165,9 @@ Preparation records the source/fact basis; application revalidates it under the 
 A correction, conflicting update or forget invalidates stale proposals. See the
 [preparation-basis contract](decisions/0012-consolidation-preparation-basis.md).
 
-The 50 most recently recorded eligible episodics, those no fact cites first, read without an
-embedding call, minus those current facts already cover → the model proposes
+50 eligible episodics, read without an embedding call: those no fact cites first, then the cited
+ones, each group most recently recorded first → at most 30 of them, explicit revisions before the
+rest, minus those current facts already cover → the model proposes
 fact operations as JSON validated against `FactOpBatch` → applied through the gate, in one
 write transaction that re-reads the current facts first, so two runs at once see each other's
 result. UPDATE closes the old interval and opens a new one (`valid_to`, `superseded_by`);

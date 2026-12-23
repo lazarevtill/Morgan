@@ -172,6 +172,9 @@ async def test_floor_sweep_over_the_holdout(snapshot_db, holdout_probes, floor_s
                 settings.embedding_dim,
                 probes,
                 threshold=threshold,
-                query_prefix=settings.query_prefix,
+                # What an owner who configures this threshold would send.
+                query_prefix=settings.model_copy(
+                    update={"recall_floor_margin": threshold}
+                ).query_prefix,
             )
         )

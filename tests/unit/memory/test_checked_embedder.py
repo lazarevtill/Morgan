@@ -168,6 +168,31 @@ async def test_with_no_active_space_it_embeds_and_logs_once(conn, settings):
     assert events.count("embedding-space.none-registered") == 1
 
 
+async def test_with_no_active_space_another_models_vectors_are_refused_every_time(conn, settings):
+    """Nothing recorded says who wrote them, but the stored vectors themselves do."""
+    inner = _recording_embedder(dims=4)
+    embedder = _unregistered_with(conn, settings, inner, written_by="model-b")
+
+    for _ in range(2):
+        with pytest.raises(EmbeddingSpaceMismatch, match="MORGAN_EMBEDDING_MODEL") as exc:
+            await embedder.embed("a real query")
+
+    assert "morgan migrate" in str(exc.value) and "embedding space 0" not in str(exc.value)
+    assert exc.value.setting == _SETTING
+
+
+async def test_with_no_active_space_each_database_is_checked_on_its_own(conn, settings, tmp_path):
+    inner = _recording_embedder(dims=4)
+    own = _unregistered_with(conn, settings, inner, written_by="model-a")
+    await own.embed("a real query")
+    await own.embed("another")
+    assert len(inner.calls[-1]) == 1  # proven once
+
+    other = build_memory_module(str(tmp_path / "other.db"))._conn
+    with pytest.raises(EmbeddingSpaceMismatch):
+        await _unregistered_with(other, settings, inner, written_by="model-b").embed("a real query")
+
+
 async def test_exactly_the_five_string_vectors_are_compared(conn, settings, monkeypatch):
     _a_space_with_a_recorded_fingerprint(conn, dims=4)
     compared: list[tuple[list[list[float]], list[list[float]]]] = []
@@ -986,6 +1011,20 @@ def _recording_embedder(*, dims: int) -> _RecordingEmbedder:
 def _checked(conn, settings: Settings, inner: _RecordingEmbedder) -> CheckedEmbedder:
     return CheckedEmbedder(
         inner, conn=conn, settings=settings, endpoint=_URL, setting=_SETTING, sample=lambda n: []
+    )
+
+
+def _unregistered_with(
+    conn: sqlite3.Connection, settings: Settings, inner: _RecordingEmbedder, *, written_by: str
+) -> CheckedEmbedder:
+    """An embedder over a database with no space, holding one row *written_by* wrote."""
+    return CheckedEmbedder(
+        inner,
+        conn=conn,
+        settings=settings,
+        endpoint=_URL,
+        setting=_SETTING,
+        sample=lambda n: [("a stored text", _unit(written_by, "a stored text", 4))],
     )
 
 

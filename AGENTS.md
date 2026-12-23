@@ -311,18 +311,21 @@ task journals remain outside it. See `docs/decisions/credential-admission.md`.
   one `Settings.query_prefix` gives Qwen3-Embedding 0.6B and 8B. Refit before setting both.
 - `consolidate` reads 50 eligible sources of a project (active `user_stated` or `tool_observed`
   episodics, conflicts excluded) without an embedding call: the most recently recorded no fact
-  cites, then the most recent cited ones. The model is shown at most 30 of them, those that say
-  most beyond the current facts. A source no fact is ever drawn from stays in the first group,
-  so 50 of them hide everything older.
+  cites, then the most recent cited ones. The model is shown at most 30 of them: explicit
+  revisions first, whatever they add, then those that say most beyond the current facts. A
+  source no fact is ever drawn from stays in the first group, so 50 of them hide everything
+  older.
 - The import canary catches a model that is still answering wrong when a check runs; a single
   transient wrong vector between two checks passes it. Suspect memories stay stored, a re-run
   of the import skips them, and `doctor --vectors` samples rather than checks every row.
   `morgan reembed --all` embeds every row again; nothing re-embeds named memory ids.
-- A database keeps the embedding model its vectors were written with. Once its space is
-  fingerprinted, a different model -- same width or not -- is refused on every path that
-  stores or searches, and a snapshot holds the same model's vectors. To change the model on
-  purpose, set it and run `morgan reembed` (`memory/reembed.py`), which replaces every vector
-  and the space in one transaction. The relevance floor's value is not converted with them.
+- A database keeps the embedding model its vectors were written with. One still waiting for
+  `morgan migrate` has no space recorded, so recall compares the model with a sample of the stored
+  rows, once per process, and refuses another. Once its space is fingerprinted, a different
+  model -- same width or not -- is refused on every path that stores or searches, and a snapshot
+  holds the same model's vectors. To change the model on purpose, set it and run
+  `morgan reembed` (`memory/reembed.py`), which replaces every vector and the space in one
+  transaction. The relevance floor's value is not converted with them.
 - The remote is read from the repository's own config file: `url.<base>.insteadOf` rewriting
   is not applied, and `include`/`includeIf` files are not followed. A work host reached only
   through a rewrite is classified by the URL as written, and a remote declared in an included
