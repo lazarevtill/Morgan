@@ -45,6 +45,10 @@ repository. Those values depend on the model and corpus. The November run above 
 disabled and does not revalidate
 either threshold. Keep dated comparisons in their original reports.
 
+The team pilot supports [exact evidence and structured capture, distill and handoff records](TEAM_ARTIFACTS.md).
+This links source identities and verifies bounded lineage without granting execution authority.
+Independent protected audit and live ensemble integration remain unverified.
+
 ## Current limitations
 
 | Area | Limit and practical consequence |

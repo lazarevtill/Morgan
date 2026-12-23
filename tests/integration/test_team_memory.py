@@ -507,3 +507,55 @@ async def test_database_page_budget_does_not_block_another_space(
             headers=auth(env, "OTHER"),
         )
         assert other.status_code == 201, other.text
+
+
+async def test_exact_evidence_preserves_versions_and_scope(
+    team: tuple[Path, dict[str, str]],
+) -> None:
+    cfg, env = team
+    platform = "/v1/spaces/platform"
+    other = "/v1/spaces/other"
+    writer = auth(env, "SLACK")
+    reader = auth(env, "LOCAL")
+    outsider = auth(env, "OTHER")
+    async with client(cfg, env) as api:
+        empty = await api.post(platform + "/evidence", json={"ids": ["absent"]}, headers=reader)
+        assert empty.status_code == 200
+        assert empty.json() == {"space": "platform", "records": [], "missing_ids": ["absent"]}
+        assert not (cfg.parent / "teams/platform").exists()
+        first = await api.post(
+            platform + "/remember", json={"text": "Release Thursday"}, headers=writer
+        )
+        first_id = first.json()["memory_id"]
+        second = await api.post(
+            platform + "/remember",
+            json={"text": "Release Friday", "revises": [first_id]},
+            headers=writer,
+        )
+        assert second.status_code == 201
+        current = second.json()["memory_id"]
+        private = await api.post(
+            other + "/remember", json={"text": "Another space"}, headers=outsider
+        )
+        foreign = private.json()["memory_id"]
+        response = await api.post(
+            platform + "/evidence",
+            json={"ids": [first_id, current, foreign, "missing"]},
+            headers=reader,
+        )
+        assert response.status_code == 200, response.text
+        old, new = response.json()["records"]
+        assert old["text"] == "Release Thursday" and old["revision_state"] == "inactive"
+        assert new["text"] == "Release Friday" and new["revision_state"] == "active"
+        assert old["agent"] == new["agent"] == "slack-agent"
+        assert new["revision_root_id"] == first_id
+        assert new["recorded_at"] is not None
+        assert response.json()["missing_ids"] == [foreign, "missing"]
+        for denied_key in (writer, outsider):
+            denied = await api.post(
+                platform + "/evidence", json={"ids": [first_id]}, headers=denied_key
+            )
+            assert denied.status_code == 403
+        for bad in ([], [first_id, first_id], ["x"] * 33):
+            rejected = await api.post(platform + "/evidence", json={"ids": bad}, headers=reader)
+            assert rejected.status_code == 400

@@ -76,7 +76,8 @@ from an exact trusted commit and verify it before use.
 Share explicit notes across Slack and local agents in separate spaces with per-agent
 read/write permissions. The team service does not use or expose your personal MCP
 instance or database. See [setup and access model](docs/TEAM_MEMORY.md) and the
-[two-minute demo](docs/TEAM_MEMORY_DEMO_RU.md).
+[two-minute demo](docs/TEAM_MEMORY_DEMO_RU.md). For exact evidence, originals, derived summaries
+and structured handoffs, see [agent ensemble memory](docs/TEAM_ARTIFACTS.md).
 
 ## Connect an MCP client
 

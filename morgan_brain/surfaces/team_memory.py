@@ -31,7 +31,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from morgan_brain.composition import MemoryContext, build_memory_context
+from morgan_brain.composition import MemoryContext, build_memory_context, open_evidence_context
 from morgan_brain.config import Settings
 from morgan_brain.logging_setup import configure_logging
 from morgan_brain.memory.credentials import CredentialRefused
@@ -143,6 +143,16 @@ class _Remember(Strict):
 class _Recall(Strict):
     query: str = Field(min_length=1, max_length=4000)
     limit: int = Field(default=5, ge=1, le=20)
+    as_of: str | None = Field(default=None, max_length=64)
+
+    def cutoff(self) -> datetime | None:
+        return _instant(self.as_of)
+
+
+class _Evidence(Strict):
+    ids: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]] = Field(
+        min_length=1, max_length=32
+    )
     as_of: str | None = Field(default=None, max_length=64)
 
     def cutoff(self) -> datetime | None:
@@ -372,6 +382,37 @@ class TeamMemory:
             )
         return response
 
+    async def evidence(
+        self, space: str, ids: list[str], *, as_of: datetime | None = None
+    ) -> dict[str, Any]:
+        """Read exact source IDs, even inactive revisions, without a model or index."""
+        if self.storage.inspect(space) == "new":
+            return {"space": space, "records": [], "missing_ids": ids}
+        ctx = open_evidence_context(self.storage.path(space), busy_timeout_ms=100)
+        try:
+            result = await ctx.gate.evidence(
+                user_id="team", project=space, evidence_ids=ids, effective_at=as_of
+            )
+            return {
+                "space": space,
+                "records": [
+                    _note(row)
+                    | {
+                        "content_sha256": sha256(row.content.encode("utf-8")).hexdigest(),
+                        "recorded_at": row.recorded_at.isoformat() if row.recorded_at else None,
+                        "revision_root_id": row.revision_root_id,
+                        "revision_state": row.revision_state,
+                        "eligible_leaf_ids": row.eligible_leaf_ids,
+                        "eligible_leaf_count": row.eligible_leaf_count,
+                        "revision_truncated": row.revision_truncated,
+                    }
+                    for row in result.records
+                ],
+                "missing_ids": result.missing_ids,
+            }
+        finally:
+            ctx.conn.close()
+
     def decisions(self, space: str, limit: int) -> dict[str, Any] | None:
         """The newest decisions of the space's handbook; ``None`` when it has no handbook."""
         handbook = self.handbooks.get(space)
@@ -506,7 +547,7 @@ def _text(value: str) -> None:
     value.encode("utf-8")
 
 
-_Body = _Remember | _Recall | _Decisions
+_Body = _Remember | _Recall | _Evidence | _Decisions
 
 
 async def _perform(service: TeamMemory, space: str, agent: str, body: _Body) -> JSONResponse:
@@ -525,6 +566,8 @@ async def _perform(service: TeamMemory, space: str, agent: str, body: _Body) -> 
     if isinstance(body, _Recall):
         found = await service.recall(space, body.query, limit=body.limit, as_of=body.cutoff())
         return _reply(200, found)
+    if isinstance(body, _Evidence):
+        return _reply(200, await service.evidence(space, body.ids, as_of=body.cutoff()))
     listed = service.decisions(space, body.limit)
     return _reply(404, {"error": "no_handbook"}) if listed is None else _reply(200, listed)
 
@@ -567,6 +610,14 @@ def _read_body(data: Any) -> _Recall:
     read = _Recall.model_validate(data)
     _text(read.query)
     read.cutoff()
+    return read
+
+
+def _evidence_body(data: Any) -> _Evidence:
+    read = _Evidence.model_validate(data)
+    read.cutoff()
+    if len(set(read.ids)) != len(read.ids):
+        raise ValueError("Duplicate evidence ID")
     return read
 
 
@@ -631,6 +682,9 @@ class _TeamRoutes:
     async def recall(self, request: Request) -> JSONResponse:
         return await self.handle(request, "read", _read_body)
 
+    async def evidence(self, request: Request) -> JSONResponse:
+        return await self.handle(request, "read", _evidence_body)
+
     async def decisions(self, request: Request) -> JSONResponse:
         return await self.handle(request, "read", _Decisions.model_validate)
 
@@ -643,6 +697,7 @@ def build_team_app(service: TeamMemory) -> Starlette:
             Route("/v1/spaces", routes.spaces, methods=["GET"]),
             Route("/v1/spaces/{space}/remember", routes.remember, methods=["POST"]),
             Route("/v1/spaces/{space}/recall", routes.recall, methods=["POST"]),
+            Route("/v1/spaces/{space}/evidence", routes.evidence, methods=["POST"]),
             Route("/v1/spaces/{space}/decisions", routes.decisions, methods=["POST"]),
         ],
     )

@@ -125,6 +125,15 @@ class TeamMemoryClient:
             body["as_of"] = as_of
         return self._request(f"/{_space_id(space)}/recall", body)
 
+    def evidence(
+        self, space: str, ids: Sequence[str], *, as_of: str | None = None
+    ) -> dict[str, object]:
+        """Resolve exact note IDs, including earlier revisions, in one authorized space."""
+        body: dict[str, object] = {"ids": list(ids)}
+        if as_of is not None:
+            body["as_of"] = as_of
+        return self._request(f"/{_space_id(space)}/evidence", body)
+
     def decisions(self, space: str, *, limit: int | None = None) -> dict[str, object]:
         """The newest decisions of the space's handbook, by effective date."""
         return self._request(
@@ -281,6 +290,8 @@ def _run_action(client: TeamMemoryClient, args: argparse.Namespace) -> dict[str,
         return client.spaces()
     if args.action == "decisions":
         return client.decisions(args.space, limit=args.limit)
+    if args.action == "evidence":
+        return client.evidence(args.space, args.ids, as_of=args.as_of)
     if args.action == "remember":
         return client.remember(
             args.space,
@@ -306,6 +317,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--revises", action="append", default=[], metavar="MEMORY_ID", help="repeatable"
     )
     remember.add_argument("--effective-at", metavar="ISO_TIME")
+    evidence = actions.add_parser("evidence")
+    evidence.add_argument("ids", nargs="+", metavar="MEMORY_ID")
+    evidence.add_argument("--as-of", metavar="ISO_TIME")
     decisions = actions.add_parser("decisions")
     decisions.add_argument("--limit", type=int)
     recall = actions.add_parser("recall")
