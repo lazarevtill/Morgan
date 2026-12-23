@@ -89,10 +89,11 @@ Store one or two self-contained sentences that will still make sense months from
 - a conclusion from a measurement, with its evidence (see below).
 
 Use `morgan remember "<sentences>" --source user_stated`
-or `remember(text, project, source="user_stated")` for an actual user statement. Use `tool_observed` for tool results and `agent_inferred` for your
-inferences or proposals. Omitted source is `unknown`; never label your own suggestion
-`user_stated`. Author and source are reported provenance, not authentication, ownership
-or permission. Omit the author for the owner's own statements: Morgan records the owner.
+or `remember(text, project, source="user_stated")` for an actual user statement. Use
+`tool_observed` for tool results and `agent_inferred` for your inferences or proposals. Omitted
+source is `unknown`; never label your own suggestion `user_stated`. Author and source are reported
+provenance, not authentication, ownership or permission. Omit the author for the owner's own
+statements: Morgan records the owner.
 
 General preferences, goals, and relationships the owner chooses to share belong in
 `personal`: pass `--project personal` or `project="personal"`. A concise work checkpoint
@@ -114,11 +115,11 @@ An unlinked statement leaves the old one current, and recall can return either.
 
 The correction needs the same source and author as the old event, so an `agent_inferred` memory
 never corrects a `user_stated` one. It takes effect now unless `effective_at` says otherwise. For
-a fact, name its `support_event_ids`. Keep the same `event_id` only for an identical retry. Check revision/support state and all eligible branch
-references: a top-ranked branch does not settle a conflict. Follow source IDs using
-`evidence`; historical evidence remains inspectable. A future correction applies only at
-its effective time. Reported provenance does not authenticate an author or grant action
-permission. See the [versioned client contract][revision-contract].
+a fact, name its `support_event_ids`. Keep the same `event_id` only for an identical retry. Check
+revision/support state and all eligible branch references: a top-ranked branch does not settle a
+conflict. Follow source IDs using `evidence`; historical evidence remains inspectable. A future
+correction applies only at its effective time. Reported provenance does not authenticate an author
+or grant action permission. See the [versioned client contract][revision-contract].
 
 ## Runs and experiments
 
@@ -144,7 +145,8 @@ question may have been answered elsewhere.
 
 - Route around a refusal. If the owner's permissions refuse a Morgan tool, do not run the same
   operation through the `morgan` command, or the reverse; say it was refused.
-- Call `forget`: it erases an entire project and is not a way to remove one memory. Only when the user asks for exactly that.
+- Call `forget`: it erases an entire project and is not a way to remove one memory. Only when the
+  user asks for exactly that.
 - Use `ask_morgan` or `morgan ask` for a lookup: it runs a model and stores the exchange.
   Use recall.
 

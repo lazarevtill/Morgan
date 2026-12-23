@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +14,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app
+from tests.fakes import QuietHandler, loopback
 from tests.integration.test_team_handbook import configure, handbook, headers
 
 __all__ = ["handbook"]  # Shared fixture.
@@ -47,26 +46,12 @@ class _Models:
 def models() -> Iterator[_Models]:
     state = _Models()
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(QuietHandler):
         def do_POST(self) -> None:
-            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            body = json.dumps(state.answer(self.path, request)).encode()
-            try:
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            except OSError:  # The caller stopped waiting.
-                pass
+            self.reply_json(state.answer(self.path, self.request_json()))
 
-        def log_message(self, format: str, *args: object) -> None:
-            pass
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        state.endpoint = f"http://127.0.0.1:{server.server_port}/v1"
+    with loopback(Handler) as state.endpoint:
         yield state
-        server.shutdown()
 
 
 @dataclass

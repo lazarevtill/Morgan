@@ -118,8 +118,9 @@ come in" are answered by the directory names.
   chat model and sends no request: it registers the settings' embedding model and width on a
   writable database that has no embedding space, refusing instead when the vector table was
   created at another width (the hash and none backends register none), and it refuses a space
-  of another width than `MORGAN_EMBEDDING_DIM`, and hash and model vectors in one database. While a heavy migration step waits, it opens the
-  gate read-only and registers nothing. `build_app_context` adds the chat model.
+  of another width than `MORGAN_EMBEDDING_DIM`, and hash and model vectors in one database. While
+  a heavy migration step waits, it opens the gate read-only and registers nothing.
+  `build_app_context` adds the chat model.
 - `memory/` — the core. `gate.py` is the only door and `module.py` is the one write path and
   the fused recall; `embedder.py` is the embedding seam; `fingerprint.py` is the five frozen
   strings that identify an embedding space and the pure arithmetic (`cosine`, `compare`,
@@ -376,7 +377,8 @@ Python 3.12+, line length 100, `ruff` is the linter and formatter, `mypy --stric
 
 `surfaces/team_memory.py` (`morgan-team`) is a separate opt-in HTTP service over the same core:
 one database per space, per-agent read/write grants, POSIX only. `surfaces/team_config.py` reads
-`team.json` (agents, named teams, grants); `surfaces/team_storage.py` keeps `spaces.json` and the
+`team.json` (agents, named teams, grants); `surfaces/team_models.py` builds the local models it
+names; `surfaces/team_storage.py` keeps `spaces.json` and the
 deployment and space identity in every database, so a missing, foreign or retired one is refused;
 `surfaces/team_operator.py` and `team_check.py` are the offline `check`, `create`, `backup`,
 `restore` and `retire` commands. SIGHUP swaps in a whole valid configuration or keeps the running
@@ -391,8 +393,8 @@ of that model its fingerprint is checked before it is used again. One deadline c
 models get what is left of it. No space lock is held while a note is embedded: storage calls never
 await, and the store checks again before it commits. `handbook_reranker` optionally names a
 loopback `/rerank` model (`providers/rerank.py`) that orders the best handbook sections; without
-its answer the fused order stands. `note_reranker` does the same for notes found by meaning, fusing its
-order with the search's own. Stored notes and handbook text are untrusted evidence and
+its answer the fused order stands. `note_reranker` does the same for notes found by meaning,
+fusing its order with the search's own. Stored notes and handbook text are untrusted evidence and
 authorize nothing. See `docs/TEAM_MEMORY.md`.
 
 `owner_ui` is an opt-in bounded macOS dialog adapter over `owner_input`, with explicit

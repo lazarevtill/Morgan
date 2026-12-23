@@ -123,6 +123,15 @@ def summary(rows: list[dict[str, Any]], superseded: set[str]) -> dict[str, Any]:
     }
 
 
+def refusal(client: TeamMemoryClient, space: str) -> int:
+    """The status that keeps another team's agent out of *space*."""
+    try:
+        client.recall(space, "release")
+    except TeamMemoryRequestError as exc:
+        return exc.status
+    raise RuntimeError("Another team read the space")
+
+
 def run(frozen: dict[str, Any], models: dict[str, Any]) -> dict[str, Any]:
     notes = frozen["notes"]
     with tempfile.TemporaryDirectory(prefix="morgan-bilingual-") as scratch:
@@ -134,16 +143,10 @@ def run(frozen: dict[str, Any], models: dict[str, Any]) -> dict[str, Any]:
             started = time.perf_counter()
             ids = store(clients[SPACES[0]], SPACES[0], notes)
             stored = time.perf_counter() - started
-            try:
-                clients[SPACES[1]].recall(SPACES[0], "release")
-            except TeamMemoryRequestError as exc:
-                denied = exc.status
-            else:
-                raise RuntimeError("Another team read the space")
+            denied = refusal(clients[SPACES[1]], SPACES[0])
             names = {memory_id: name for name, memory_id in ids.items()}
             rows = [ask(clients[SPACES[0]], names, question) for question in frozen["questions"]]
-    superseded = {note["revises"] for note in notes if "revises" in note}
-    result = summary(rows, superseded)
+    result = summary(rows, {note["revises"] for note in notes if "revises" in note})
     result["remember_ms_mean"] = round(stored * 1000 / len(notes), 1)
     result["other_team_status"] = denied
     return {**result, "rows": rows}

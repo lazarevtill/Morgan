@@ -14,25 +14,13 @@ from morgan_brain.composition import build_memory_module
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.models import Memory, MemoryQuery
+from tests.fakes import PlacedEmbedder
 
 #: Lowercase, so no entity: the vector search ranks it first and so does the keyword search,
 #: which prefers the shorter of two texts that mention "harbor" once.
 PLAIN = "harbor was quiet"
 #: Capitalised mid-sentence, so "Harbor" is stored as an entity; ranked second by both searches.
 NAMED = "we moved Harbor again today"
-
-
-class PlacedEmbedder:
-    """Puts each text where the test says, so the ranking recall fuses is chosen, not hashed."""
-
-    def __init__(self, placed: dict[str, list[float]]) -> None:
-        self._placed = placed
-
-    async def embed(self, text: str) -> list[float]:
-        return self._placed.get(text, [1.0, 0.0, 0.0, 0.0])
-
-    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        return [await self.embed(t) for t in texts]
 
 
 async def test_a_stored_name_does_not_outrank_what_meaning_and_keywords_both_rank_higher(tmp_path):

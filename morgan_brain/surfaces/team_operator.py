@@ -19,7 +19,7 @@ from morgan_brain.memory import snapshot
 from morgan_brain.memory.migrations import DatabaseNeedsMigration
 from morgan_brain.surfaces.team_check import check
 from morgan_brain.surfaces.team_config import Config, read_config
-from morgan_brain.surfaces.team_memory import StoreSettings
+from morgan_brain.surfaces.team_models import StoreSettings
 from morgan_brain.surfaces.team_storage import (
     SpaceRefused,
     TeamStorage,

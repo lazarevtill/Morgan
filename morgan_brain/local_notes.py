@@ -22,7 +22,6 @@ from uuid import uuid4
 
 from morgan_brain.local_recurrence import Occurrence
 from morgan_brain.local_worker_state import RunObservation
-from morgan_brain.posix_locks import fcntl
 from morgan_brain.task_batches import TaskPermissionDenied, TaskPermissions, TaskPermit
 from morgan_brain.task_receipts import (
     ReceiptAccess,
@@ -44,6 +43,12 @@ from morgan_brain.tasks import (
 )
 
 ACTION = "write-markdown-v1"
+#: Why no workspace can be opened here. The memory CLI imports this module on every platform.
+_unsupported: ImportError | None = None
+try:
+    from morgan_brain.posix_locks import fcntl
+except ImportError as exc:
+    _unsupported = exc
 _MAX_APPROVAL = 300_000
 
 
@@ -63,6 +68,8 @@ class NoteWorkspace:
 
     def __init__(self, path: Path, *, create: bool = True) -> None:
         """Create a private workspace or validate an existing one without repairing its modes."""
+        if _unsupported is not None:
+            raise _unsupported
         if create:
             path.mkdir(mode=0o700, exist_ok=True)
         self.path = path.absolute()

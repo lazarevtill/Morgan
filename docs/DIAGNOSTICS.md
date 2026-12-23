@@ -41,11 +41,13 @@ database and do not initialize one.
 Defaults are two seconds for the slow threshold and 60 seconds for each probe timeout.
 JSON exposes `seconds`, `timeout_seconds`, `slow_after_seconds` and `error` under
 `provider_probe` and `embedding_probe`. The hash and none backends report the embedding provider
-as unused. `vectors_missing` counts memories that only keyword search can find. Chat status does not establish that the same server supports embeddings.
+as unused. `vectors_missing` counts memories that only keyword search can find. Chat status does
+not establish that the same server supports embeddings.
 
 An `embedding_dim_error` reports configured and stored widths. A fingerprint mismatch can
 also detect a model change at the same width. Restore the database's original model/configuration,
-or run `morgan reembed` to write the vectors with the new one. Restoring a snapshot does not convert its vectors.
+or run `morgan reembed` to write the vectors with the new one. Restoring a snapshot does not
+convert its vectors.
 
 ## Calibrate the relevance floor
 

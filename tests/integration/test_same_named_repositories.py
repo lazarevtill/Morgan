@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -14,8 +15,9 @@ from tests.integration.test_projects_are_registered_and_classified import (
     _repository,
     _row,
     _run,
-    pytestmark,  # noqa: F401 -- the same need for git on PATH
 )
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
 
 
 @pytest.fixture

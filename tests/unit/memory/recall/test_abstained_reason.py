@@ -17,6 +17,7 @@ from morgan_brain.composition import build_memory_module as build_placed
 from morgan_brain.memory.module import MemoryModule
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.models import Memory, MemoryQuery, TemporalFact
+from tests.fakes import PlacedEmbedder
 from tests.unit.memory.conftest import build_memory_module
 
 #: Where every text the placed embedder is not told about lands -- queries included.
@@ -25,19 +26,6 @@ _QUERY_VECTOR = [1.0, 0.0, 0.0, 0.0]
 _FLAT = [0.5, 0.866, 0.0, 0.0]
 #: Enough equally mediocre neighbours for the floor to judge: it needs five results.
 _BACKGROUND = [f"the Office grocery list number {n} for the weekend" for n in range(6)]
-
-
-class _PlacedEmbedder:
-    """Puts each text where the test says, so the scores recall sees are chosen, not hashed."""
-
-    def __init__(self, placed: dict[str, list[float]]) -> None:
-        self._placed = placed
-
-    async def embed(self, text: str) -> list[float]:
-        return self._placed.get(text, _QUERY_VECTOR)
-
-    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        return [await self.embed(t) for t in texts]
 
 
 async def _store(module: MemoryModule, texts: list[str]) -> None:
@@ -58,7 +46,7 @@ async def _placed_module(tmp_path: Path, *, extra: list[str]) -> MemoryModule:
     """
     module = build_placed(
         open_db(str(tmp_path / "m.db")),
-        embedder=_PlacedEmbedder(dict.fromkeys(_BACKGROUND, _FLAT)),
+        embedder=PlacedEmbedder(dict.fromkeys(_BACKGROUND, _FLAT)),
         dim=4,
         floor_margin=0.1,
     )

@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import json
 import secrets
-import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 
@@ -18,6 +16,7 @@ from starlette.testclient import TestClient
 from morgan_brain.memory import checked_embedder
 from morgan_brain.surfaces import team_memory
 from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app
+from tests.fakes import QuietHandler, loopback
 
 NOTE = "Rollback uses the previous release marker"
 #: Shares no word with NOTE, so only a vector can connect them.
@@ -49,29 +48,20 @@ class Model:
 def model() -> Iterator[Model]:
     state = Model()
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(QuietHandler):
         def do_POST(self) -> None:
-            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            texts = request["input"]
+            texts = self.request_json()["input"]
             texts = [texts] if isinstance(texts, str) else texts
             state.seen.extend(texts)
             rows = [{"index": i, "embedding": state.vector(t)} for i, t in enumerate(texts)]
-            body = json.dumps({"data": rows} if state.reply is None else state.reply).encode()
             refused = bool(state.refuses) and state.refuses in texts
-            self.send_response(413 if refused else 200 if state.up else 503)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self.reply_json(
+                {"data": rows} if state.reply is None else state.reply,
+                413 if refused else 200 if state.up else 503,
+            )
 
-        def log_message(self, format: str, *args: object) -> None:
-            pass
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        state.endpoint = f"http://127.0.0.1:{server.server_port}/v1"
+    with loopback(Handler) as state.endpoint:
         yield state
-        server.shutdown()
 
 
 @pytest.fixture
@@ -333,11 +323,17 @@ def test_an_unsafe_or_incomplete_model_fails_startup(
         TeamMemory.from_file(config, env)
 
 
-def test_a_space_written_by_a_model_is_retired_without_the_model(
-    tmp_path: Path, env: dict[str, str], model: Model
-) -> None:
+@pytest.fixture
+def written(tmp_path: Path, env: dict[str, str], model: Model) -> Iterator[TestClient]:
+    """A running service whose space already holds a note the model embedded."""
     with app(tmp_path, env, model) as api:
         assert call(api, env, "remember", text=NOTE)[0] == 201
+        yield api
+
+
+def test_a_space_written_by_a_model_is_retired_without_the_model(
+    tmp_path: Path, written: TestClient, model: Model
+) -> None:
     config = tmp_path / "team.json"
     body = json.loads(config.read_text())
     body["spaces"].remove("platform")
@@ -350,17 +346,14 @@ def test_a_space_written_by_a_model_is_retired_without_the_model(
 
 
 def test_a_reload_does_not_trust_the_model_it_finds(
-    tmp_path: Path, env: dict[str, str], model: Model
+    tmp_path: Path, env: dict[str, str], model: Model, written: TestClient
 ) -> None:
-    with app(tmp_path, env, model) as api:
-        assert call(api, env, "remember", text=NOTE)[0] == 201
-        model.up = False
-        assert call(api, env, "remember", text=OTHER)[0] == 503
-        model.up, model.axis = True, 4
-        assert api.portal is not None
-        reload = cast(Starlette, api.app).state.reload
-        assert api.portal.call(reload, tmp_path / "team.json", env)
-        assert call(api, env, "remember", text=OTHER) == (
-            503,
-            {"error": "embedding_space_mismatch"},
-        )
+    model.axis = 4  # Same address, name and width; other weights.
+    assert written.portal is not None
+    reload = cast(Starlette, written.app).state.reload
+    model.up = False
+    assert call(written, env, "remember", text=OTHER)[0] == 503
+    model.up = True
+    assert written.portal.call(reload, tmp_path / "team.json", env)
+    refused = call(written, env, "remember", text=OTHER)
+    assert refused == (503, {"error": "embedding_space_mismatch"})

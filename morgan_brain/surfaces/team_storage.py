@@ -20,6 +20,7 @@ from uuid import uuid4
 from pydantic import Field
 
 from morgan_brain.memory.store.db import readonly_uri
+from morgan_brain.posix_locks import fcntl
 from morgan_brain.surfaces.team_config import SLUG, Strict
 
 MARKER = ".morgan-team-v1"
@@ -98,7 +99,7 @@ def read_identity(path: Path, space: str) -> Identity | None:
 
 def _stamp(path: Path, space: str, identity: Identity) -> Identity:
     """Bind a new database, or one written before identities, unless another process has."""
-    with contextlib.closing(sqlite3.connect(path, timeout=0.1)) as conn, conn:
+    with contextlib.closing(sqlite3.connect(path, timeout=0.1)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         if (found := _identity(conn, space)) is not None:
             return found
@@ -112,6 +113,7 @@ def _stamp(path: Path, space: str, identity: Identity) -> Identity:
             "INSERT INTO morgan_team_identity VALUES (?, ?)",
             (identity.deployment, identity.space_id),
         )
+        conn.commit()
     return identity
 
 
@@ -168,7 +170,7 @@ class TeamStorage:
         lost = {space: _Space(id=uuid4().hex) for space in spaces - present}
         return _Ledger(
             deployment=deployments.pop(),
-            spaces=lost | {space: _Space(id=known[space].space_id) for space in known},
+            spaces=lost | {space: _Space(id=found.space_id) for space, found in known.items()},
         )
 
     def path(self, space: str) -> Path:
@@ -193,8 +195,6 @@ class TeamStorage:
 
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
-        import fcntl  # POSIX only, like the service.
-
         with (self.root / MARKER).open(encoding="utf-8") as marker:
             fcntl.flock(marker, fcntl.LOCK_EX)
             yield

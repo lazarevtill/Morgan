@@ -20,6 +20,7 @@ from datetime import datetime
 
 import structlog
 
+from morgan_brain.config import Settings
 from morgan_brain.memory import fingerprint
 from morgan_brain.memory.embedder import Embedder
 from morgan_brain.memory.store import erasure, spaces, vectors
@@ -48,21 +49,21 @@ class Reembedded:
 async def reembed(
     conn: sqlite3.Connection,
     embedder: Embedder,
+    settings: Settings,
     *,
-    model: str,
-    dims: int,
-    tolerance: float,
     everything: bool,
     clock: Callable[[], datetime],
 ) -> Reembedded:
-    """Give every memory a vector of *model*. *embedder* is the unchecked adapter: the database
-    may belong to another model, which is the point.
+    """Give every memory a vector of the configured model. *embedder* is the unchecked adapter:
+    the database may belong to another model, which is the point.
 
     When the model answering is the one the active space recorded, only memories without a
     vector are embedded; *everything* embeds them all regardless. Another process may store and
     forget meanwhile: what it stored is embedded before the swap, and what it forgot is not
     brought back.
     """
+    model, dims = settings.embedding_model, settings.embedding_dim
+    tolerance = settings.embedding_fingerprint_tolerance
     reference = await _strings(embedder, dims)
     conn.execute("DROP TABLE IF EXISTS temp.staged_vectors")
     conn.execute("CREATE TEMP TABLE staged_vectors (id TEXT PRIMARY KEY, embedding BLOB)")
@@ -91,7 +92,7 @@ async def reembed(
         with write_transaction(conn):
             if conn.execute(_UNSTAGED, (1,)).fetchone() is not None:
                 continue
-            # A store prepared before this swap carries the old model's vector: make it stale.
+            # Stores and recalls prepared before this swap carry the old model's vector.
             erasure.advance_generation(conn)
             if not keep:
                 vectors.recreate(conn, dim=dims)

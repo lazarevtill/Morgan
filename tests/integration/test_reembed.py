@@ -19,6 +19,7 @@ from morgan_brain.memory import fingerprint
 from morgan_brain.memory import reembed as reembed_module
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.models import Memory, MemoryQuery
+from morgan_brain.providers.wire import EmbeddingSpaceMismatch
 from morgan_brain.surfaces.cli.maintenance import cmd_reembed
 from tests.fakes import counting_model_server, model_server
 
@@ -225,3 +226,34 @@ def test_the_fingerprint_is_the_new_models(tmp_path):
         conn.close()
     assert space["status"] == "active"
     assert len(space["fingerprint"]) == len(fingerprint.STRINGS) * 8 * 4
+
+
+@pytest.mark.parametrize("width", [8, 16])
+async def test_a_recall_overtaken_by_a_reembed_never_searches_with_the_old_vector(tmp_path, width):
+    with model_server(embedding_dim=8) as url, model_server(embedding_dim=width) as new_url:
+        first = _settings(tmp_path, url)
+        await _store(first, "the harbor mirror is stale")
+        ctx = build_memory_context(first)
+        try:
+            query = MemoryQuery(user_id=first.owner_user_id, project="p", text="harbor", top_k=1)
+            await ctx.gate.recall(query)  # The process has proven its model.
+            embed, asked = ctx.embedder.embed, []
+
+            async def overtaken(text: str) -> list[float]:
+                vector = await embed(text)
+                asked.append(text)
+                if len(asked) == 1:
+                    new = _settings(tmp_path, new_url, embedding_dim=width)
+                    await _reembed(new, everything=True)
+                return vector
+
+            ctx.embedder.embed = overtaken
+            if width == 8:
+                [found] = (await ctx.gate.recall(query)).memories
+                assert found.content == "the harbor mirror is stale"
+                assert asked == ["harbor", "harbor"]
+            else:
+                with pytest.raises(EmbeddingSpaceMismatch):
+                    await ctx.gate.recall(query)
+        finally:
+            ctx.conn.close()

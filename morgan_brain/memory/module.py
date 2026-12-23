@@ -464,16 +464,26 @@ class MemoryModule:
             await self._embedder.check()
 
     async def recall(self, query: MemoryQuery) -> RecallOutcome:
+        while (outcome := await self._recall_once(query)) is None:
+            pass  # The vectors were replaced while the query was embedded: ask again.
+        return outcome
+
+    async def _recall_once(self, query: MemoryQuery) -> RecallOutcome | None:
+        """One attempt, or None when the query's vector may belong to a replaced embedding space:
+        ``morgan reembed`` advances the erasure generation, as ``forget`` does."""
         # None means "no project filter" at the store layer -- the cross-project escape hatch.
         if self._embedder is None:
             query = query.model_copy(update={"keyword_only": True})
         scopes = query.scopes()
         # An index takes one project or none; with two, the candidates alone hold the scope.
         project = scopes[0] if scopes is not None and len(scopes) == 1 else None
+        generation = erasure_store.generation_for_reading(self._conn)
         embed_started = time.monotonic()
         q_vector = None if query.keyword_only else await self._query_vector(query)
         embed_elapsed = time.monotonic() - embed_started
         with read_transaction(self._conn):
+            if q_vector and erasure_store.generation_for_reading(self._conn) != generation:
+                return None
             resolver = RevisionResolver(
                 self._episodics, conn=self._conn, at=query.effective_at or self._clock()
             )
@@ -677,12 +687,15 @@ class MemoryModule:
         with read_transaction(self._conn):
             resolver = RevisionResolver(self._episodics, conn=self._conn, at=self._clock())
             candidates = resolver.ranked_candidates(user_id=user_id, project=project)
-            sql = "SELECT id FROM memories WHERE kind = 'episodic' "
-            sql += "AND source IN ('user_stated', 'tool_observed') AND id IN ("
-            sql += candidates.sql
-            sql += ") ORDER BY morgan_effective_us(COALESCE(recorded_at, created_at)) DESC, "
-            sql += "morgan_effective_us(created_at) DESC, id DESC"
-            rows = self._conn.execute(sql, candidates.params)
+            ids = [row[0] for row in self._conn.execute(candidates.sql, candidates.params)]
+            rows = self._conn.execute(
+                "SELECT id FROM memories WHERE kind = 'episodic' "
+                "AND source IN ('user_stated', 'tool_observed') "
+                "AND id IN (SELECT value FROM json_each(?)) "
+                "ORDER BY morgan_effective_us(COALESCE(recorded_at, created_at)) DESC, "
+                "morgan_effective_us(created_at) DESC, id DESC",
+                (json.dumps(ids),),
+            )
             eligible = (
                 event.id
                 for event in (self._episodics.get(row["id"]) for row in rows)

@@ -21,7 +21,7 @@ from morgan_brain.surfaces.team_config import (
     read_config,
     reason,
 )
-from morgan_brain.surfaces.team_memory import handbook_indexes, require_embedding_mode
+from morgan_brain.surfaces.team_models import handbook_indexes, require_embedding_mode
 from morgan_brain.surfaces.team_storage import TeamStorage
 
 

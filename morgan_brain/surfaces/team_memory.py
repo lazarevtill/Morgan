@@ -26,7 +26,6 @@ from pydantic import (
     StringConstraints,
     ValidationError,
 )
-from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
 from starlette.applications import Starlette
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
@@ -36,14 +35,11 @@ from morgan_brain.composition import MemoryContext, build_memory_context
 from morgan_brain.config import Settings
 from morgan_brain.logging_setup import configure_logging
 from morgan_brain.memory.credentials import CredentialRefused
-from morgan_brain.memory.embedder import Embedder
 from morgan_brain.memory.recall.fusion import reciprocal_rank_fusion
 from morgan_brain.memory.revisions import RevisionError
 from morgan_brain.memory.store import spaces as embedding_spaces
 from morgan_brain.memory.store.episodic import EventIdentityConflict
-from morgan_brain.memory.store.vectors import declared_width
 from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind, Scope
-from morgan_brain.providers.factory import build_embedder
 from morgan_brain.providers.rerank import LocalReranker
 from morgan_brain.providers.wire import (
     EmbeddingSpaceMismatch,
@@ -51,11 +47,11 @@ from morgan_brain.providers.wire import (
     ProviderReplyInvalid,
     ProviderUnreachable,
 )
+from morgan_brain.surfaces import team_operator
 from morgan_brain.surfaces.team_config import (
     MAX_BODY,
     TOKEN,
     Agent,
-    Config,
     NoteEmbedding,
     Permission,
     Strict,
@@ -64,19 +60,22 @@ from morgan_brain.surfaces.team_config import (
     read_config,
     reason,
 )
+from morgan_brain.surfaces.team_models import (
+    MAX_EMBEDDING_RESPONSE,
+    EmbeddingMode,
+    StoreSettings,
+    handbook_indexes,
+    require_embedding_mode,
+    reranker_of,
+)
 from morgan_brain.surfaces.team_storage import SpaceRefused, TeamStorage
 from morgan_brain.team_handbook import (
-    MAX_CHUNKS,
-    MAX_FILES,
     RERANK_QUERY_CHARS,
     SEMANTIC_COOLDOWN,
-    SEMANTIC_DEADLINE,
     HandbookEmbedding,
     HandbookIndex,
-    load_handbooks,
 )
 
-MAX_EMBEDDING_RESPONSE = 2 * 1024 * 1024
 #: The most of a recall that searching notes by meaning may take. Words are searched after it.
 NOTE_SEARCH_SECONDS = 2.0
 #: Notes the optional reranker reads, and how much of each: about what a 512-token model takes.
@@ -154,49 +153,8 @@ class _Decisions(Strict):
     limit: int = Field(default=3, ge=1, le=20)
 
 
-class StoreSettings(Settings):
-    @classmethod
-    def settings_customise_sources(
-        cls,
-        settings_cls: type[BaseSettings],
-        init_settings: PydanticBaseSettingsSource,
-        env_settings: PydanticBaseSettingsSource,
-        dotenv_settings: PydanticBaseSettingsSource,
-        file_secret_settings: PydanticBaseSettingsSource,
-    ) -> tuple[PydanticBaseSettingsSource, ...]:
-        # Pydantic calls this override by keyword. Only explicit settings are authoritative.
-        del settings_cls, env_settings, dotenv_settings, file_secret_settings
-        return (init_settings,)
-
-
 class _SpaceCapacity(ValueError):
     pass
-
-
-class _EmbeddingMode(ValueError):
-    """The space's stored vectors were not written by the configured kind of embedding."""
-
-
-def require_embedding_mode(path: Path, *, dimension: int | None) -> None:
-    """Keep vectors of different origin apart. *dimension* is the model's, None for hash.
-
-    A model registers its space before it writes and the hash backend registers none, so notes
-    without a registered space hold hash vectors. A swap at the same width is caught later, by
-    the space's fingerprint.
-    """
-    with contextlib.closing(sqlite3.connect(path, timeout=0.1)) as conn:
-        conn.row_factory = sqlite3.Row
-        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema")}
-        space = embedding_spaces.active(conn) if "embedding_spaces" in tables else None
-        if dimension is None:
-            fits = space is None
-        elif space is not None:
-            fits = space.dims == dimension
-        else:
-            notes = "memories" in tables and conn.execute("SELECT 1 FROM memories").fetchone()
-            fits = not notes and declared_width(conn, table_name="vec_items") in (None, dimension)
-    if not fits:
-        raise _EmbeddingMode("The space holds vectors of another embedding backend")
 
 
 def _limit_database(conn: sqlite3.Connection, pages: int) -> None:
@@ -206,56 +164,6 @@ def _limit_database(conn: sqlite3.Connection, pages: int) -> None:
     if actual != pages:
         raise _SpaceCapacity("Team database exceeds its configured page budget")
     conn.execute("PRAGMA journal_size_limit=1048576")
-
-
-def handbook_indexes(config: Config, spaces: frozenset[str]) -> dict[str, HandbookIndex]:
-    if not config.handbooks.keys() <= spaces:
-        raise ValueError("Handbooks must be assigned to an existing space")
-    if config.handbook_reranker is not None and not config.handbooks:
-        raise ValueError("A handbook reranker needs handbook sources")
-    if not config.handbooks and config.handbook_embedding is None:
-        return {}
-    if not config.handbooks or config.handbook_embedding is None:
-        raise ValueError("Handbook sources and a local embedding model must be configured together")
-    if (
-        any(not sources for sources in config.handbooks.values())
-        or sum(len(source.files) for sources in config.handbooks.values() for source in sources)
-        > MAX_FILES
-    ):
-        raise ValueError(f"Configure between 1 and {MAX_FILES} total handbook files")
-    embedder = _handbook_embedder(config.handbook_embedding)
-    reranker = _reranker(config.handbook_reranker)
-    indexes = {}
-    total = 0
-    for space, sources in config.handbooks.items():
-        chunks = load_handbooks(sources)
-        total += len(chunks)
-        if total > MAX_CHUNKS or not chunks:
-            raise ValueError("Handbook snapshot is empty or exceeds the total section limit")
-        indexes[space] = HandbookIndex(chunks, embedder, reranker)
-    return indexes
-
-
-def _reranker(model: HandbookEmbedding | None) -> LocalReranker | None:
-    return None if model is None else LocalReranker(model.local_endpoint(), model.model)
-
-
-def _handbook_embedder(model: HandbookEmbedding) -> Embedder:
-    return build_embedder(
-        StoreSettings(
-            embedding_backend="provider",
-            embedding_endpoint=model.local_endpoint(),
-            embedding_model=model.model,
-            # A busy CPU needs seconds for a batch of sections. One that never fits in an attempt
-            # would leave the index unbuilt for good.
-            embedding_timeout_seconds=SEMANTIC_DEADLINE,
-            embedding_retry_budget_seconds=SEMANTIC_DEADLINE,
-            embedding_unreachable_budget_seconds=0.5,
-            embedding_retry_backoff_seconds=0.1,
-        ),
-        trust_env=False,
-        max_response_bytes=MAX_EMBEDDING_RESPONSE,
-    )
 
 
 def _note_model_settings(model: NoteEmbedding, *, reading: bool) -> dict[str, Any]:
@@ -325,12 +233,12 @@ class TeamMemory:
         self.spaces = spaces
         self._agents = agents
         self._page_budget = page_budget
-        self._handbooks = dict(handbooks or {})
+        self.handbooks = dict(handbooks or {})
         self._note_embedding = note_embedding
         self._note_model = _NoteModel()
         self._note_reranker = note_reranker
         self._recall_seconds = recall_seconds
-        self._handbook_models = handbook_models
+        self.handbook_models = handbook_models
 
     @classmethod
     def from_file(cls, path: Path, env: Mapping[str, str]) -> TeamMemory:
@@ -345,18 +253,18 @@ class TeamMemory:
             page_budget=config.max_db_pages_per_space,
             handbooks=handbooks,
             note_embedding=config.note_embedding,
-            note_reranker=_reranker(config.note_reranker),
+            note_reranker=reranker_of(config.note_reranker),
             recall_seconds=config.recall_deadline_seconds,
             handbook_models=(config.handbook_embedding, config.handbook_reranker),
         )
 
     def keep_indexes_of(self, running: TeamMemory) -> None:
         """Reuse the vectors of every handbook that is still the same text and model."""
-        if self._handbook_models != running._handbook_models:
+        if self.handbook_models != running.handbook_models:
             return
-        for space, index in running._handbooks.items():
-            if space in self._handbooks and self._handbooks[space].chunks == index.chunks:
-                self._handbooks[space] = index
+        for space, index in running.handbooks.items():
+            if space in self.handbooks and self.handbooks[space].chunks == index.chunks:
+                self.handbooks[space] = index
 
     def principal(self, header: str) -> Agent | None:
         scheme, separator, candidate = header.partition(" ")
@@ -454,7 +362,7 @@ class TeamMemory:
         response = await self._recall_notes(
             space, query, limit=limit, as_of=as_of, model_deadline=model_deadline
         )
-        if (handbook := self._handbooks.get(space)) is not None:
+        if (handbook := self.handbooks.get(space)) is not None:
             response["handbook"] = await handbook.search(
                 query,
                 limit,
@@ -466,7 +374,7 @@ class TeamMemory:
 
     def decisions(self, space: str, limit: int) -> dict[str, Any] | None:
         """The newest decisions of the space's handbook; ``None`` when it has no handbook."""
-        handbook = self._handbooks.get(space)
+        handbook = self.handbooks.get(space)
         return None if handbook is None else {"space": space} | handbook.decisions(limit)
 
     async def _recall_notes(
@@ -630,7 +538,7 @@ async def _team_operation(service: TeamMemory, space: str, agent: str, body: _Bo
         return _reply(409, {"error": "request_conflict"})
     except RevisionError as exc:
         return _reply(409, {"error": "revision_refused", "reason": exc.reason})
-    except (_EmbeddingMode, EmbeddingSpaceMismatch) as exc:
+    except (EmbeddingMode, EmbeddingSpaceMismatch) as exc:
         log.warning("team-memory.embedding-space-mismatch", error_type=type(exc).__name__)
         return _reply(503, {"error": "embedding_space_mismatch"})
     except _NOTE_MODEL_FAILURES as exc:
@@ -756,9 +664,6 @@ async def _serve(server: uvicorn.Server, reload: Callable[[], Coroutine[Any, Any
 
 
 def main(argv: list[str] | None = None) -> int:
-    # It builds on this module, so it cannot be imported above.
-    from morgan_brain.surfaces import team_operator
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--port", type=int, default=8092)

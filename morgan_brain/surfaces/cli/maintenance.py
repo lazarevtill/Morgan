@@ -130,12 +130,13 @@ def _open_existing(db_path: str, settings: Settings) -> sqlite3.Connection:
     return open_db(db_path, busy_timeout_ms=settings.db_busy_timeout_ms)
 
 
-async def cmd_reembed(args: argparse.Namespace, settings: Settings, project: str) -> dict[str, Any]:
+async def cmd_reembed(
+    args: argparse.Namespace, settings: Settings, _project: str
+) -> dict[str, Any]:
     """Write the stored vectors again with the configured model (``memory/reembed.py``), behind
     a snapshot.
 
-    *project* is accepted only because ``main()`` computes it for every verb: the whole
-    database has one embedding model.
+    ``main()`` passes every verb a project; here the whole database has one embedding model.
     """
     if settings.embedding_backend != "provider":
         raise ValueError(
@@ -156,9 +157,7 @@ async def cmd_reembed(args: argparse.Namespace, settings: Settings, project: str
         result = await reembed(
             conn,
             build_embedder(settings, budget="import"),
-            model=settings.embedding_model,
-            dims=settings.embedding_dim,
-            tolerance=settings.embedding_fingerprint_tolerance,
+            settings,
             everything=args.all,
             clock=_utcnow,
         )

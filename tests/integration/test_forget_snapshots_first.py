@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -24,6 +23,7 @@ from morgan_brain.memory.module import MemoryModule
 from morgan_brain.models import Memory
 from morgan_brain.surfaces.cli.__main__ import main
 from morgan_brain.surfaces.cli.commands import cmd_forget
+from tests.integration.test_migrate_cli import _json, _memories
 
 
 def test_cli_forget_writes_a_snapshot_before_erasing(tmp_path, monkeypatch, capsys):
@@ -34,7 +34,7 @@ def test_cli_forget_writes_a_snapshot_before_erasing(tmp_path, monkeypatch, caps
     payload = _json(capsys)
     snapshot = Path(payload["snapshot"])
     assert snapshot.is_file()
-    assert _memories_in(snapshot) == 1 and payload["memories"] == 1
+    assert _memories(snapshot) == 1 and payload["memories"] == 1
 
 
 async def test_the_mcp_tool_does_the_same(tmp_path, monkeypatch):
@@ -74,7 +74,7 @@ async def test_a_memory_stored_after_the_snapshot_is_not_erased(
     monkeypatch.setattr(snapshot, "take", another_process_writes_after_it)
     with pytest.raises(ChangedSinceSnapshot, match="nothing was erased"):
         await cmd_forget(argparse.Namespace(all_projects=all_projects), settings, "p")
-    assert _memories_in(Path(sqlite_path(settings.temporal_db_url))) == 1
+    assert _memories(Path(sqlite_path(settings.temporal_db_url))) == 1
 
 
 async def test_all_projects_are_erased_together_or_not_at_all(tmp_path, monkeypatch):
@@ -94,7 +94,7 @@ async def test_all_projects_are_erased_together_or_not_at_all(tmp_path, monkeypa
     monkeypatch.setattr(MemoryModule, "_erase", fails_on_the_second)
     with pytest.raises(RuntimeError, match="disk is full"):
         await cmd_forget(argparse.Namespace(all_projects=True), settings, "p")
-    assert _memories_in(Path(sqlite_path(settings.temporal_db_url))) == 2
+    assert _memories(Path(sqlite_path(settings.temporal_db_url))) == 2
 
     monkeypatch.setattr(MemoryModule, "_erase", erase)
     result = await cmd_forget(argparse.Namespace(all_projects=True), settings, "p")
@@ -188,15 +188,3 @@ def _snapshot_files(directory: Path) -> list[Path]:
     """Same reason as ``_is_file`` -- a plain function keeps the blocking glob out of the
     ``async def`` test body."""
     return list(directory.glob("*.db"))
-
-
-def _memories_in(db_path: Path) -> int:
-    conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
-    try:
-        return int(conn.execute("SELECT count(*) FROM memories").fetchone()[0])
-    finally:
-        conn.close()
-
-
-def _json(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
-    return json.loads(capsys.readouterr().out)

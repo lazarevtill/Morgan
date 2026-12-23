@@ -112,21 +112,18 @@ All data and keys from this demo are disposable; it does not connect to Slack.
 | Recall | `POST /v1/spaces/{space}/recall` | `{"query":"…","limit":5,"as_of":"2026-12-01T00:00:00Z"}` |
 | List decisions | `POST /v1/spaces/{space}/decisions` | `{"limit":3}`; needs a [handbook](#decisions-in-the-handbook) |
 
-`revises`, `effective_at` and `as_of` are optional. All use a per-agent bearer credential. JSON must be UTF-8 and
-no larger than 64 KiB on the wire; prefer raw UTF-8 over escaping every non-ASCII character.
-`request_id` makes write delivery
-idempotent per space and authenticated agent: the same text and `revises` IDs, in any
-order, return the same ID; a different text or different `revises` IDs return 409 and
-leave the first record intact.
-Recognized credential-shaped text is rejected with a fixed 400 response and
-does not enter the database. A storage-capacity rejection returns 507.
-Read and write grants are independent. Invalid credentials receive 401;
-unauthorized or unknown spaces receive the same 403. Authenticated writer
-identity comes from the server, not the body. The team API has no cross-space
-search, public access, delete/forget, model execution, or policy-modification
-endpoint. An operator changes grants or revokes a token by editing the deployment
-config/secrets and [reloading](#change-access-or-the-handbook-without-a-restart) or
-restarting the server.
+`revises`, `effective_at` and `as_of` are optional. All use a per-agent bearer credential. JSON
+must be UTF-8 and no larger than 64 KiB on the wire; prefer raw UTF-8 over escaping every
+non-ASCII character. `request_id` makes write delivery idempotent per space and authenticated
+agent: the same text and `revises` IDs, in any order, return the same ID; a different text or
+different `revises` IDs return 409 and leave the first record intact. Recognized credential-shaped
+text is rejected with a fixed 400 response and does not enter the database. A storage-capacity
+rejection returns 507. Read and write grants are independent. Invalid credentials receive 401;
+unauthorized or unknown spaces receive the same 403. Authenticated writer identity comes from the
+server, not the body. The team API has no cross-space search, public access, delete/forget, model
+execution, or policy-modification endpoint. An operator changes grants or revokes a token by
+editing the deployment config/secrets and
+[reloading](#change-access-or-the-handbook-without-a-restart) or restarting the server.
 
 Without `note_embedding`, team memory ranks notes with Morgan's text index alone:
 it matches exact words, not meaning or other forms of a word, and needs no model.
@@ -264,9 +261,9 @@ characters, or when it did not answer in time, and the notes then keep the searc
 
 In the [Russian/English measurement](measurements/2026-12-23-team-notes-bilingual.md) the right
 note came first for 43 of 68 questions instead of 27, and a recall took 1.0 s instead of
-14 ms on two CPU threads. English questions about Russian notes gained nothing. Start `examples/team-memory/onnx_rerank_server.py` with `--max-length 512` for notes.
-With a handbook reranker as well, the notes are reranked first and the handbook gets what is
-left of the deadline.
+14 ms on two CPU threads. English questions about Russian notes gained nothing. Start
+`examples/team-memory/onnx_rerank_server.py` with `--max-length 512` for notes. With a handbook
+reranker as well, the notes are reranked first and the handbook gets what is left of the deadline.
 
 ## Recall deadline
 
@@ -459,8 +456,8 @@ with a model name that matches its API. The app does not start the model server.
   decides their order; a section naming an incident key from the question stays
   first. One request runs at a time and recall waits at most three seconds. A
   slow, invalid or unavailable reranker leaves the fused order, and is not asked
-  again for five seconds, unless the recall deadline cut it short. A question that does not go to the embedding model
-  does not go to the reranker either, nor does one longer than 300 characters:
+  again for five seconds, unless the recall deadline cut it short. A question that does not go to
+  the embedding model does not go to the reranker either, nor does one longer than 300 characters:
   reranking helped short questions and hurt whole-paragraph queries. It never reorders `memories`.
   `examples/team-memory/onnx_rerank_server.py` is a reference server.
 - The existing recall response gains a `handbook` field only for configured

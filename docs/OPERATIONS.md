@@ -129,9 +129,9 @@ workflow's recovery contract before resuming any execution.
 
 `morgan forget --project NAME` snapshots first, then erases registered data for that owner/project.
 If another process writes between the snapshot and the erasure, nothing is erased and the command
-says to run it again. After commit it vacuums the database and requests WAL truncation. Another reader can block the
-checkpoint; Morgan reports the warning and a later checkpoint is needed. This is functional
-database erasure, not certified removal from storage media, exports or backups.
+says to run it again. After commit it vacuums the database and requests WAL truncation. Another
+reader can block the checkpoint; Morgan reports the warning and a later checkpoint is needed. This
+is functional database erasure, not certified removal from storage media, exports or backups.
 
 ## Security and verification records
 
