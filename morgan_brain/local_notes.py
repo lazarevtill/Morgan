@@ -7,7 +7,6 @@ against code running as that account. All cooperating runners must use the works
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import hashlib
 import json
 import os
@@ -44,6 +43,12 @@ from morgan_brain.tasks import (
 )
 
 ACTION = "write-markdown-v1"
+#: Why no workspace can be opened here. The memory CLI imports this module on every platform.
+_unsupported: ImportError | None = None
+try:
+    from morgan_brain.posix_locks import fcntl
+except ImportError as exc:
+    _unsupported = exc
 _MAX_APPROVAL = 300_000
 
 
@@ -63,6 +68,8 @@ class NoteWorkspace:
 
     def __init__(self, path: Path, *, create: bool = True) -> None:
         """Create a private workspace or validate an existing one without repairing its modes."""
+        if _unsupported is not None:
+            raise _unsupported
         if create:
             path.mkdir(mode=0o700, exist_ok=True)
         self.path = path.absolute()

@@ -59,3 +59,22 @@ def test_rejected_commit_closes_owned_transaction(transaction):
         assert not conn.in_transaction
     finally:
         conn.close()
+
+
+def test_full_database_preserves_nested_write_error(tmp_path):
+    conn = sqlite3.connect(tmp_path / "bounded.db")
+    try:
+        conn.execute("CREATE TABLE notes (text BLOB)")
+        assert conn.execute("PRAGMA page_count").fetchone()[0] == 2
+        conn.execute("PRAGMA max_page_count=2")
+        with (
+            pytest.raises(sqlite3.Error) as failed,
+            write_transaction(conn),
+            write_transaction(conn),
+        ):
+            conn.execute("INSERT INTO notes VALUES (zeroblob(32768))")
+        assert failed.value.sqlite_errorcode == sqlite3.SQLITE_FULL
+        assert not conn.in_transaction
+        assert conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0] == 0
+    finally:
+        conn.close()

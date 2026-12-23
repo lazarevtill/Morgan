@@ -6,16 +6,16 @@ was able to resume after forget and create an unsupported fact; after explicit c
 it could still create the old value; after another inferred fact it could supersede that
 newer value. All three occurred on the integrated erasure-generation/revision base.
 
-The consolidator now captures the global erasure generation before selecting sources,
-then obtains scoped candidate inputs and an ephemeral immutable basis in one SQLite
+The consolidator now captures the global erasure generation before selecting the newest
+eligible sources, then obtains scoped candidate inputs and an ephemeral immutable basis in one SQLite
 read snapshot. The basis contains source IDs, reported provenance fingerprints, revision
 roots and complete current leaf sets, plus a digest and IDs of the complete current fact
 inventory. Fact digests include value, source, author, scope, intervals, confidence,
 last-confirmed and support IDs. Derived display state is excluded from the digest;
 ineligible/conflicted facts are excluded consistently on both sides.
 
-Preparation refuses an already active transaction before source selection or model work, preserving
-the caller's pending transaction. No read transaction is held during embeddings or generation.
+Preparation refuses an already active transaction before selection or model work, preserving
+the caller's pending transaction. No read transaction is held during generation.
 Before any apply effect,
 the existing write transaction checks the generation, source eligibility, provenance,
 revision leaves and fact inventory again. A scheduled correction becoming effective

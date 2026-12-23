@@ -16,22 +16,10 @@ from morgan_brain.composition import build_memory_module
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.models import Memory, MemoryKind, MemoryQuery, MemorySource
+from tests.fakes import PlacedEmbedder
 
 QUERY = "minecraft server on ubuntu"
 FLAT = [0.5, 0.866, 0.0, 0.0]  # cosine 0.5 to the query: an equally mediocre neighbour
-
-
-class PlacedEmbedder:
-    """Puts each text where the test says, so the scores recall sees are chosen, not hashed."""
-
-    def __init__(self, placed: dict[str, list[float]]) -> None:
-        self._placed = placed
-
-    async def embed(self, text: str) -> list[float]:
-        return self._placed.get(text, [1.0, 0.0, 0.0, 0.0])
-
-    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        return [await self.embed(t) for t in texts]
 
 
 #: Equally mediocre neighbours, so the vector search has a background to judge the margin

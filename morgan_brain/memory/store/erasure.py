@@ -26,6 +26,12 @@ def read_generation(conn: sqlite3.Connection) -> int:
     return int(row[0])
 
 
+def generation_for_reading(conn: sqlite3.Connection) -> int | None:
+    """``None`` on a database still waiting for `morgan migrate`, which has no generation."""
+    known = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'erasure_state'").fetchone()
+    return read_generation(conn) if known else None
+
+
 def advance_generation(conn: sqlite3.Connection) -> None:
     """Invalidate prepared stores in the same transaction as an erasure."""
     if (

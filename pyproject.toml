@@ -21,9 +21,12 @@ dependencies = [
     # The MCP server is a primary surface, not an extra. MCP 2.x changes transport/API
     # types from HTTPX to HTTPX2 and needs a separate adapter migration.
     "mcp>=1.30.0,<2.0",
+    "starlette>=0.49.3,<2",
+    "uvicorn>=0.38,<1",
 ]
 
 [project.optional-dependencies]
+slack = ["slack-bolt>=1.31.2,<2"]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
@@ -38,6 +41,10 @@ dev = [
 [project.scripts]
 morgan = "morgan_brain.surfaces.cli.__main__:main"
 morgan-mcp = "morgan_brain.surfaces.mcp_server:main"
+morgan-team = "morgan_brain.surfaces.team_memory:main"
+morgan-team-client = "morgan_brain.team_client:main"
+morgan-team-mcp = "morgan_brain.team_mcp:main"
+morgan-team-slack = "morgan_brain.slack_team:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["morgan_brain"]

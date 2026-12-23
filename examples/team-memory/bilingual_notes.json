@@ -1,0 +1,599 @@
+{
+ "description": "Frozen synthetic Russian/English team notes and questions. Written before any run; not for tuning.",
+ "notes": [
+  {
+   "id": "e-rollback",
+   "language": "en",
+   "text": "If a release misbehaves, go back to the previous tag first and investigate afterwards."
+  },
+  {
+   "id": "e-freeze",
+   "language": "en",
+   "text": "No deployments from 20 December until 8 January, except fixes for an outage."
+  },
+  {
+   "id": "e-onboard",
+   "language": "en",
+   "text": "A newcomer gets a buddy for the first three weeks and does not take on-call shifts during that time."
+  },
+  {
+   "id": "e-budget",
+   "language": "en",
+   "text": "Every conference trip needs approval from the department lead at least a month ahead."
+  },
+  {
+   "id": "e-logs",
+   "language": "en",
+   "text": "Application logs are deleted after 30 days; audit records are kept for a year."
+  },
+  {
+   "id": "e-review",
+   "language": "en",
+   "text": "Changes to the billing code need two approvals, one of them from a person who did not write any of it."
+  },
+  {
+   "id": "e-password",
+   "language": "en",
+   "text": "Shared service passwords are replaced every ninety days and never sent in chat."
+  },
+  {
+   "id": "e-laptop",
+   "language": "en",
+   "text": "A stolen laptop must be reported within an hour so that it can be wiped remotely."
+  },
+  {
+   "id": "e-staging",
+   "language": "en",
+   "text": "The staging copy of the database is refreshed every Monday night with anonymised rows."
+  },
+  {
+   "id": "e-demo",
+   "language": "en",
+   "text": "Customer demos run only on made-up accounts, never on a copy of real data."
+  },
+  {
+   "id": "e-search",
+   "language": "en",
+   "text": "Search indexes are rebuilt overnight; a new article shows up in search the next morning."
+  },
+  {
+   "id": "e-refund",
+   "language": "en",
+   "text": "Refunds above 500 euros are signed off by the finance duty manager."
+  },
+  {
+   "id": "r-alerts",
+   "language": "ru",
+   "text": "Если ночью пришло больше трёх одинаковых оповещений, дежурный отключает их до утра и заводит задачу."
+  },
+  {
+   "id": "r-vacation",
+   "language": "ru",
+   "text": "Отпуск согласуют за две недели, а в декабре за месяц."
+  },
+  {
+   "id": "r-backup",
+   "language": "ru",
+   "text": "Резервные копии проверяют раз в квартал: разворачивают на отдельной машине и сверяют число записей."
+  },
+  {
+   "id": "r-meeting",
+   "language": "ru",
+   "text": "По средам встреч не назначаем, это день для сосредоточенной работы."
+  },
+  {
+   "id": "r-certificate",
+   "language": "ru",
+   "text": "Сертификаты сайта продлевает робот, но за десять дней до конца срока человек проверяет, что это произошло."
+  },
+  {
+   "id": "r-interview",
+   "language": "ru",
+   "text": "Решение по кандидату принимаем в тот же день, пока впечатления свежие."
+  },
+  {
+   "id": "r-flags",
+   "language": "ru",
+   "text": "Флаг новой функции удаляем из кода не позже чем через два спринта после полного включения."
+  },
+  {
+   "id": "r-incident",
+   "language": "ru",
+   "text": "Разбор сбоя пишем без поиска виноватых и публикуем в течение пяти рабочих дней."
+  },
+  {
+   "id": "r-support",
+   "language": "ru",
+   "text": "На письмо клиента отвечаем в течение четырёх часов, даже если решения пока нет."
+  },
+  {
+   "id": "r-hardware",
+   "language": "ru",
+   "text": "Второй монитор можно заказать без согласования, кресло только через офис-менеджера."
+  },
+  {
+   "id": "r-dependency",
+   "language": "ru",
+   "text": "Новую внешнюю библиотеку добавляем только после проверки её лицензии юристом."
+  },
+  {
+   "id": "r-holiday",
+   "language": "ru",
+   "text": "Кто дежурил в праздник, получает два дня отдыха вместо одного."
+  },
+  {
+   "id": "late-e-timeout",
+   "language": "en",
+   "answer": "One more thing was agreed at the end: the payment gateway now gets twenty-five seconds to answer before we show the retry page.",
+   "text": "Weekly sync of the checkout group. The first half went to the redesign of the address form. Two mock-ups were shown, and most people preferred the one with a single field that completes itself. The translations of the error messages are nearly finished; the Spanish text still has to be read by a native speaker. The team looked at the drop in completed orders on Tuesday and found that it matched a public holiday in two countries, so nothing has to be done. Somebody asked whether the old coupon page may be removed. It still gets a few hundred visits a week, therefore it stays until spring. The accessibility check found three buttons without a label and one picture without a description.\n\nOne more thing was agreed at the end: the payment gateway now gets twenty-five seconds to answer before we show the retry page."
+  },
+  {
+   "id": "late-e-region",
+   "language": "en",
+   "answer": "Finally, customer files of European users will be stored in Frankfurt only, and the copy in Virginia is to be deleted in February.",
+   "text": "Notes from the infrastructure planning day. The morning was about cooling and electricity in the small server room, which is close to its limit in summer. A second air conditioner was ordered. After that the group compared three offers for network switches and chose the one with the longest warranty, although it is not the cheapest. The inventory of spare disks was wrong by eleven pieces and has been corrected. A volunteer will label all cables before the end of the month. There was a long talk about whether the wiki should list every machine or only the important ones; the group keeps the full list and marks the important ones with a star.\n\nFinally, customer files of European users will be stored in Frankfurt only, and the copy in Virginia is to be deleted in February."
+  },
+  {
+   "id": "late-e-owner",
+   "language": "en",
+   "answer": "Before closing we settled who answers for the mobile application from now on: it moves from the growth group to the platform group on the first of March.",
+   "text": "Minutes of the documentation circle. We reviewed twelve pages that nobody had opened for a year, archived seven of them and rewrote two. The page about local setup now starts with the three commands that most people need. Screenshots will be replaced by text where possible, since they age quickly. The glossary got nine new words and lost four that were used by nobody. We tried a tool that finds broken links and it reported forty of them, most in old announcements. Next time we will look at the diagrams, because some of them use colours that are hard to tell apart when printed.\n\nThe kitchen on the second floor will be closed for two days while the sink is repaired. People can use the one upstairs. The lost umbrella from last week has been found. There was some discussion about the temperature in the large room, and the building manager promised to look at the valves. The plants need water on Fridays, and a list of volunteers hangs next to the door.\n\nThe photo from the summer event is now on the wall. Whoever wants a print should write their name on the sheet. The book club has chosen a novel about a lighthouse and meets again in three weeks. The chess corner got a new clock. Someone suggested a shared playlist for the workshop, and nobody objected as long as the volume stays low.\n\nBefore closing we settled who answers for the mobile application from now on: it moves from the growth group to the platform group on the first of March."
+  },
+  {
+   "id": "late-e-quota",
+   "language": "en",
+   "answer": "As for limits: each analyst may scan at most two terabytes a day, and the counter starts again at midnight UTC.",
+   "text": "Summary of the data platform forum. The nightly load finished late on four days out of ten, each time because of one very wide table that nobody reads. The table will be split. People asked for better names of the columns in the sales report, and a small group will propose them. The dashboards of the marketing department moved to the new tool without complaints. We also discussed whether analysts may write their own scheduled jobs. They may, if every job has an owner and a description. A short course on query costs will be offered twice, once in the morning and once in the afternoon, so that everybody can join.\n\nThe kitchen on the second floor will be closed for two days while the sink is repaired. People can use the one upstairs. The lost umbrella from last week has been found. There was some discussion about the temperature in the large room, and the building manager promised to look at the valves. The plants need water on Fridays, and a list of volunteers hangs next to the door.\n\nThe photo from the summer event is now on the wall. Whoever wants a print should write their name on the sheet. The book club has chosen a novel about a lighthouse and meets again in three weeks. The chess corner got a new clock. Someone suggested a shared playlist for the workshop, and nobody objected as long as the volume stays low.\n\nThe new chairs are more comfortable, but two of them squeak. The supplier will send replacement parts. The printer near the stairs is out of toner and a new cartridge is on its way. Visitors keep taking the wrong lift, so a larger sign will be put up. The bicycle room now has a pump and a small box of tools that must stay there.\n\nAs for limits: each analyst may scan at most two terabytes a day, and the counter starts again at midnight UTC."
+  },
+  {
+   "id": "late-r-retry",
+   "language": "ru",
+   "answer": "В конце решили: если сообщение не доставлено, пробуем ещё шесть раз с растущей паузой, а потом кладём его в отдельный список для ручного разбора.",
+   "text": "Запись встречи команды уведомлений. Сначала обсудили новые шаблоны писем: шрифт стал крупнее, кнопка переехала вверх, а подпись сократили до одной строки. Дизайнер покажет тёмную тему на следующей неделе. Потом посмотрели, сколько людей отписалось за месяц: чуть меньше, чем в прошлом, причины никто не нашёл. Договорились переименовать очередь, потому что старое название путают с другой службой. Просмотрели список старых рассылок и удалили шесть, которые никто не отправлял больше года. Ещё раз напомнили, что тестовые письма нельзя слать на настоящие адреса, для этого есть отдельный ящик. Стажёр рассказал, как собрал первый отчёт, и получил несколько советов.\n\nВ конце решили: если сообщение не доставлено, пробуем ещё шесть раз с растущей паузой, а потом кладём его в отдельный список для ручного разбора."
+  },
+  {
+   "id": "late-r-access",
+   "language": "ru",
+   "answer": "И последнее: права администратора выдаём только на восемь часов, после этого они снимаются сами, а для продления нужна новая заявка.",
+   "text": "Итоги встречи по внутренним инструментам. Панель управления теперь открывается вдвое быстрее, потому что убрали три лишних запроса. Попросили вернуть кнопку выгрузки в таблицу, её вернут на этой неделе. Обсудили цвета статусов: жёлтый и оранжевый слишком похожи, поэтому вместо оранжевого будет синий. Поиск по сотрудникам теперь понимает опечатки. Несколько человек пожаловались, что страница с графиком отпусков плохо выглядит на телефоне, это исправят позже. Старую версию панели выключат, когда последняя команда переедет на новую; осталось две команды. Список пожеланий вырос до сорока пунктов, поэтому его разобрали и оставили пятнадцать самых важных.\n\nИ последнее: права администратора выдаём только на восемь часов, после этого они снимаются сами, а для продления нужна новая заявка."
+  },
+  {
+   "id": "late-r-mobile",
+   "language": "ru",
+   "answer": "Отдельно договорились, что телефоны с Android девятой версии и старше мы перестаём поддерживать с первого июня.",
+   "text": "Протокол встречи мобильной группы. Начали с отзывов в магазине приложений: хвалят скорость, ругают долгий первый вход. Экран приветствия сократят с пяти шагов до двух. Показали прототип виджета, он понравился, но занимает слишком много места на маленьких телефонах. Размер установочного файла вырос на девять мегабайт из-за новых картинок, их сожмут. Тестировщики попросили ещё два старых телефона, заявку уже отправили. Поговорили о том, как называть сборки, чтобы их не путали, и выбрали номер недели. Перевод на португальский готов, его проверит носитель языка. Анимацию при переходе между экранами оставили как есть.\n\nКухню на втором этаже закроют на два дня, пока чинят раковину. Можно пользоваться той, что этажом выше. Потерянный на прошлой неделе зонт нашёлся. Немного поспорили о температуре в большой комнате, управляющий обещал посмотреть на вентили. Цветы поливаем по пятницам, список желающих висит у двери.\n\nФотография с летнего праздника теперь висит на стене. Кто хочет такую же, пусть впишет своё имя в листок. Книжный клуб выбрал роман о маяке и соберётся через три недели. В шахматном уголке появились новые часы. Кто-то предложил общий список музыки для мастерской, никто не возражал, если играть тихо.\n\nОтдельно договорились, что телефоны с Android девятой версии и старше мы перестаём поддерживать с первого июня."
+  },
+  {
+   "id": "late-r-vendor",
+   "language": "ru",
+   "answer": "И главное решение: договор с хостингом не продлеваем, до конца сентября переезжаем к другому поставщику.",
+   "text": "Заметки со встречи закупок. Обсудили поставщика бумаги и канцелярии: цены выросли, но менять его пока не будем. Кофе теперь привозят раз в две недели, а не раз в месяц. Мебель для новой переговорной приедет в середине месяца, сборку оплатили заранее. Проверили список подписок и нашли три, которыми никто не пользуется, их отменили. Договор на уборку продлили на год без изменений. Коллеги попросили растения в коридор, выбрали неприхотливые. Счёт за интернет во втором офисе пришёл дважды, вопрос уже решён. Напомнили, что чеки из командировок нужно сдавать в течение недели после возвращения.\n\nКухню на втором этаже закроют на два дня, пока чинят раковину. Можно пользоваться той, что этажом выше. Потерянный на прошлой неделе зонт нашёлся. Немного поспорили о температуре в большой комнате, управляющий обещал посмотреть на вентили. Цветы поливаем по пятницам, список желающих висит у двери.\n\nФотография с летнего праздника теперь висит на стене. Кто хочет такую же, пусть впишет своё имя в листок. Книжный клуб выбрал роман о маяке и соберётся через три недели. В шахматном уголке появились новые часы. Кто-то предложил общий список музыки для мастерской, никто не возражал, если играть тихо.\n\nНовые кресла удобнее, но два из них скрипят. Поставщик пришлёт детали на замену. В принтере у лестницы кончился тонер, новый картридж уже в пути. Гости всё время садятся не в тот лифт, поэтому повесят табличку побольше. В велосипедной комнате появился насос и небольшой ящик с инструментами, уносить их нельзя.\n\nИ главное решение: договор с хостингом не продлеваем, до конца сентября переезжаем к другому поставщику."
+  },
+  {
+   "id": "c-port-1",
+   "language": "en",
+   "text": "The internal message broker listens on port 5671."
+  },
+  {
+   "id": "c-port-2",
+   "language": "en",
+   "text": "The internal message broker has moved and listens on port 5690.",
+   "revises": "c-port-1"
+  },
+  {
+   "id": "c-room-1",
+   "language": "ru",
+   "text": "Общее собрание проходит по вторникам в десять утра."
+  },
+  {
+   "id": "c-room-2",
+   "language": "ru",
+   "text": "Общее собрание перенесли: теперь оно по четвергам в одиннадцать утра.",
+   "revises": "c-room-1"
+  },
+  {
+   "id": "c-lang-1",
+   "language": "en",
+   "text": "New services are written in Java."
+  },
+  {
+   "id": "c-lang-2",
+   "language": "ru",
+   "text": "Новые сервисы пишем на Kotlin, Java остаётся только в старых.",
+   "revises": "c-lang-1"
+  },
+  {
+   "id": "c-size-1",
+   "language": "ru",
+   "text": "Загружаемый файл не может быть больше 20 мегабайт."
+  },
+  {
+   "id": "c-size-2",
+   "language": "en",
+   "text": "An uploaded file may now be up to 80 megabytes.",
+   "revises": "c-size-1"
+  }
+ ],
+ "questions": [
+  {
+   "kind": "ru_to_en",
+   "query": "что делать, если новая версия сломалась",
+   "note": "e-rollback"
+  },
+  {
+   "kind": "ru_to_en",
+   "query": "можно ли выкатывать обновления перед Новым годом",
+   "note": "e-freeze"
+  },
+  {
+   "kind": "ru_to_en",
+   "query": "когда новый сотрудник начинает дежурить",
+   "note": "e-onboard"
+  },
+  {
+   "kind": "ru_to_en",
+   "query": "кто разрешает поездку на конференцию",
+   "note": "e-budget"
+  },
+  {
+   "kind": "ru_to_en",
+   "query": "сколько времени хранятся журналы приложения",
+   "note": "e-logs"
+  },
+  {
+   "kind": "ru_to_en",
+   "query": "сколько человек проверяют правки в расчётах с клиентами",
+   "note": "e-review"
+  },
+  {
+   "kind": "ru_to_en",
+   "query": "как часто меняем общие пароли",
+   "note": "e-password"
+  },
+  {
+   "kind": "ru_to_en",
+   "query": "у меня украли ноутбук, как быстро сообщить",
+   "note": "e-laptop"
+  },
+  {
+   "kind": "ru_to_en",
+   "query": "когда обновляется тестовая база данных",
+   "note": "e-staging"
+  },
+  {
+   "kind": "ru_to_en",
+   "query": "на каких данных показываем продукт покупателям",
+   "note": "e-demo"
+  },
+  {
+   "kind": "ru_to_en",
+   "query": "почему новая статья не находится поиском",
+   "note": "e-search"
+  },
+  {
+   "kind": "ru_to_en",
+   "query": "кто утверждает возврат крупной суммы",
+   "note": "e-refund"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "what to do when the same alarm keeps firing at night",
+   "note": "r-alerts"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "how early must I ask for time off",
+   "note": "r-vacation"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "how do we know that our backups can be restored",
+   "note": "r-backup"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "which day of the week has no meetings",
+   "note": "r-meeting"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "who makes sure the website certificate was renewed",
+   "note": "r-certificate"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "when do we decide about a job applicant",
+   "note": "r-interview"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "when should an old feature toggle be removed",
+   "note": "r-flags"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "how long do we have to publish a postmortem",
+   "note": "r-incident"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "how fast do we reply to a customer email",
+   "note": "r-support"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "may I order a second screen myself",
+   "note": "r-hardware"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "what must happen before adding a third-party package",
+   "note": "r-dependency"
+  },
+  {
+   "kind": "en_to_ru",
+   "query": "compensation for being on duty on a public holiday",
+   "note": "r-holiday"
+  },
+  {
+   "kind": "en_to_en",
+   "query": "how long are audit records kept",
+   "note": "e-logs"
+  },
+  {
+   "kind": "en_to_en",
+   "query": "who has to approve a change in billing",
+   "note": "e-review"
+  },
+  {
+   "kind": "en_to_en",
+   "query": "is it allowed to show real customer data in a demo",
+   "note": "e-demo"
+  },
+  {
+   "kind": "en_to_en",
+   "query": "how do I undo a bad deployment",
+   "note": "e-rollback"
+  },
+  {
+   "kind": "en_to_en",
+   "query": "when can I ship again after the winter break",
+   "note": "e-freeze"
+  },
+  {
+   "kind": "en_to_en",
+   "query": "who looks after a new colleague",
+   "note": "e-onboard"
+  },
+  {
+   "kind": "ru_to_ru",
+   "query": "за сколько просить отпуск в декабре",
+   "note": "r-vacation"
+  },
+  {
+   "kind": "ru_to_ru",
+   "query": "нужно ли разрешение на кресло",
+   "note": "r-hardware"
+  },
+  {
+   "kind": "ru_to_ru",
+   "query": "как быстро отвечать клиентам",
+   "note": "r-support"
+  },
+  {
+   "kind": "ru_to_ru",
+   "query": "в какой день нельзя ставить созвоны",
+   "note": "r-meeting"
+  },
+  {
+   "kind": "ru_to_ru",
+   "query": "кто смотрит лицензию нового пакета",
+   "note": "r-dependency"
+  },
+  {
+   "kind": "ru_to_ru",
+   "query": "сколько дней отдыха за работу в праздник",
+   "note": "r-holiday"
+  },
+  {
+   "kind": "mixed",
+   "query": "какой у нас deploy freeze в декабре",
+   "note": "e-freeze"
+  },
+  {
+   "kind": "mixed",
+   "query": "feature flag когда удалять из кода",
+   "note": "r-flags"
+  },
+  {
+   "kind": "mixed",
+   "query": "refund больше 500 евро кто подписывает",
+   "note": "e-refund"
+  },
+  {
+   "kind": "mixed",
+   "query": "postmortem по сбою за сколько дней публикуем",
+   "note": "r-incident"
+  },
+  {
+   "kind": "mixed",
+   "query": "on-call в праздник сколько days off",
+   "note": "r-holiday"
+  },
+  {
+   "kind": "mixed",
+   "query": "staging database когда refresh",
+   "note": "e-staging"
+  },
+  {
+   "kind": "mixed",
+   "query": "нужен ли approval на конференцию от lead",
+   "note": "e-budget"
+  },
+  {
+   "kind": "mixed",
+   "query": "backup restore check как часто делаем",
+   "note": "r-backup"
+  },
+  {
+   "kind": "late_same",
+   "query": "how long do we wait for the payment provider",
+   "note": "late-e-timeout"
+  },
+  {
+   "kind": "late_cross",
+   "query": "сколько ждём ответа платёжного шлюза",
+   "note": "late-e-timeout"
+  },
+  {
+   "kind": "late_same",
+   "query": "where are files of European customers stored",
+   "note": "late-e-region"
+  },
+  {
+   "kind": "late_cross",
+   "query": "где лежат файлы европейских пользователей",
+   "note": "late-e-region"
+  },
+  {
+   "kind": "late_same",
+   "query": "which team is responsible for the mobile app",
+   "note": "late-e-owner"
+  },
+  {
+   "kind": "late_cross",
+   "query": "какая команда отвечает за мобильное приложение",
+   "note": "late-e-owner"
+  },
+  {
+   "kind": "late_same",
+   "query": "how much data may an analyst read per day",
+   "note": "late-e-quota"
+  },
+  {
+   "kind": "late_cross",
+   "query": "сколько данных аналитик может прочитать за сутки",
+   "note": "late-e-quota"
+  },
+  {
+   "kind": "late_same",
+   "query": "сколько раз повторяем отправку уведомления",
+   "note": "late-r-retry"
+  },
+  {
+   "kind": "late_cross",
+   "query": "how many times is a failed notification sent again",
+   "note": "late-r-retry"
+  },
+  {
+   "kind": "late_same",
+   "query": "на какое время дают права администратора",
+   "note": "late-r-access"
+  },
+  {
+   "kind": "late_cross",
+   "query": "how long does admin access last",
+   "note": "late-r-access"
+  },
+  {
+   "kind": "late_same",
+   "query": "какие версии Android мы больше не поддерживаем",
+   "note": "late-r-mobile"
+  },
+  {
+   "kind": "late_cross",
+   "query": "which Android versions are no longer supported",
+   "note": "late-r-mobile"
+  },
+  {
+   "kind": "late_same",
+   "query": "что решили про договор с хостингом",
+   "note": "late-r-vendor"
+  },
+  {
+   "kind": "late_cross",
+   "query": "are we staying with our hosting provider",
+   "note": "late-r-vendor"
+  },
+  {
+   "kind": "correction",
+   "query": "which port does the message broker use",
+   "note": "c-port-2"
+  },
+  {
+   "kind": "correction",
+   "query": "какой порт у брокера сообщений",
+   "note": "c-port-2"
+  },
+  {
+   "kind": "correction",
+   "query": "когда общее собрание",
+   "note": "c-room-2"
+  },
+  {
+   "kind": "correction",
+   "query": "when is the all-hands meeting",
+   "note": "c-room-2"
+  },
+  {
+   "kind": "correction",
+   "query": "на каком языке пишем новые сервисы",
+   "note": "c-lang-2"
+  },
+  {
+   "kind": "correction",
+   "query": "which language do we use for new services",
+   "note": "c-lang-2"
+  },
+  {
+   "kind": "correction",
+   "query": "maximum size of an uploaded file",
+   "note": "c-size-2"
+  },
+  {
+   "kind": "correction",
+   "query": "какой максимальный размер файла",
+   "note": "c-size-2"
+  },
+  {
+   "kind": "unanswerable",
+   "query": "what is the wifi password for guests",
+   "note": null
+  },
+  {
+   "kind": "unanswerable",
+   "query": "какая зарплата у стажёра",
+   "note": null
+  },
+  {
+   "kind": "unanswerable",
+   "query": "who won the table tennis tournament",
+   "note": null
+  },
+  {
+   "kind": "unanswerable",
+   "query": "как подключить принтер на первом этаже к телефону",
+   "note": null
+  },
+  {
+   "kind": "unanswerable",
+   "query": "what is the parental leave policy",
+   "note": null
+  },
+  {
+   "kind": "unanswerable",
+   "query": "где купить билеты на корпоратив",
+   "note": null
+  },
+  {
+   "kind": "unanswerable",
+   "query": "which tax form do contractors sign",
+   "note": null
+  },
+  {
+   "kind": "unanswerable",
+   "query": "какой пробег у служебной машины",
+   "note": null
+  }
+ ]
+}

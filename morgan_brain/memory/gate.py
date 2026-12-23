@@ -29,6 +29,7 @@ from morgan_brain.memory.continuation_context import assemble, validate_request
 from morgan_brain.memory.knowledge.basis import ConsolidationBasis, ConsolidationInput
 from morgan_brain.memory.migrations import DatabaseNeedsMigration
 from morgan_brain.memory.store.history import SessionHistoryStore
+from morgan_brain.memory.store.projects import Project
 from morgan_brain.models import (
     PERSONAL_PROJECT,
     Memory,
@@ -41,6 +42,16 @@ from morgan_brain.models import (
 if TYPE_CHECKING:
     from morgan_brain.memory.evidence import ScopedEvidenceReader
     from morgan_brain.memory.module import MemoryModule
+
+
+class ChangedSinceSnapshot(Exception):
+    """``forget`` erased nothing: another process wrote after the snapshot that is its undo."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "nothing was erased: another process wrote to the database after the snapshot was "
+            "taken, so the snapshot would not bring that write back; run the command again"
+        )
 
 
 @dataclass
@@ -57,14 +68,16 @@ class ForgetReport:
     facts: int = 0
     history: int = 0
     tables_skipped: list[str] = field(default_factory=list)
+    #: The projects erased: one, or every project the owner had a row in.
+    projects: list[str] = field(default_factory=list)
 
 
 #: Why a recall returned what it did. ``empty``: nothing in scope came back, not even a fact
 #: (abstained). ``declined``: the relevance floor judged that nothing stood out above the
 #: background (abstained). ``too_few_to_judge``: fewer than ``floor.MIN_RESULTS_TO_JUDGE``
 #: vector hits, returned unjudged. ``no_floor``: returned, and no floor is configured.
-#: ``keyword_only``: reserved for a fallback when embeddings are down, which is not built;
-#: nothing emits it. ``None`` on the outcome: the floor judged the query and it answered.
+#: ``keyword_only``: returned on words alone, because the caller asked for that. ``None`` on the
+#: outcome: the floor judged the query and it answered.
 RecallReason = Literal["empty", "declined", "too_few_to_judge", "no_floor", "keyword_only"]
 
 
@@ -240,10 +253,10 @@ class MemoryGate:
         """
         await self._store.check_embedding_space()
 
-    async def consolidation_sources(self, *, user_id: str, project: str) -> list[Memory]:
-        self.require_writable()
+    def newest_consolidation_sources(self, *, user_id: str, project: str) -> list[str]:
+        """The IDs of the newest sources ``capture_consolidation_basis`` accepts."""
         self._require_scope(user_id, project)
-        return await self._store.consolidation_sources(user_id=user_id, project=project)
+        return self._store.newest_consolidation_sources(user_id=user_id, project=project)
 
     async def capture_consolidation_basis(
         self, *, user_id: str, project: str, event_ids: list[str], generation: int
@@ -387,6 +400,12 @@ class MemoryGate:
         self._require_scope(user_id)
         return await self._store.distinct_projects(user_id)
 
+    def recorded_project(self, *, user_id: str, project: str) -> Project | None:
+        """What is recorded about *project*'s repository, or ``None`` when nothing was ever
+        written under it. Like ``record_project``, *user_id* scopes the caller, not the row."""
+        self._require_scope(user_id, project)
+        return self._store.recorded_project(project)
+
     async def consolidate_enabled(self, *, user_id: str, project: str) -> bool:
         """Whether ``consolidate --all-projects`` reaches *project*: ``False`` only when its
         ``projects`` row turns consolidation off.
@@ -408,10 +427,29 @@ class MemoryGate:
         """
         return self._store.write_transaction()
 
-    async def forget(self, *, user_id: str, project: str) -> ForgetReport:
+    async def forget(
+        self,
+        *,
+        user_id: str,
+        project: str,
+        all_projects: bool = False,
+        unchanged_since: int | None = None,
+    ) -> ForgetReport:
+        """Erase *project*, or with *all_projects* every project of *user_id*, in one
+        transaction. *unchanged_since*, a ``data_version()`` read before a snapshot, refuses
+        with ``ChangedSinceSnapshot`` when another process has written since."""
         self.require_writable()
         self._require_scope(user_id, project)
-        return await self._store.forget(user_id=user_id, project=project)
+        return await self._store.forget(
+            user_id=user_id,
+            project=project,
+            all_projects=all_projects,
+            unchanged_since=unchanged_since,
+        )
+
+    def data_version(self) -> int:
+        """A number that changes when another connection commits to the database."""
+        return self._store.data_version()
 
     def require_writable(self) -> None:
         """Raise ``DatabaseNeedsMigration`` if writes are refused; every write method does.

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "max_db_pages_per_space": 16384,
+  "data_dir": "/srv/morgan-team/team-data",
+  "spaces": ["platform", "data-science"],
+  "agents": {
+    "slack-platform": {
+      "token_env": "MORGAN_TEAM_KEY_SLACK_PLATFORM",
+      "grants": {"platform": ["read", "write"]}
+    },
+    "local-platform": {
+      "token_env": "MORGAN_TEAM_KEY_LOCAL_PLATFORM",
+      "grants": {"platform": ["read", "write"]}
+    },
+    "local-data-science": {
+      "token_env": "MORGAN_TEAM_KEY_LOCAL_DATA",
+      "grants": {"data-science": ["read", "write"]}
+    }
+  }
+}

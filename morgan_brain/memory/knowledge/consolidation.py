@@ -275,16 +275,14 @@ class MemoryConsolidator:
     async def consolidate(self, user_id: str, *, project: str) -> list[FactOp]:
         """Orchestrate propose → apply for *user_id*, scoped to *project*.
 
-        Reads the newest episodics no fact cites yet via the gate, and the current
-        facts, then runs propose + apply.
+        Reads the most recently recorded eligible episodics and the current facts, without an
+        embedding call, then runs propose + apply.
         """
         generation = self._gate.capture_erasure_generation()
-        # Selected after the generation, then revalidated as the exact source inputs.
-        episodics = await self._gate.consolidation_sources(user_id=user_id, project=project)
         inputs = await self._gate.capture_consolidation_basis(
             user_id=user_id,
             project=project,
-            event_ids=[event.id for event in episodics],
+            event_ids=self._gate.newest_consolidation_sources(user_id=user_id, project=project),
             generation=generation,
         )
         existing_facts = [fact for fact in inputs.facts if fact.predicate != CHECKPOINT_PREDICATE]

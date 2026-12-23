@@ -10,14 +10,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from morgan_brain.memory.store.tables import Erasure, project_tables
 from morgan_brain.memory.store.transactions import write_transaction
 from morgan_brain.models import PERSONAL_PROJECT, Entity, Memory, MemoryKind, MemorySource
-
-if TYPE_CHECKING:
-    from morgan_brain.memory.revisions import EventCandidates
 
 #: The columns migration step 4 added. ``Memory`` validates each from its stored text.
 _PROVENANCE = (
@@ -216,18 +213,6 @@ class EpisodicStore:
             created_at=datetime.fromisoformat(row["created_at"]) if row["created_at"] else None,
             **provenance,
         )
-
-    def newest_sources(self, candidates: EventCandidates) -> list[str]:
-        """The ids among *candidates* a derived fact may rest on, most recent first; a memory
-        with no effective time comes last. *candidates* carries the scope and the clock."""
-        sql = (
-            "SELECT id FROM memories WHERE kind = ? AND source IN (?, ?) "  # noqa: S608 # nosec B608
-            f"AND id IN ({candidates.sql}) "
-            "ORDER BY morgan_effective_us(created_at) DESC, rowid DESC"
-        )
-        trusted = (MemorySource.USER_STATED.value, MemorySource.TOOL_OBSERVED.value)
-        rows = self._conn.execute(sql, (MemoryKind.EPISODIC.value, *trusted, *candidates.params))
-        return [str(r["id"]) for r in rows]
 
     def ids(self) -> list[str]:
         """Every stored memory's id, across users and projects, in a stable order."""

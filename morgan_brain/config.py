@@ -237,8 +237,9 @@ class Settings(BaseSettings):
     #: ``query_prefix``, and an empty value sends the question alone.
     embedding_query_prefix: str | None = None
     #: "provider" → call the configured embedding endpoint. "hash" → a deterministic sha256
-    #: stub, for the memory commands to run with no model server at all.
-    embedding_backend: Literal["provider", "hash"] = "provider"
+    #: stub, whose vectors mean nothing: for tests. "none" → no model: memories are stored
+    #: without a vector and found by their words, until ``morgan reembed`` adds the vectors.
+    embedding_backend: Literal["provider", "hash", "none"] = "provider"
     #: How far the best match must stand above the weaker results the same query pulled up
     #: before recall returns anything at all. ``None`` -- the default -- means no floor, and
     #: every question is answered.
@@ -268,17 +269,21 @@ class Settings(BaseSettings):
     #: ``classify`` to call the project ``work`` rather than ``personal``.
     work_remote_globs: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
+    #: Names the owner gave repositories, comma separated (``~/work/api=work-api``), by the
+    #: repository's root. The one way two folders with the same name are two projects.
+    project_ids: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
+
     #: Filled by settings_for(); private, so no MORGAN_ variable can set what doctor reports.
     _env_files_read: list[EnvFileRead] = PrivateAttr(default_factory=list)
 
     @property
     def query_prefix(self) -> str:
         """The prefix in effect: the owner's, else the embedding model's from ``_QUERY_PREFIXES``.
-        The hash stub is no model and gets none. Neither does a configured relevance floor: it
-        was fitted on questions sent without one, and a prefix moves the margins it judges."""
+        The other backends ask no model and get none. Neither does a configured relevance floor:
+        it was fitted on questions sent without one, and a prefix moves the margins it judges."""
         if self.embedding_query_prefix is not None:
             return self.embedding_query_prefix
-        if self.embedding_backend == "hash" or self.recall_floor_margin is not None:
+        if self.embedding_backend != "provider" or self.recall_floor_margin is not None:
             return ""
         model = self.embedding_model.lower().replace(":", "-")
         return next((prefix for name, prefix in _QUERY_PREFIXES.items() if name in model), "")
@@ -315,6 +320,21 @@ class Settings(BaseSettings):
             return [p.strip() for p in value.split(",") if p.strip()]
         return value
 
+    @field_validator("project_ids", mode="before")
+    @classmethod
+    def _split_root_and_name(cls, value: object) -> object:
+        """``~/work/api=work-api,~/side/api=side-api`` -> each root's name. The last ``=``
+        divides an entry, so a root may contain one."""
+        if not isinstance(value, str):
+            return value
+        named: dict[str, str] = {}
+        for entry in filter(None, (part.strip() for part in value.split(","))):
+            root, _, name = entry.rpartition("=")
+            if not root.strip() or not name.strip():
+                raise ValueError("each entry must be ROOT=NAME")
+            named[root.strip()] = name.strip()
+        return named
+
     @model_validator(mode="after")
     def _fill_data_dir_defaults(self) -> Settings:
         """Expand ``~`` in data_dir and derive temporal_db_url / snapshot_dir from it when not
@@ -329,6 +349,10 @@ class Settings(BaseSettings):
             if self.snapshot_dir
             else Path(self.data_dir) / "snapshots"
         )
+        self.project_ids = {
+            str(_expand_path(root, "MORGAN_PROJECT_IDS")): name
+            for root, name in self.project_ids.items()
+        }
         self.code_roots = [str(_expand_path(p, "MORGAN_CODE_ROOTS")) for p in self.code_roots]
         return self
 

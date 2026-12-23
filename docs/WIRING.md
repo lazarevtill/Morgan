@@ -69,17 +69,33 @@ MORGAN_EMBEDDING_DIM=1024
 | `MORGAN_DATA_DIR` | Memory directory; defaults to `~/.local/share/morgan`. |
 | `MORGAN_TEMPORAL_DB_URL` | Explicit SQLite URL; otherwise derived from the data directory. |
 | `MORGAN_SNAPSHOT_DIR` | Snapshot directory; otherwise `snapshots/` under the data directory. |
-| `MORGAN_RECALL_FLOOR_MARGIN` | Optional model-specific relevance threshold. |
+| `MORGAN_RECALL_FLOOR_MARGIN` | Optional model-specific relevance threshold; [calibrate it](DIAGNOSTICS.md#calibrate-the-relevance-floor). |
 | `MORGAN_EMBEDDING_QUERY_PREFIX` | Text put before a question when it is embedded. Unset: Qwen3-Embedding-0.6B's documented instruction for that model when no floor is set, nothing for any other. Empty: nothing. |
-| `MORGAN_EMBEDDING_BACKEND` | `provider` for semantic embeddings; `hash` for offline plumbing checks. |
+| `MORGAN_EMBEDDING_BACKEND` | `provider` for semantic embeddings; `none` to work without a model server; `hash` for tests. |
 
 Without a separate embedding endpoint, embeddings go to the chat endpoint and use its key.
 With a separate endpoint, its key is used instead. The inbound MCP key is independent.
 
 See [.env.example](../.env.example) for retry, timeout, fingerprint and project-classification
-settings. Do not change the embedding model or dimension for an existing database: its stored
-vectors belong to one fingerprinted space. Use a new data directory for a different model,
-and also change any explicit database URL. A snapshot retains the original model's vectors.
+settings.
+
+### No model server, or another embedding model
+
+With `MORGAN_EMBEDDING_BACKEND=none`, `remember`, `recall`, `facts`, `evidence` and `forget`
+need no server. Recall matches words, not meaning. `morgan doctor` counts the memories without
+a vector as `vectors_missing`.
+
+To add vectors later, or to change the model of an existing database, set the endpoint, model and
+dimension, stop other writers and run:
+
+```bash
+morgan reembed
+```
+
+It takes a snapshot, sends the text of every memory without a vector of that model to the
+embedding endpoint, and replaces the vectors only once all of them are ready. `--all` embeds
+every memory again. A snapshot keeps the vectors it was taken with: after restoring one, set
+the settings back or run `morgan reembed`. Refit `MORGAN_RECALL_FLOOR_MARGIN` for a new model.
 
 FastMCP itself still attempts to decode a `./.env` in the client's startup directory.
 An invalid UTF-8 file there can stop MCP startup even though Morgan's settings ignore it.
@@ -120,10 +136,32 @@ Capture actual user statements as `user_stated`, tool observations as `tool_obse
 and agent conclusions as `agent_inferred`. Omitted source is `unknown`. Optional
 `--author-id` reports attribution, not authentication. Consolidation uses eligible active
 user/tool evidence; unknown captures are not promoted. Replies to `ask` are agent inferences.
+Each `morgan ask` continues the project's one CLI conversation; an MCP session has its own.
+
+To correct a stored statement, name it; a second unlinked statement leaves the first current:
+
+```bash
+morgan remember "The deployment uses SQLite" --project demo --source user_stated \
+  --revises-event-id SOURCE_ID
+```
 
 Without `--project`, the CLI uses the enclosing repository name, including linked worktrees,
-or `personal` outside one. Same-named repositories share a project. Repository-derived writes
-also record project classification; explicit project names do not imply a filesystem location.
+or `personal` outside one. Repository-derived writes also record the repository's classification,
+remote and root; explicit project names do not imply a filesystem location.
+
+When two repositories have the same folder name, a write from the one that is not recorded is
+refused and nothing is stored. Another checkout of the recorded remote is the same project. Give
+the second repository its own name in the user file, or pass `--project`:
+
+```dotenv
+MORGAN_PROJECT_IDS=~/side/api=side-api
+```
+
+Memories that both repositories stored before stay in the shared project: Morgan does not guess
+which belongs to which.
+
+`morgan recall QUERY --include-personal` searches the project and `personal`. Each result names
+its project.
 
 ### JSON scope and recall status
 
@@ -183,8 +221,9 @@ output is not replayed after failure.
 ## 6. The MCP server
 
 The seven tools are `remember`, `recall`, `facts`, `forget`, `ask_morgan`, `evidence`
-and `inspect_context`. Pass `project` explicitly. Omitting it uses `personal`, including
-for `forget`. The configured owner applies to all tool calls.
+and `inspect_context`. Pass `project` explicitly: omitting it uses `personal`. `forget` has no
+default and needs either `project` or `all_projects: true`. `recall` takes `include_personal` to
+search `personal` beside the named project. The configured owner applies to all tool calls.
 
 | Tool behavior | Tools |
 | --- | --- |
@@ -200,6 +239,12 @@ morgan-mcp --transport http
 HTTP defaults to loopback on port 8090. A non-loopback bind requires a real `MORGAN_API_KEY`.
 For client configuration, transport protection and explicit remote binding, see
 [operations](OPERATIONS.md#mcp-clients). No service is installed by these commands.
+
+`recall` and `facts` return bounded results over MCP. `recall` takes `top_k` 1 to 20 (default 8);
+`facts` takes `limit` 1 to 200 (default 50), newest recorded first, and reports `remaining`.
+A text over 800 characters is cut and marked `truncated: true`; `evidence` returns it whole.
+Records keep ID, project, source, author, dates, conflict and support state. CLI `--json`
+returns every field and the whole text.
 
 ## 7. Teach your agents: `morgan install-skill`
 

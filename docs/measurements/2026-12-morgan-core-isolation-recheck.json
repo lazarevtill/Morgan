@@ -1,0 +1,14 @@
+{
+  "tested_source_revision": "6f597a2ba798a325d5c7026b554990919423245e",
+  "checkout_base": "70e99df8e2c4830681c0078c8b1b7ff92d8bcccf",
+  "worktree_at_measurement": "Uncommitted scratch fixture changes to examples/core_scale.py, subsequently recorded in tested_source_revision. Provider validation changes were not required by this model-free run.",
+  "sdk_seeded": 10000,
+  "stdio_written": 1,
+  "stdio_evidence_repetitions": 30,
+  "stdio_p50_ms": 2.33,
+  "seed_seconds": 10.02,
+  "forgotten": 8001,
+  "retained": 2000,
+  "restored": 10001,
+  "other_project_and_owner_filtered": true
+}

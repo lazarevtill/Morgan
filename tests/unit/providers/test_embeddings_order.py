@@ -8,8 +8,13 @@ position, so an adapter that trusted list order would hand the caller a fingerpr
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from morgan_brain.providers.embeddings import OpenAICompatEmbedder, RetryBudget
-from tests.fakes import model_server
+from morgan_brain.providers.wire import ProviderReplyInvalid
+from tests.fakes import model_server, raw_model_server
 
 
 async def test_vectors_come_back_in_input_order_when_the_server_reorders_them() -> None:
@@ -21,6 +26,28 @@ async def test_vectors_come_back_in_input_order_when_the_server_reorders_them() 
 
     assert len(set(map(tuple, in_order))) == 3
     assert reordered == in_order
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        [{"index": 1, "embedding": [1.0]}],
+        [{"index": 0, "embedding": [1.0]}] * 2,
+        [{"index": 0, "embedding": ["1.0"]}],
+        [{"index": 0, "embedding": [float("nan")]}],
+        [{"index": 0}],
+    ],
+)
+async def test_a_vector_that_does_not_belong_to_the_input_is_refused(
+    data: list[dict[str, object]],
+) -> None:
+    body = json.dumps({"data": data}).encode()
+    reply = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+    with (
+        raw_model_server(lambda _: reply) as url,
+        pytest.raises(ProviderReplyInvalid, match="MORGAN_EMBEDDING_ENDPOINT"),
+    ):
+        await _embedder(url).embed("secret words")
 
 
 def _embedder(url: str) -> OpenAICompatEmbedder:

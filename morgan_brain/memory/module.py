@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import datetime
+from itertools import islice
 
 import structlog
 
@@ -32,7 +33,13 @@ from morgan_brain.memory.credentials import refuse_credentials
 from morgan_brain.memory.embedder import Embedder
 from morgan_brain.memory.errors import EvidenceChanged
 from morgan_brain.memory.evidence import ScopedEvidenceReader, fact_memory
-from morgan_brain.memory.gate import EvidenceResult, ForgetReport, RecallOutcome, RecallReason
+from morgan_brain.memory.gate import (
+    ChangedSinceSnapshot,
+    EvidenceResult,
+    ForgetReport,
+    RecallOutcome,
+    RecallReason,
+)
 from morgan_brain.memory.knowledge.basis import (
     MAX_FACT_INPUTS,
     MAX_SOURCE_INPUTS,
@@ -44,9 +51,14 @@ from morgan_brain.memory.knowledge.basis import (
     event_fingerprint,
     fact_fingerprint,
 )
-from morgan_brain.memory.knowledge.extract import extract_entity_names, words
+from morgan_brain.memory.knowledge.extract import (
+    content_words,
+    extract_entity_names,
+    shared_words,
+    words,
+)
 from morgan_brain.memory.recall import language
-from morgan_brain.memory.recall.floor import answer_margin, should_answer
+from morgan_brain.memory.recall.floor import MIN_RESULTS_TO_JUDGE, answer_margin, should_answer
 from morgan_brain.memory.recall.fusion import reciprocal_rank_fusion
 from morgan_brain.memory.revisions import EventCandidates, RevisionError, RevisionResolver, instant
 from morgan_brain.memory.store import erasure as erasure_store
@@ -173,7 +185,7 @@ class MemoryModule:
     def __init__(
         self,
         *,
-        embedder: Embedder,
+        embedder: Embedder | None,
         vectors: SqliteVectorIndex,
         temporal: SqliteTemporalStore,
         clock: Callable[[], datetime],
@@ -198,6 +210,8 @@ class MemoryModule:
                 "every index must share the episodic store's connection; "
                 f"not shared: {', '.join(strays)}"
             )
+        # None: no embedding model is configured. Memories are stored without a vector, for
+        # `morgan reembed` to add, and every recall is by keyword.
         self._embedder = embedder
         self._vectors = vectors
         self._temporal = temporal
@@ -248,7 +262,8 @@ class MemoryModule:
             prepared.created_at = self._clock()
         if not prepared.entities:
             prepared.entities = [Entity(name=n) for n in extract_entity_names(prepared.content)]
-        prepared.embedding = await self._embedder.embed(prepared.content)
+        if self._embedder is not None:
+            prepared.embedding = await self._embedder.embed(prepared.content)
         return original, prepared, generation
 
     def _check_fact_identity(self, memory: Memory) -> None:
@@ -271,24 +286,25 @@ class MemoryModule:
             return
         self._check_fact_identity(original)
         vector = memory.embedding
-        if vector is None:
+        if vector is None and self._embedder is not None:
             raise ValueError("Prepared memory requires an embedding")
         registered_at = self._clock()
         memory.recorded_at = self._clock()
         projects.register(self._conn, memory.project, now=registered_at)
         self._episodics.put(memory)
-        await self._vectors.upsert(
-            VectorRecord(
-                id=memory.id,
-                user_id=memory.user_id,
-                project=memory.project,
-                vector=vector,
-                payload={"content": memory.content, "user_id": memory.user_id},
-                status=memory.status,
-                scope=memory.scope,
-                author_id=memory.author_id,
+        if vector is not None:
+            await self._vectors.upsert(
+                VectorRecord(
+                    id=memory.id,
+                    user_id=memory.user_id,
+                    project=memory.project,
+                    vector=vector,
+                    payload={"content": memory.content, "user_id": memory.user_id},
+                    status=memory.status,
+                    scope=memory.scope,
+                    author_id=memory.author_id,
+                )
             )
-        )
         self._fts.add(
             memory.id,
             memory.content,
@@ -450,78 +466,54 @@ class MemoryModule:
             await self._embedder.check()
 
     async def recall(self, query: MemoryQuery) -> RecallOutcome:
-        # None means "no project filter" at the store layer -- the cross-project escape hatch.
-        project = None if query.all_projects else query.project
+        while (outcome := await self._recall_once(query)) is None:
+            pass  # The vectors were replaced while the query was embedded: ask again.
+        return outcome
+
+    async def _recall_once(self, query: MemoryQuery) -> RecallOutcome | None:
+        """One attempt, or None when the query's vector may belong to a replaced embedding space:
+        ``morgan reembed`` advances the erasure generation, as ``forget`` does."""
+        if self._embedder is None:
+            query = query.model_copy(update={"keyword_only": True})
+        project = _one_project(query)
+        generation = erasure_store.generation_for_reading(self._conn)
         embed_started = time.monotonic()
-        try:
-            q_vector = await self._embedder.embed(self._query_prefix + query.text)
-        except ProviderRefused:
-            self._log_recall_done(query, time.monotonic() - embed_started, "refused", reason=None)
-            raise
-        except ProviderUnreachable as exc:
-            self._log_recall_done(query, time.monotonic() - embed_started, exc.outcome, reason=None)
-            raise
-        except Exception:
-            self._log_recall_done(query, time.monotonic() - embed_started, "error", reason=None)
-            raise
+        q_vector = None if query.keyword_only else await self._query_vector(query)
         embed_elapsed = time.monotonic() - embed_started
         with read_transaction(self._conn):
+            if q_vector and erasure_store.generation_for_reading(self._conn) != generation:
+                return None
             resolver = RevisionResolver(
                 self._episodics, conn=self._conn, at=query.effective_at or self._clock()
             )
-            candidates = resolver.ranked_candidates(user_id=query.user_id, project=project)
-            vec_hits = await self._vectors.search(
+            candidates = resolver.ranked_candidates(
                 user_id=query.user_id,
-                vector=q_vector,
-                top_k=query.top_k * 2,
-                project=project,
-                candidates=candidates,
+                project=None if query.all_projects else query.project,
+                beside=PERSONAL_PROJECT if query.include_personal else None,
             )
-            # The floor judges on vector evidence alone, so it rules before anything else is
-            # gathered: a decline returns nothing, facts included. Judged after the fact merge, a
-            # decline dropped the facts along with the memories and said nothing about why.
-            verdict = self._floor_verdict(query, project, vec_hits, candidates=candidates)
+            vec_hits: list[VectorHit] = []
+            verdict: RecallReason | None = "keyword_only"
+            if q_vector is not None:
+                vec_hits = await self._vectors.search(
+                    user_id=query.user_id,
+                    vector=q_vector,
+                    # A narrow recall still fetches the background the floor compares against.
+                    top_k=max(query.top_k * 2, MIN_RESULTS_TO_JUDGE),
+                    project=project,
+                    candidates=candidates,
+                )
+                # The floor judges on vector evidence alone, so it rules before anything else
+                # is gathered: a decline returns nothing, facts included. Judged after the fact
+                # merge, a decline dropped the facts along with the memories and said nothing
+                # about why.
+                verdict = self._floor_verdict(query, project, vec_hits, candidates=candidates)
             if verdict == "declined":
                 return self._recall_done(
                     query, embed_elapsed, RecallOutcome([], abstained=True, reason="declined")
                 )
-            vector_ranking = [h.id for h in vec_hits]
-            fts_ranking = self._fts.search(
-                query.text,
-                user_id=query.user_id,
-                top_k=query.top_k * 2,
-                project=project,
-                candidates=candidates,
-            )
-            # The entity ranking is not fused. A stored name is in the memory's text, so the keyword
-            # search already counts it; a third vote for the same evidence pushed paraphrased
-            # answers down on a real archive (recall@8 0.83 fused, 0.90 not).
-            fused_ids = reciprocal_rank_fusion([vector_ranking, fts_ranking])
-            episodic = [m for m in (self._episodics.get(mid) for mid in fused_ids) if m is not None]
-            # Defense in depth: every signal above is already project-scoped, but fusion resolves
-            # ids through episodic rehydration, which isn't -- drop anything that slipped through.
-            if not query.all_projects:
-                episodic = [m for m in episodic if m.project == query.project]
-            episodic = [resolver.annotate(event) for event in episodic if resolver.is_leaf(event)]
-
-            # Currently-valid facts are authoritative, so they are surfaced alongside episodic
-            # recall -- but alongside, never instead of. This used to prepend every fact and then
-            # truncate, so once a project held top_k facts no episodic memory could be returned
-            # at all, however exactly it matched. current_facts has no limit, so that threshold
-            # is crossed silently as consolidation runs, and the probe harness stores no facts
-            # and could never see it. Verbatim memories also measure better than extracted
-            # artifacts on the published comparisons, so crowding them out loses twice.
-            facts = await self._temporal.current_facts(
-                user_id=query.user_id, project=project, at=resolver.at
-            )
-            fact_memories = []
-            for fact in facts:
-                state = resolver.support_state(fact)
-                if state not in ("inactive_support", "conflicted_support"):
-                    fact_memories.append(
-                        fact_memory(fact).model_copy(update={"support_state": state})
-                    )
-            merged = _merge_facts_and_episodics(fact_memories, episodic, query.text, query.top_k)
+            episodic = self._ranked_episodics(query, vec_hits, resolver, candidates)
+            facts = await self._matching_facts(query, resolver)
+            merged = _merge_facts_and_episodics(facts, episodic, query.top_k)
             # "empty" is decided on what comes back, facts included: a project holding only facts
             # answers with them, and "abstained" beside them would contradict the result.
             if not merged:
@@ -530,33 +522,102 @@ class MemoryModule:
                 outcome = RecallOutcome(merged, abstained=False, reason=verdict)
             return self._recall_done(query, embed_elapsed, outcome)
 
+    def _ranked_episodics(
+        self,
+        query: MemoryQuery,
+        vec_hits: list[VectorHit],
+        resolver: RevisionResolver,
+        candidates: EventCandidates,
+    ) -> list[Memory]:
+        """The memories of both searches in fused order, each with its revision state."""
+        vector_ranking = [h.id for h in vec_hits[: query.top_k * 2]]
+        fts_ranking = self._fts.search(
+            query.text,
+            user_id=query.user_id,
+            top_k=query.top_k * 2,
+            project=_one_project(query),
+            candidates=candidates,
+        )
+        # The entity ranking is not fused. A stored name is in the memory's text, so the keyword
+        # search already counts it; a third vote for the same evidence pushed paraphrased
+        # answers down on a real archive (recall@8 0.83 fused, 0.90 not).
+        fused_ids = reciprocal_rank_fusion([vector_ranking, fts_ranking])
+        episodic = [m for m in (self._episodics.get(mid) for mid in fused_ids) if m is not None]
+        # Defense in depth: every signal above is already project-scoped, but fusion resolves
+        # ids through episodic rehydration, which isn't -- drop anything that slipped through.
+        if (scopes := query.scopes()) is not None:
+            episodic = [m for m in episodic if m.project in scopes]
+        return [resolver.annotate(event) for event in episodic if resolver.is_leaf(event)]
+
+    async def _matching_facts(self, query: MemoryQuery, resolver: RevisionResolver) -> list[Memory]:
+        """Currently-valid, supported facts that share a content word with the query, the ones
+        sharing most first. A fact has no vector, so its words are the only evidence that it is
+        about the question; without any it would take a place from a memory that ranked."""
+        terms = content_words(query.text)
+        current: list[TemporalFact] = []
+        for project in query.scopes() or (None,):
+            current += await self._temporal.current_facts(
+                user_id=query.user_id, project=project, at=resolver.at
+            )
+        matched = [
+            (shared_words(terms, record.content), fact, record)
+            for fact in current
+            for record in [fact_memory(fact)]
+        ]
+        matched = sorted((row for row in matched if row[0]), key=lambda row: -row[0])
+        facts: list[Memory] = []
+        for _, fact, record in matched:
+            if len(facts) == query.top_k:
+                break  # no more can be placed, and each support state costs a lookup
+            state = resolver.support_state(fact)
+            if state not in ("inactive_support", "conflicted_support"):
+                facts.append(record.model_copy(update={"support_state": state}))
+        return facts
+
+    async def _query_vector(self, query: MemoryQuery) -> list[float]:
+        """The query's embedding; a failure is logged as this recall's outcome, then raised."""
+        if self._embedder is None:
+            raise RuntimeError("no embedding model is configured")
+        started = time.monotonic()
+        try:
+            return await self._embedder.embed(self._query_prefix + query.text)
+        except Exception as exc:
+            outcome: EmbedOutcome = "error"
+            if isinstance(exc, ProviderRefused):
+                outcome = "refused"
+            elif isinstance(exc, ProviderUnreachable):
+                outcome = exc.outcome
+            self._log_recall_done(query, time.monotonic() - started, outcome, reason=None)
+            raise
+
     def _recall_done(
         self, query: MemoryQuery, embed_elapsed_seconds: float, outcome: RecallOutcome
     ) -> RecallOutcome:
-        """Log ``recall.done`` for a recall whose embedding came back, and return *outcome*.
+        """Log ``recall.done`` for a recall that was answered, and return *outcome*.
 
         Every such path ends here, so the line carries the reason the caller is given."""
-        self._log_recall_done(query, embed_elapsed_seconds, "ok", reason=outcome.reason)
+        embedded: EmbedOutcome | None = None if query.keyword_only else "ok"
+        self._log_recall_done(query, embed_elapsed_seconds, embedded, reason=outcome.reason)
         return outcome
 
     def _log_recall_done(
         self,
         query: MemoryQuery,
         embed_elapsed_seconds: float,
-        embed_outcome: EmbedOutcome,
+        embed_outcome: EmbedOutcome | None,
         *,
         reason: RecallReason | None,
     ) -> None:
         """One line per recall -- answered, declined, or one whose embedding never came back:
         1a's availability trigger reads it, not memory, and a recall that failed to embed is
         exactly the case it counts. *reason* is the outcome's, and ``None`` when the embedding
-        never came back, since there is no outcome then. `degraded` is None until 1a's
-        keyword-only fallback fills it in."""
+        never came back, since there is no outcome then. `embed_outcome` is None and `degraded`
+        true when the caller asked for keywords only."""
         log.info(
             "recall.done",
             embed_latency_ms=round(embed_elapsed_seconds * 1000, 1),
             embed_outcome=embed_outcome,
-            degraded=None,
+            degraded=True if query.keyword_only else None,
             reason=reason,
             query_language=language.of(query.text),
         )
@@ -626,35 +687,40 @@ class MemoryModule:
             event.id, event.revision_root_id or event.id, family.leaf_ids, event_fingerprint(event)
         )
 
-    async def consolidation_sources(self, *, user_id: str, project: str) -> list[Memory]:
-        """The memories a consolidation run reads: the newest eligible ones that no fact cites
-        yet, then the newest cited ones, up to ``MAX_SOURCE_INPUTS``.
+    def newest_consolidation_sources(self, *, user_id: str, project: str) -> list[str]:
+        """Up to ``MAX_SOURCE_INPUTS`` sources ``_source_basis`` accepts: the newest no fact cites,
+        then the newest cited ones, so a run reaches what earlier runs left over.
 
-        A closed fact's sources count as cited: they stated what was since replaced. Selected
-        by time, not by similarity, so a run needs no embedding and no relevance floor applies.
-        """
-        # shortcut: a memory no fact was drawn from stays ahead of older ones, so a long run of
-        # them hides the backlog; record a per-project cursor if that is ever measured.
+        Newest by when Morgan recorded them, an event without that time by its own. A closed
+        fact's source counts as cited: it stated what was since replaced. A conflicted source is
+        skipped after the read, so it takes no place from an eligible older one."""
+        # shortcut: a memory no fact was drawn from stays ahead of older ones, so 50 of them hide
+        # the backlog; record a per-project cursor if that is ever measured.
         with read_transaction(self._conn):
             resolver = RevisionResolver(self._episodics, conn=self._conn, at=self._clock())
-            cited = self._temporal.cited_event_ids(user_id=user_id, project=project)
-            newest = self._episodics.newest_sources(
-                resolver.ranked_candidates(user_id=user_id, project=project)
+            candidates = resolver.ranked_candidates(user_id=user_id, project=project)
+            ids = [row[0] for row in self._conn.execute(candidates.sql, candidates.params)]
+            rows = self._conn.execute(
+                "SELECT id FROM memories WHERE kind = 'episodic' "
+                "AND source IN ('user_stated', 'tool_observed') "
+                "AND id IN (SELECT value FROM json_each(?)) "
+                "ORDER BY morgan_effective_us(COALESCE(recorded_at, created_at)) DESC, "
+                "morgan_effective_us(created_at) DESC, id DESC",
+                (json.dumps(ids),),
             )
-            sources: list[Memory] = []
-            for memory_id in sorted(newest, key=lambda i: i in cited):
-                event = self._episodics.get(memory_id, user_id=user_id, project=project)
-                if event is None or resolver.annotate(event).revision_state != "active":
-                    continue
-                sources.append(event)
-                if len(sources) == MAX_SOURCE_INPUTS:
-                    break
-            return sources
+            cited = self._temporal.cited_event_ids(user_id=user_id, project=project)
+            ordered = sorted((row["id"] for row in rows), key=lambda source: source in cited)
+            eligible = (
+                event.id
+                for event in (self._episodics.get(source) for source in ordered)
+                if event is not None and not resolver.family(event).conflicted
+            )
+            return list(islice(eligible, MAX_SOURCE_INPUTS))
 
     async def capture_consolidation_basis(
         self, *, user_id: str, project: str, event_ids: list[str], generation: int
     ) -> ConsolidationInput:
-        """Capture exact prompt inputs after recall, before external generation."""
+        """Capture exact prompt inputs before external generation."""
         if len(event_ids) > MAX_SOURCE_INPUTS or len(set(event_ids)) != len(event_ids):
             raise ConsolidationInputLimit("Consolidation needs at most 50 distinct source IDs")
         with read_transaction(self._conn):
@@ -864,14 +930,33 @@ class MemoryModule:
         """Return the distinct project names *user_id* has stored memories under."""
         return self._episodics.distinct_projects(user_id)
 
+    def recorded_project(self, project: str) -> projects.Project | None:
+        return projects.get(self._conn, project)
+
     async def consolidate_enabled(self, project: str) -> bool:
         """``False`` only when *project*'s ``projects`` row says ``consolidate_enabled = 0``;
         a project with no row (``store/projects.py::get``) is consolidated."""
         row = projects.get(self._conn, project)
         return row is None or row.consolidate_enabled
 
-    async def forget(self, *, user_id: str, project: str) -> ForgetReport:
-        """Erase everything *user_id* stored under *project*, in one transaction.
+    def data_version(self) -> int:
+        return int(self._conn.execute("PRAGMA data_version").fetchone()[0])
+
+    async def forget(
+        self,
+        *,
+        user_id: str,
+        project: str,
+        all_projects: bool = False,
+        unchanged_since: int | None = None,
+    ) -> ForgetReport:
+        """Erase everything *user_id* stored under *project*, or with *all_projects* under every
+        project, in one transaction.
+
+        *unchanged_since* is a ``data_version()`` read before the caller's snapshot. It is
+        compared under the write lock: a memory another process stored after the snapshot would
+        be erased with no copy anywhere, so nothing is erased and ``ChangedSinceSnapshot`` says
+        to run the command again.
 
         Walks the registry in ``store/tables.py``: each table ``project_tables`` or
         ``NAME_KEYED_PROJECT_TABLES`` names is erased by the deleter its store owns
@@ -893,41 +978,56 @@ class MemoryModule:
                 "the erasure has committed"
             )
 
+        report = ForgetReport()
         with write_transaction(conn):
-            plan, skipped = _erasure_plan(conn)
+            if unchanged_since is not None and self.data_version() != unchanged_since:
+                raise ChangedSinceSnapshot
+            plan, report.tables_skipped = _erasure_plan(conn)
             erasure_store.advance_generation(conn)
-            # The ids are selected inside the write transaction, which holds the lock from its
-            # first statement. Selecting before the lock left a window in which another process
-            # -- morgan-mcp storing a memory while `morgan forget` runs -- could insert a memory
-            # for this project between the SELECT and the DELETE: the new row is absent from
-            # `ids`, survives the erasure, and forget() still reports success. Holding the lock
-            # for the whole read-then-delete sequence is what makes the id list authoritative.
-            ids = [
-                str(r["id"])
-                for r in conn.execute(
-                    "SELECT id FROM memories WHERE user_id = ? AND project = ?",
-                    (user_id, project),
-                )
-            ]
-            memory_ids = json.dumps(ids)
-            erasure = Erasure(
-                user_id=user_id,
-                project=project,
-                memory_ids=memory_ids,
-                vector_rowids=vector_rowids(conn, memory_ids, user_id, project),
-            )
-            erased = {table: delete(conn, erasure) for table, delete in plan}
+            report.projects = (
+                self._episodics.distinct_projects(user_id) if all_projects else []
+            ) or [project]
+            for name in report.projects:
+                self._erase(plan, report, user_id=user_id, project=name)
 
         conn.execute("VACUUM")  # cannot run inside a transaction
         _truncate_wal(conn)
-        # `ForgetReport` counts what the owner asked to erase: memories, facts and history.
-        # The index rows follow from the memories, and a `projects` row is none of the three.
-        return ForgetReport(
-            memories=len(ids),
-            facts=erased.get("facts", 0),
-            history=erased.get("session_history", 0),
-            tables_skipped=skipped,
+        return report
+
+    def _erase(
+        self,
+        plan: list[tuple[str, Deleter]],
+        report: ForgetReport,
+        *,
+        user_id: str,
+        project: str,
+    ) -> None:
+        """Erase one project inside ``forget``'s transaction and add what went to *report*.
+
+        The ids are selected under the write lock, which the transaction holds from its first
+        statement. Selected before it, a memory another process stored in between would be
+        absent from the list, survive the erasure, and be reported as erased.
+        """
+        conn = self._conn
+        ids = [
+            str(r["id"])
+            for r in conn.execute(
+                "SELECT id FROM memories WHERE user_id = ? AND project = ?", (user_id, project)
+            )
+        ]
+        memory_ids = json.dumps(ids)
+        erasure = Erasure(
+            user_id=user_id,
+            project=project,
+            memory_ids=memory_ids,
+            vector_rowids=vector_rowids(conn, memory_ids, user_id, project),
         )
+        erased = {table: delete(conn, erasure) for table, delete in plan}
+        # The report counts what the owner asked to erase: memories, facts and history. The
+        # index rows follow from the memories, and a `projects` row is none of the three.
+        report.memories += len(ids)
+        report.facts += erased.get("facts", 0)
+        report.history += erased.get("session_history", 0)
 
 
 #: The share of the window episodic memories are guaranteed when they exist. Facts may use
@@ -936,21 +1036,17 @@ class MemoryModule:
 _EPISODIC_RESERVE = 0.5
 
 
-def _merge_facts_and_episodics(
-    facts: list[Memory], episodic: list[Memory], query_text: str, top_k: int
-) -> list[Memory]:
-    """Facts first, but never so many that a matching memory is pushed out of the window.
+def _one_project(query: MemoryQuery) -> str | None:
+    """The project to filter an index by. ``None`` is no filter at the store layer: for the
+    cross-project escape hatch, and for two projects, whose scope the candidates hold."""
+    scopes = query.scopes()
+    return scopes[0] if scopes is not None and len(scopes) == 1 else None
 
-    Facts are ranked by how much of the query they mention, so the ones that survive a narrow
-    budget are the ones asked about. Ordering them arbitrarily would drop the relevant fact as
-    readily as an irrelevant one, trading one silent failure for another.
-    """
+
+def _merge_facts_and_episodics(
+    facts: list[Memory], episodic: list[Memory], top_k: int
+) -> list[Memory]:
+    """Facts first, best match first, but never so many that a ranked memory is pushed out of
+    the window: verbatim memories answer better than facts extracted from them."""
     reserved = min(len(episodic), int(top_k * _EPISODIC_RESERVE))
-    budget = max(top_k - reserved, 0)
-    if len(facts) > budget:
-        terms = {t for t in words(query_text.lower()) if t}
-        facts = sorted(
-            facts,
-            key=lambda m: -len(terms & set(words(m.content.lower()))),
-        )[:budget]
-    return (facts + episodic)[:top_k]
+    return (facts[: max(top_k - reserved, 0)] + episodic)[:top_k]

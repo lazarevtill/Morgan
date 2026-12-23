@@ -14,8 +14,11 @@ between this and the deterministic hash stub.
 from __future__ import annotations
 
 import asyncio
+import json
+import math
 import time
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 import structlog
@@ -25,6 +28,7 @@ from morgan_brain.providers.wire import (
     EmbedOutcome,
     Outcome,
     ProviderRefused,
+    ProviderReplyInvalid,
     ProviderUnreachable,
     is_refusal,
 )
@@ -113,6 +117,8 @@ class OpenAICompatEmbedder:
                      default; ``doctor --vectors --clients N`` tags each client's requests
                      with one, so a comparison can be correlated with the host's own logs,
                      and a test double can answer one client differently from another.
+        max_response_bytes: When set, require an identity-coded response within this
+                            size and a complete batch with distinct input indices.
     """
 
     def __init__(
@@ -125,6 +131,8 @@ class OpenAICompatEmbedder:
         key_setting: str,
         api_key: str | None = None,
         headers: dict[str, str] | None = None,
+        trust_env: bool = True,
+        max_response_bytes: int | None = None,
     ) -> None:
         self._url = endpoint.rstrip("/") + "/embeddings"
         self._model = model
@@ -137,6 +145,8 @@ class OpenAICompatEmbedder:
             self._headers["Authorization"] = f"Bearer {api_key}"
         self._setting = setting
         self._key_setting = key_setting
+        self._trust_env = trust_env
+        self._max_response_bytes = max_response_bytes
 
     async def embed(self, text: str) -> list[float]:
         return (await self.embed_batch([text]))[0]
@@ -154,7 +164,7 @@ class OpenAICompatEmbedder:
             # One client for every attempt of the call. Building it loads a TLS context,
             # 0.2-0.5 s on a loaded Windows machine, which is no part of waiting for an answer:
             # the retry budget's own clock starts once it is built, in `_retried`.
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(trust_env=self._trust_env) as client:
                 result = await self._retried(client, texts, attempts)
         except ProviderRefused:
             outcome = "refused"
@@ -162,6 +172,8 @@ class OpenAICompatEmbedder:
         except ProviderUnreachable as exc:
             outcome = exc.outcome
             raise
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise ProviderReplyInvalid(self._url, self._setting, error=type(exc).__name__) from exc
         else:
             outcome = "ok"
             return result
@@ -257,26 +269,48 @@ class OpenAICompatEmbedder:
         """One request. httpx's timeouts end a stalled connect or read; ``asyncio.timeout``
         bounds the whole attempt, a grace later, because httpx's read timeout restarts with
         every chunk."""
+        limits = httpx.Timeout(timeout, connect=connect_timeout)
         async with asyncio.timeout(timeout + BOUND_GRACE_SECONDS):
+            if self._max_response_bytes is not None:
+                return await self._bounded_attempt(client, texts, limits, self._max_response_bytes)
             resp = await client.post(
                 self._url,
                 json={"model": self._model, "input": texts},
                 headers=self._headers,
-                timeout=httpx.Timeout(timeout, connect=connect_timeout),
+                timeout=limits,
             )
             resp.raise_for_status()
         # Each item names the input it embeds; the order of the list is not promised. A
         # caller that sends several texts at once -- the first request a process sends
         # carries the fingerprint strings behind the caller's own -- splits them by position.
-        data = sorted(resp.json()["data"], key=lambda item: item["index"])
-        return [item["embedding"] for item in data]
+        return _ordered_vectors(resp.json(), len(texts))
+
+    async def _bounded_attempt(
+        self, client: httpx.AsyncClient, texts: list[str], limits: httpx.Timeout, cap: int
+    ) -> list[list[float]]:
+        async with client.stream(
+            "POST",
+            self._url,
+            json={"model": self._model, "input": texts},
+            headers={**self._headers, "Accept-Encoding": "identity"},
+            timeout=limits,
+        ) as response:
+            # Do not read error bodies for this optional model; retry and refusal still
+            # depend on the status code. On success, cap data before decoding JSON.
+            response.raise_for_status()
+            body = await _read_bounded(response, cap)
+        return _ordered_vectors(json.loads(body), len(texts))
 
     def _refused(self, response: httpx.Response) -> ProviderRefused:
         status = response.status_code
         setting = self._key_setting if status in (401, 403) else self._setting
         hint = _NO_EMBEDDINGS if status == 501 else ""
         return ProviderRefused(
-            self._url, status, setting, detail=self._redact(response.text), hint=hint
+            self._url,
+            status,
+            setting,
+            detail=self._redact(response.text) if self._max_response_bytes is None else "",
+            hint=hint,
         )
 
     def _said(self, error: Exception) -> str:
@@ -286,6 +320,52 @@ class OpenAICompatEmbedder:
         if isinstance(error, httpx.HTTPStatusError):
             return ""
         return self._redact(str(error))
+
+
+async def _read_bounded(response: httpx.Response, cap: int) -> bytearray:
+    if response.headers.get("content-encoding", "identity").lower() != "identity":
+        raise ValueError("Expected an identity-coded embedding response")
+    length = response.headers.get("content-length")
+    if length is not None and int(length) > cap:
+        raise ValueError("Embedding response exceeds byte limit")
+    body = bytearray()
+    async for chunk in response.aiter_raw():
+        if len(body) + len(chunk) > cap:
+            raise ValueError("Embedding response exceeds byte limit")
+        body.extend(chunk)
+    return body
+
+
+def _ordered_vectors(payload: Any, count: int) -> list[list[float]]:
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list) or len(data) != count:
+        raise ValueError("Embedding response does not match the requested batch")
+    vectors: dict[int, list[float]] = {}
+    for item in data:
+        if not isinstance(item, dict):
+            raise TypeError("Invalid embedding item")
+        index = item.get("index")
+        vector = item.get("embedding")
+        if (
+            not isinstance(index, int)
+            or isinstance(index, bool)
+            or not 0 <= index < count
+            or index in vectors
+        ):
+            raise ValueError("Invalid or duplicate embedding input index")
+        if not isinstance(vector, list):
+            raise TypeError("Invalid embedding vector")
+        if not all(_is_component(value) for value in vector):
+            raise ValueError("Invalid embedding component")
+        vectors[index] = vector
+    return [vectors[index] for index in range(count)]
+
+
+def _is_component(value: Any) -> bool:
+    if isinstance(value, float):
+        return math.isfinite(value)
+    # An integer too large for a float cannot be stored as one.
+    return isinstance(value, int) and not isinstance(value, bool) and abs(value) < 1e38
 
 
 def _timed_out(error: Exception) -> bool:

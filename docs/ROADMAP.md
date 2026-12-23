@@ -54,13 +54,13 @@ it and is what `.env.example` now names. It also records what was tried and not 
 
 | Area | Limit and practical consequence |
 | --- | --- |
-| Ranking | Fusion has no recency term; implicit corrections can leave stale answers ranked first. |
+| Ranking | Fusion has no recency term; implicit corrections can leave stale answers ranked first. A bounded recency preference [cost more than it recovered](measurements/2026-12-23-recency-preference.md). |
 | Multi-hop | Recall returns records; it does not combine them into a supported answer. |
-| Consolidation | Reads up to 50 memories a run, the newest no fact cites first. Memories that never yield a fact keep their place and can hide an older backlog. |
+| Consolidation | Reads 50 eligible sources a run, the most recently recorded no fact cites first. Sources that never yield a fact keep their place and can hide older ones. |
 | Native answers | Citation and schema checks do not prove entailment. Strict mode is experimental and disabled by default. |
-| Embedding changes | A database retains its fingerprinted model/width. No automatic space retirement or re-embedding exists. |
+| Embedding changes | A database retains its fingerprinted model/width until `morgan reembed` is run. Nothing re-embeds on its own. |
 | Import canary | Periodic checks can miss a transient wrong vector; replay does not repair suspect stored vectors. |
-| Project identity | Same folder names share a project. MCP cannot infer the caller's repository. |
+| Project identity | A CLI write from a second repository with a recorded folder name is refused; reads are not checked. MCP cannot infer the caller's repository. |
 | Repository metadata | Git config includes and URL rewriting are not followed; configured code roots are not scanned. |
 | MCP startup | FastMCP can fail while decoding an unrelated non-UTF-8 cwd `.env`. |
 | Entities | Deterministic cased-script extraction misses uncased scripts and some names at sentence starts. |
