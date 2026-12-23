@@ -220,9 +220,8 @@ class EmbeddingSpaceMismatch(Exception):
     The message names the space, the setting that addresses the model, what went wrong, what
     it means and what to check -- and, where a different model is the cause, what to do when
     the model was changed on purpose (*on_purpose*): a database keeps the model its vectors
-    were written with, and nothing re-embeds them, so that takes a new database. The failures
-    that are not a model change carry none of it, because leaving the database would not mend
-    them.
+    were written with until `morgan reembed` writes them again. The failures that are not a
+    model change carry none of it, because broken answers must not replace good vectors.
     """
 
     def __init__(
@@ -280,15 +279,15 @@ class EmbeddingSpaceMismatch(Exception):
             dims=dims,
             setting=setting,
             detail=detail,
-            on_purpose="point MORGAN_DATA_DIR at a new database",
+            on_purpose="run `morgan reembed`",
         )
 
     @classmethod
     def width(
         cls, *, space_id: int, model: str, dims: int, setting: str, got: int
     ) -> EmbeddingSpaceMismatch:
-        """The model answered at a width other than the space's. A new database is created
-        at ``MORGAN_EMBEDDING_DIM``, so a model changed on purpose needs that set to its width."""
+        """The model answered at a width other than the space's. `morgan reembed` writes vectors
+        ``MORGAN_EMBEDDING_DIM`` wide, so a model changed on purpose needs that set to its width."""
         detail = f"it returned a {got}-dimensional vector but the active space is {dims} wide"
         return cls(
             space_id=space_id,
@@ -296,9 +295,7 @@ class EmbeddingSpaceMismatch(Exception):
             dims=dims,
             setting=setting,
             detail=detail,
-            on_purpose=(
-                f"set MORGAN_EMBEDDING_DIM={got} and point MORGAN_DATA_DIR at a new database"
-            ),
+            on_purpose=f"set MORGAN_EMBEDDING_DIM={got} and run `morgan reembed`",
         )
 
     @classmethod

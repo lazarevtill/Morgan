@@ -46,9 +46,9 @@ disabled and does not revalidate
 either threshold. Keep dated comparisons in their original reports.
 
 The [December comparison](measurements/2026-12-retrieval-quality.md) measured three
-1,024-wide models on the same probes and on public English and Russian questions. The built-in
+1,024-wide models on the same probes and on public English and Russian questions. The former
 default, `mxbai-embed-large`, misses this suite's own recall bar; `qwen3-embedding:0.6b` meets
-it and is what `.env.example` now names. It also records what was tried and not adopted.
+it and is the default now. It also records what was tried and not adopted.
 
 ## Current limitations
 

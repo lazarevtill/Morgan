@@ -133,7 +133,9 @@ class Settings(BaseSettings):
             raise ValueError("Strict context budget must exceed output and safety reserves")
         return self
 
-    embedding_model: str = "mxbai-embed-large"
+    #: Finds English and Russian memories (``docs/measurements/2026-12-retrieval-quality.md``).
+    #: A database keeps the model that wrote it: another one is refused until `morgan reembed`.
+    embedding_model: str = "qwen3-embedding:0.6b"
     #: Where embeddings are requested. Empty means the chat endpoint above serves both,
     #: which is the common single-server case. Set it when the chat server has embeddings
     #: disabled: llama-server loads one model per process, so an embedding model is a

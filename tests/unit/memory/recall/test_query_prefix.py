@@ -43,6 +43,10 @@ def test_only_a_model_measured_to_gain_from_its_prefix_brings_it(model, prefix):
     assert Settings(embedding_model=model).query_prefix == prefix
 
 
+def test_the_default_model_is_one_measured_with_its_prefix():
+    assert Settings().query_prefix == QWEN
+
+
 @pytest.mark.parametrize("own", ["", "search_query: "])
 def test_the_owners_prefix_replaces_the_models_and_empty_turns_it_off(own):
     settings = Settings(embedding_model="qwen3-embedding:0.6b", embedding_query_prefix=own)
