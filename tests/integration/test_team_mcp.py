@@ -207,6 +207,22 @@ async def test_capture_distill_handoff_and_stale_lineage(
         assert stale["direct_evidence_current"] is True
         assert stale["lineage"]["current"] is False
         assert stale["lineage"]["revision_status"][source] == "inactive"
+        # Receipt replay remains available after a source is superseded.
+        original_receipt = await call(
+            local,
+            "remember_artifact",
+            space="platform",
+            request_id="distill-1",
+            artifact={
+                "kind": "distill",
+                "title": "Summary",
+                "text": "Release on Thursday",
+                "origin": "agent summary",
+                "source_ids": [source],
+            },
+        )
+        assert original_receipt == derived
+
         rejected = await refusal(
             local,
             "remember_artifact",

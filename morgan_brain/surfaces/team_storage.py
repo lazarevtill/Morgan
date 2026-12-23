@@ -20,6 +20,7 @@ from uuid import uuid4
 from pydantic import Field
 
 from morgan_brain.memory.store.db import readonly_uri
+from morgan_brain.memory.store.transactions import read_transaction
 from morgan_brain.posix_locks import fcntl
 from morgan_brain.surfaces.team_config import SLUG, Strict
 
@@ -252,6 +253,30 @@ class TeamStorage:
             if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise SpaceRefused("The database of the space is damaged")
         return "ready"
+
+    def evidence_database(self, space: str) -> Path | None:
+        """Return an initialized database or an empty, correctly bound space.
+
+        Offline provisioning creates only identity tables. Inspect first to
+        preserve all existing identity, privacy and integrity checks. A partial
+        or otherwise unfamiliar schema must reach the full reader and fail
+        closed, not be treated as an empty space.
+        """
+        if self.inspect(space) == "new":
+            return None
+        path = self.path(space)
+        with (
+            contextlib.closing(sqlite3.connect(readonly_uri(path), uri=True, timeout=0.1)) as conn,
+            read_transaction(conn),
+        ):
+            schema = set(conn.execute("SELECT type,name FROM sqlite_schema"))
+            if (
+                schema == {("table", "morgan_team_space"), ("table", "morgan_team_identity")}
+                and conn.execute("PRAGMA user_version").fetchone()[0] == 0
+                and conn.execute("PRAGMA application_id").fetchone()[0] == 0
+            ):
+                return None
+        return path
 
     @staticmethod
     def verify_files(path: Path) -> None:
