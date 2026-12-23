@@ -75,3 +75,12 @@ def test_lineage_is_bounded_and_cycles_are_not_current() -> None:
     cyclic = resolve_artifact(cast(TeamMemoryClient, fixture), "platform", "n0")
     assert cyclic["lineage"]["complete"] is False
     assert cyclic["execution_authorized"] is False
+
+
+def test_publication_refuses_synthetic_credential_shaped_text() -> None:
+    from morgan_brain.memory.credentials import CredentialRefused
+
+    fixture = "-----BEGIN PRIVATE KEY-----\n" + "A" * 40 + "\n-----END PRIVATE KEY-----"
+    artifact = TeamArtifact(kind="capture", title="Note", text=fixture, origin="fixture")
+    with pytest.raises(CredentialRefused):
+        artifact.encode()

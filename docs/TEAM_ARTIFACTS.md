@@ -59,13 +59,16 @@ by the writer; it is not independently authenticated. Existing revision links
 are for corrections, not derivation; use `revises` to append a correction to a
 record, not when producing a summary of it.
 
-Publishing a derived record needs the space's read **and** write grants: direct
-source IDs must resolve to active, non-conflicted notes before the write. A
-stable caller-chosen request ID uses the existing exact-replay receipt.
-Validation and write are separate requests: the source can change between them,
-and a lost acknowledgement after source changes cannot promise a successful
-retry. Inspect the stored receipt or reconcile with the publisher before
-making another write.
+Publishing a derived record needs the space's read **and** write grants. The
+server checks the exact delivery receipt before evaluating current direct source
+IDs for a new note, so replaying the same committed request works after a source
+is revised. The typed SDK marks the request explicitly; an older server that
+does not support it refuses it rather than accepting unvalidated data. The
+server also reserves the structured-envelope prefix on the ordinary note path.
+Direct references must be active and unconflicted when admitted, but a source
+may change after that read; inspection checks them again. Credential-shaped
+text admission is applied to the unescaped artifact fields as well as the
+stored envelope, not just its serialized form.
 
 Inspection retrieves direct references and walks at most 32 unique note IDs,
 then checks the discovered links and revision states in one final scoped read.

@@ -38,6 +38,10 @@ class _FixtureHandler(BaseHTTPRequestHandler):
         if self.path == "/v1/spaces/denied/recall":
             self.send_response(403)
             payload = b"server-private error detail"
+        elif self.path == "/v1/spaces/bounded/evidence":
+            self.send_response(200)
+            # A synthetic, bounded exact-evidence response can exceed the ordinary recall budget.
+            payload = json.dumps({"records": [{"text": "x" * 70000} for _ in range(32)]}).encode()
         elif self.path == "/v1/spaces/malformed/recall":
             self.send_response(200)
             payload = b"not JSON"
@@ -79,6 +83,12 @@ class TeamClientTests(unittest.TestCase):
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         self.server.redirect_url = f"{self.url}/v1/spaces/redirect-target/remember"
         self.client = TeamMemoryClient(self.url, "fixture-token")
+
+    def test_evidence_has_a_separate_bounded_response_budget(self) -> None:
+        found = self.client.evidence("bounded", [str(i) for i in range(32)])
+        records = found["records"]
+        assert isinstance(records, list)
+        self.assertEqual(len(records), 32)
 
     def test_local_write_and_recall_preserve_scope_and_utf8(self) -> None:
         self.assertEqual(

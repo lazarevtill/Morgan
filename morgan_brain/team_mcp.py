@@ -37,8 +37,8 @@ _MEANING = {
     401: "the configured credential is not valid",
     403: "this agent has no such permission in that space",
     404: "the space has no handbook",
-    409: "nothing was stored: the request_id belongs to another note, or a note in revises "
-    "cannot be corrected",
+    409: "nothing was stored: the request_id belongs to another note, artifact sources are not "
+    "active, unconflicted notes, or a note in revises cannot be corrected",
     413: "the text is too large",
     503: "team memory or its embedding model is unavailable",
     507: "the space is full; an operator has to act",

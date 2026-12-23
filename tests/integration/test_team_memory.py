@@ -559,3 +559,41 @@ async def test_exact_evidence_preserves_versions_and_scope(
         for bad in ([], [first_id, first_id], ["x"] * 33):
             rejected = await api.post(platform + "/evidence", json={"ids": bad}, headers=reader)
             assert rejected.status_code == 400
+
+
+async def test_structured_artifact_admission_checks_fields_and_read_grant(
+    team: tuple[Path, dict[str, str]],
+) -> None:
+    from morgan_brain.team_artifacts import PREFIX, TeamArtifact
+
+    cfg, env = team
+    platform = "/v1/spaces/platform/remember"
+    async with client(cfg, env) as api:
+        source = await api.post(platform, json={"text": "source"}, headers=auth(env, "SLACK"))
+        derived = TeamArtifact(
+            kind="distill",
+            title="Summary",
+            text="summary",
+            origin="fixture",
+            source_ids=[source.json()["memory_id"]],
+        )
+        refused = await api.post(
+            platform,
+            json={
+                "text": derived.encode(),
+                "request_id": "write-only",
+                "structured_artifact": True,
+            },
+            headers=auth(env, "SLACK"),
+        )
+        assert refused.status_code == 403
+        # This is an entirely synthetic credential-shaped test fixture.
+        fixture = "-----BEGIN PRIVATE KEY-----\n" + "A" * 40 + "\n-----END PRIVATE KEY-----"
+        capture = TeamArtifact(kind="capture", title="Note", text=fixture, origin="fixture")
+        refused = await api.post(
+            platform,
+            json={"text": PREFIX + capture.model_dump_json(), "request_id": "bad-fixture"},
+            headers=auth(env, "SLACK"),
+        )
+        assert refused.status_code == 400
+        assert refused.json() == {"error": "credential_refused"}

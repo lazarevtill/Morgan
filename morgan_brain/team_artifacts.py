@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from morgan_brain.memory.credentials import refuse_credentials
+
 if TYPE_CHECKING:
     from morgan_brain.team_client import TeamMemoryClient
 
@@ -57,7 +59,16 @@ class TeamArtifact(BaseModel):
             raise ValueError("Handoff details belong only to a handoff record.")
         return self
 
+    def check_publication(self) -> None:
+        """Apply the existing narrow credential admission rules to unescaped fields."""
+        fields = [self.title, self.text, self.origin, *self.source_ids]
+        if self.handoff is not None:
+            fields.extend([self.handoff.owner, *self.handoff.acceptance])
+        for field in fields:
+            refuse_credentials(field)
+
     def encode(self) -> str:
+        self.check_publication()
         # Preserve the original text across encoding and decoding. The team note's existing
         # size limit still applies to the encoded envelope.
         return PREFIX + self.model_dump_json()
@@ -99,18 +110,16 @@ def publish_artifact(
     request_id: str,
     revises: Sequence[str] = (),
 ) -> dict[str, object]:
-    """Explicitly publish a note; validate direct references before the write.
+    """Publish through the server's exact-replay and source-admission boundary.
 
-    A source may change after this read. Resolution checks it again; this is
-    not an atomic authorization or a promise its claims remain current.
+    The server checks direct references for a new write, after looking up its
+    delivery receipt. Resolution checks references again when they are read.
     """
     if not request_id:
         raise ValueError("An explicit stable request ID is required.")
-    if artifact.source_ids:
-        status = _source_status(client.evidence(space, artifact.source_ids), artifact.source_ids)
-        if any(state != "active" for state in status.values()):
-            raise ValueError("Artifact sources must be active, unconflicted notes in this space.")
-    return client.remember(space, artifact.encode(), request_id=request_id, revises=revises)
+    return client.remember(
+        space, artifact.encode(), request_id=request_id, revises=revises, structured_artifact=True
+    )
 
 
 def _lineage(

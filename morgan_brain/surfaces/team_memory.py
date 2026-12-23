@@ -69,6 +69,7 @@ from morgan_brain.surfaces.team_models import (
     reranker_of,
 )
 from morgan_brain.surfaces.team_storage import SpaceRefused, TeamStorage
+from morgan_brain.team_artifacts import PREFIX, TeamArtifact
 from morgan_brain.team_handbook import (
     RERANK_QUERY_CHARS,
     SEMANTIC_COOLDOWN,
@@ -125,7 +126,22 @@ def _instant(value: str | None) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+class _ArtifactSourcesUnavailable(ValueError):
+    pass
+
+
+def _artifact(text: str, request_id: str | None) -> TeamArtifact | None:
+    if not text.startswith(PREFIX):
+        return None
+    if request_id is None:
+        raise ValueError("Structured artifacts require a stable request ID")
+    artifact = TeamArtifact.decode(text)
+    artifact.check_publication()
+    return artifact
+
+
 class _Remember(Strict):
+    structured_artifact: bool = False
     text: str = Field(min_length=1, max_length=16000)
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     revises: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]] = Field(
@@ -322,6 +338,7 @@ class TeamMemory:
         revises: Sequence[str] = (),
         effective_at: datetime | None = None,
     ) -> dict[str, Any]:
+        artifact = _artifact(text, request_id)
         identity = (
             "team-" + sha256(f"{space}\0{agent}\0{request_id}".encode()).hexdigest()
             if request_id is not None
@@ -332,6 +349,16 @@ class TeamMemory:
             # A retry carries a new clock reading, so it is recognised before one is taken.
             if await _delivered(ctx, identity, text, revises, effective_at):
                 return {"space": space, "memory_id": identity}
+            # Only a new delivery needs current direct sources. A lost response to a
+            # committed note can still be reconciled when its sources have changed.
+            if artifact is not None and artifact.source_ids:
+                evidence = await ctx.gate.evidence(
+                    user_id="team", project=space, evidence_ids=artifact.source_ids
+                )
+                if evidence.missing_ids or any(
+                    row.revision_state != "active" for row in evidence.records
+                ):
+                    raise _ArtifactSourcesUnavailable
             _limit_database(ctx.conn, self._page_budget)
             await self._note_model.prove(space, ctx)
             await ctx.gate.store(
@@ -386,9 +413,10 @@ class TeamMemory:
         self, space: str, ids: list[str], *, as_of: datetime | None = None
     ) -> dict[str, Any]:
         """Read exact source IDs, even inactive revisions, without a model or index."""
-        if self.storage.inspect(space) == "new":
+        database = self.storage.evidence_database(space)
+        if database is None:
             return {"space": space, "records": [], "missing_ids": ids}
-        ctx = open_evidence_context(self.storage.path(space), busy_timeout_ms=100)
+        ctx = open_evidence_context(database, busy_timeout_ms=100)
         try:
             result = await ctx.gate.evidence(
                 user_id="team", project=space, evidence_ids=ids, effective_at=as_of
@@ -579,6 +607,8 @@ async def _team_operation(service: TeamMemory, space: str, agent: str, body: _Bo
         return _reply(400, {"error": "credential_refused"})
     except EventIdentityConflict:
         return _reply(409, {"error": "request_conflict"})
+    except _ArtifactSourcesUnavailable:
+        return _reply(409, {"error": "artifact_sources_unavailable"})
     except RevisionError as exc:
         return _reply(409, {"error": "revision_refused", "reason": exc.reason})
     except (EmbeddingMode, EmbeddingSpaceMismatch) as exc:
@@ -600,6 +630,8 @@ async def _team_operation(service: TeamMemory, space: str, agent: str, body: _Bo
 def _write_body(data: Any) -> _Remember:
     write = _Remember.model_validate(data)
     _text(write.text)
+    if write.structured_artifact and not write.text.startswith(PREFIX):
+        raise ValueError("Structured artifact envelope required")
     write.effective()
     if len(set(write.revises)) != len(write.revises):
         raise ValueError("A correction names each note once")
@@ -670,6 +702,16 @@ class _TeamRoutes:
             return _reply(415, {"error": "json_required"})
         try:
             body = validated(await _body(request))
+            if isinstance(body, _Remember):
+                artifact = _artifact(body.text, body.request_id)
+                if (
+                    artifact is not None
+                    and artifact.source_ids
+                    and "read" not in agent.grants.get(space, frozenset())
+                ):
+                    return _reply(403, {"error": "space_access_denied"})
+        except CredentialRefused:
+            return _reply(400, {"error": "credential_refused"})
         except _LargeBody:
             return _reply(413, {"error": "request_too_large"})
         except (ValidationError, ValueError, RecursionError, ClientDisconnect):

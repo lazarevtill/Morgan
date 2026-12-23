@@ -201,3 +201,20 @@ def test_a_space_name_is_never_a_path(team: Deployment) -> None:
     code, said = team.operator("retire", "../outside", "--into", str(team.copies))
     assert (code, "Invalid space name" in said) == (1, True)
     assert (outside / "morgan.db").exists()
+
+
+def test_first_exact_read_of_offline_provisioned_space_is_empty(team: Deployment) -> None:
+    assert team.operator("create", "sales")[0] == 0
+    path = team.data / "sales" / "morgan.db"
+    before = path.read_bytes()
+    assert team.call("evidence", "sales", ids=["unknown", "also-unknown"]) == (
+        200,
+        {"space": "sales", "records": [], "missing_ids": ["unknown", "also-unknown"]},
+    )
+    assert path.read_bytes() == before
+    assert not path.with_name("morgan.db-wal").exists()
+    # A partially initialized schema is not a legitimate empty database.
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE memories (id TEXT NOT NULL)")
+        conn.commit()
+    assert team.call("evidence", "sales", ids=["unknown"]) == REFUSED
