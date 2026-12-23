@@ -310,9 +310,10 @@ task journals remain outside it. See `docs/decisions/credential-admission.md`.
   without an instruction before them. One moves the margins, so a configured floor turns off the
   one `Settings.query_prefix` gives Qwen3-Embedding-0.6B. Refit before setting both.
 - `consolidate` reads 50 eligible sources of a project (active `user_stated` or `tool_observed`
-  episodics, conflicts excluded) without an embedding call, and shows the model at most 30 of
-  them: the most recently recorded no fact cites, then the most recent cited ones. A source no
-  fact is ever drawn from stays in the first group, so 50 of them hide everything older.
+  episodics, conflicts excluded) without an embedding call: the most recently recorded no fact
+  cites, then the most recent cited ones. The model is shown at most 30 of them, those that say
+  most beyond the current facts. A source no fact is ever drawn from stays in the first group,
+  so 50 of them hide everything older.
 - The import canary catches a model that is still answering wrong when a check runs; a single
   transient wrong vector between two checks passes it. Suspect memories stay stored, a re-run
   of the import skips them, and `doctor --vectors` samples rather than checks every row.

@@ -283,6 +283,27 @@ async def test_unsupported_real_parser_batch_is_rejected_without_any_write(stack
     assert conn.serialize() == before
 
 
+async def test_the_schema_a_server_enforces_makes_the_model_name_its_supports(stack):
+    """A small model leaves an optional field out, and the batch is then refused every run."""
+    _, _, gate, writer, clock = stack
+    await writer.store(source())
+    client = FakeChatClient(reply=response(support_event_ids=["A"]))
+    asked: list[dict[str, object]] = []
+    generate = client.agenerate
+
+    async def record(messages, *, model, tools=None, response_format=None):
+        asked.append(response_format)
+        return await generate(messages, model=model, response_format=response_format)
+
+    client.agenerate = record
+    await worker(gate, clock, client).consolidate("owner", project="personal")
+
+    operation = asked[0]["json_schema"]["schema"]["$defs"]["FactOp"]
+    assert "support_event_ids" in operation["required"]
+    # Parsing still accepts its absence: a NOOP has nothing to support.
+    assert FactOp(op="NOOP", subject="user", predicate="drink").support_event_ids == []
+
+
 @pytest.mark.parametrize("supports", [["A", "A"], ["A"] * 33, [None], [""], "A"])
 async def test_malformed_supports_fail_actual_parser_without_writes(stack, supports):
     conn, _, gate, writer, clock = stack
