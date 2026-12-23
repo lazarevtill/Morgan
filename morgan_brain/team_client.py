@@ -11,6 +11,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from http.client import HTTPException, HTTPMessage
+from pathlib import Path
 from typing import IO, cast
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -92,28 +93,43 @@ class TeamMemoryClient:
         *,
         request_id: str | None = None,
         revises: Sequence[str] = (),
+        effective_at: str | None = None,
     ) -> dict[str, object]:
         """Add text to an explicitly named space with the configured agent identity.
 
         *revises* names notes of the space that the text replaces in later recalls.
+        *effective_at* is the ISO time, with a zone, from which a reviewed older note holds.
         """
         body: dict[str, object] = {"text": text}
         if request_id is not None:
             body["request_id"] = request_id
         if revises:
             body["revises"] = list(revises)
+        if effective_at is not None:
+            body["effective_at"] = effective_at
         return self._request(f"/{_space_id(space)}/remember", body)
 
     def recall(
         self, space: str, query: str, *, limit: int | None = None, as_of: str | None = None
     ) -> dict[str, object]:
-        """Search only the explicitly named space, optionally as it stood at an ISO time."""
+        """Search only the explicitly named space.
+
+        With *as_of*, an ISO time with a zone: the notes in force then, and handbook sections
+        only of documents whose decision metadata proves they were. The rest is counted in
+        ``handbook.withheld_documents``.
+        """
         body: dict[str, object] = {"query": query}
         if limit is not None:
             body["limit"] = limit
         if as_of is not None:
             body["as_of"] = as_of
         return self._request(f"/{_space_id(space)}/recall", body)
+
+    def decisions(self, space: str, *, limit: int | None = None) -> dict[str, object]:
+        """The newest decisions of the space's handbook, by effective date."""
+        return self._request(
+            f"/{_space_id(space)}/decisions", {} if limit is None else {"limit": limit}
+        )
 
     def spaces(self) -> dict[str, object]:
         """List the spaces this agent may use and what it may do in each."""
@@ -160,6 +176,22 @@ class TeamMemoryClient:
         if not isinstance(value, dict):
             raise TeamMemoryRequestError("Team memory server returned an unexpected response.")
         return cast(dict[str, object], value)
+
+
+def client_from_env(env: Mapping[str, str]) -> TeamMemoryClient:
+    """The agent of ``MORGAN_TEAM_TOKEN``, or of the private file ``MORGAN_TEAM_TOKEN_FILE``."""
+    token = env.get("MORGAN_TEAM_TOKEN", "")
+    if not token and (path := env.get("MORGAN_TEAM_TOKEN_FILE")):
+        token = _token_file(Path(path))
+    return TeamMemoryClient(env.get("MORGAN_TEAM_URL", ""), token)
+
+
+def _token_file(path: Path) -> str:
+    with path.open(encoding="utf-8") as source:
+        # Windows keeps access in ACLs, which these bits do not show.
+        if os.name == "posix" and os.fstat(source.fileno()).st_mode & 0o077:
+            raise ValueError("The team memory token file must be readable by its owner only.")
+        return source.read(1024).strip()
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,18 +276,38 @@ def _read_cli_input() -> str:
         raise ValueError("Team memory input must be UTF-8.") from None
 
 
+def _run_action(client: TeamMemoryClient, args: argparse.Namespace) -> dict[str, object]:
+    if args.action == "spaces":
+        return client.spaces()
+    if args.action == "decisions":
+        return client.decisions(args.space, limit=args.limit)
+    if args.action == "remember":
+        return client.remember(
+            args.space,
+            _read_cli_input(),
+            request_id=args.request_id,
+            revises=args.revises,
+            effective_at=args.effective_at,
+        )
+    return client.recall(args.space, _read_cli_input(), limit=args.limit, as_of=args.as_of)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one local agent operation. Provide UTF-8 input on stdin, not the command line."""
     parser = argparse.ArgumentParser(
-        description="Access Morgan team memory (MORGAN_TEAM_URL and MORGAN_TEAM_TOKEN)."
+        description="Access Morgan team memory (MORGAN_TEAM_URL and MORGAN_TEAM_TOKEN "
+        "or MORGAN_TEAM_TOKEN_FILE)."
     )
-    parser.add_argument("--space", help="required by remember and recall")
+    parser.add_argument("--space", help="required by every action but spaces")
     actions = parser.add_subparsers(dest="action", required=True)
     remember = actions.add_parser("remember")
     remember.add_argument("--request-id")
     remember.add_argument(
         "--revises", action="append", default=[], metavar="MEMORY_ID", help="repeatable"
     )
+    remember.add_argument("--effective-at", metavar="ISO_TIME")
+    decisions = actions.add_parser("decisions")
+    decisions.add_argument("--limit", type=int)
     recall = actions.add_parser("recall")
     recall.add_argument("--limit", type=int)
     recall.add_argument("--as-of", metavar="ISO_TIME")
@@ -265,21 +317,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--space is required")
 
     try:
-        client = TeamMemoryClient(
-            os.environ.get("MORGAN_TEAM_URL", ""), os.environ.get("MORGAN_TEAM_TOKEN", "")
-        )
-        if args.action == "spaces":
-            result = client.spaces()
-        elif args.action == "remember":
-            result = client.remember(
-                args.space, _read_cli_input(), request_id=args.request_id, revises=args.revises
-            )
-        else:
-            result = client.recall(
-                args.space, _read_cli_input(), limit=args.limit, as_of=args.as_of
-            )
+        client = client_from_env(os.environ)
+        result = _run_action(client, args)
     except (ValueError, TeamMemoryRequestError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except OSError:
+        print("Error: Cannot read the team memory token file.", file=sys.stderr)
         return 1
     # ASCII-escaped JSON remains valid even if the caller's terminal is not UTF-8.
     print(json.dumps(result))

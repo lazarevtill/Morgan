@@ -20,7 +20,7 @@ import structlog
 from morgan_brain.app.chat import Chat
 from morgan_brain.app.strict_context import StrictContextConfig, strict_request
 from morgan_brain.config import Settings
-from morgan_brain.memory.embedder import Embedder
+from morgan_brain.memory.embedder import Embedder, hash_vector
 from morgan_brain.memory.evidence import ScopedEvidenceReader, validate_source_schema
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.knowledge.consolidation import MemoryConsolidator
@@ -74,7 +74,7 @@ class MemoryContext:
     gate: MemoryGate
     conn: sqlite3.Connection
     history: SessionHistoryStore
-    embedder: Embedder
+    embedder: Embedder | None
     settings: Settings
 
 
@@ -134,7 +134,7 @@ def migration_stores(conn: sqlite3.Connection) -> Stores:
 def build_memory_module(
     conn: sqlite3.Connection,
     *,
-    embedder: Embedder,
+    embedder: Embedder | None,
     dim: int,
     clock: Any = utcnow,
     floor_margin: float | None = None,
@@ -209,7 +209,7 @@ def register_the_settings_space(conn: sqlite3.Connection, settings: Settings) ->
                 f"the vector table {_VECTOR_TABLE} was created {width} wide but "
                 f"MORGAN_EMBEDDING_DIM is {settings.embedding_dim}, so no embedding space was "
                 f"registered; set MORGAN_EMBEDDING_DIM={width} if that is the model's width, or "
-                f"point MORGAN_DATA_DIR at a database created at {settings.embedding_dim}"
+                "run `morgan reembed` to write every vector again with the configured model"
             )
         space = spaces.register(
             conn,
@@ -235,8 +235,7 @@ def space_width_mismatch(space: spaces.EmbeddingSpace | None, settings: Settings
         f"embedding space {space.id} ({space.model}) holds {space.dims}-dimensional "
         f"vectors but MORGAN_EMBEDDING_DIM is {settings.embedding_dim}; the two must "
         f"agree (set MORGAN_EMBEDDING_DIM={space.dims}, the width this database was "
-        "written at, or point MORGAN_DATA_DIR at a new database if the model was changed on "
-        "purpose)"
+        "written at, or run `morgan reembed` if the model was changed on purpose)"
     )
 
 
@@ -245,6 +244,40 @@ def _require_the_space_width(conn: sqlite3.Connection, settings: Settings) -> No
     mismatch = space_width_mismatch(spaces.active(conn), settings)
     if mismatch is not None:
         raise RuntimeError(mismatch)
+
+
+def _require_the_vector_origin(conn: sqlite3.Connection, settings: Settings) -> None:
+    """Refuse to mix hash vectors and a model's in one table, before either is written.
+
+    The hash backend registers no space, so nothing recorded says it wrote a table's vectors.
+    It can be recognised: a hash vector is computed again from the memory's text. The model
+    side is checked only while no space is active -- registering one over hash vectors would
+    label them as the model's -- because an active space is checked by its fingerprint.
+    """
+    backend = settings.embedding_backend
+    space = spaces.active(conn)
+    if backend == "none" or (backend == "provider" and space is not None):
+        return
+    newest = vectors.newest_stored(conn, table_name=_VECTOR_TABLE)
+    if newest is None:
+        hashed = None
+    else:
+        text, stored = newest
+        again = hash_vector(text, len(stored))
+        hashed = all(abs(a - b) < 1e-6 for a, b in zip(again, stored, strict=True))
+    if backend == "provider" and hashed:
+        raise RuntimeError(
+            "this database holds vectors of the hash backend, which mean nothing to an "
+            "embedding model; run `morgan reembed` to write them with "
+            f"{settings.embedding_model}, or set MORGAN_EMBEDDING_BACKEND back to hash"
+        )
+    if backend == "hash" and (hashed is False or (hashed is None and space is not None)):
+        raise RuntimeError(
+            "MORGAN_EMBEDDING_BACKEND is hash, but this database belongs to the embedding "
+            f"model {space.model if space is not None else '(unrecorded)'}; hash vectors would "
+            "spoil its search. To work without the model server set MORGAN_EMBEDDING_BACKEND to "
+            "none: memories are kept and searched by their words"
+        )
 
 
 def build_memory_context(
@@ -270,12 +303,16 @@ def build_memory_context(
         pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = open_db(path, busy_timeout_ms=settings.db_busy_timeout_ms)
     try:
-        embedder = build_embedder(
-            settings,
-            conn=conn,
-            budget=budget,
-            trust_env=trust_env,
-            max_response_bytes=max_response_bytes,
+        embedder = (
+            None
+            if settings.embedding_backend == "none"
+            else build_embedder(
+                settings,
+                conn=conn,
+                budget=budget,
+                trust_env=trust_env,
+                max_response_bytes=max_response_bytes,
+            )
         )
         module = build_memory_module(
             conn,
@@ -284,9 +321,11 @@ def build_memory_context(
             floor_margin=settings.recall_floor_margin,
         )
         read_only_reason = _read_only_reason(pending(conn))
+        _require_the_vector_origin(conn, settings)
         if read_only_reason is None and settings.embedding_backend == "provider":
             register_the_settings_space(conn, settings)
-        _require_the_space_width(conn, settings)
+        if settings.embedding_backend != "none":
+            _require_the_space_width(conn, settings)
     except BaseException:
         # A refused open lets go of the file it opened.
         conn.close()

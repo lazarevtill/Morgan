@@ -40,6 +40,9 @@ from morgan_brain.providers.wire import EmbeddingSpaceMismatch
 
 log = structlog.get_logger("embedding-space")
 
+#: Vectors are stored as float32, where a smaller squared length underflows to zero.
+_SMALLEST_NORM_SQUARED = 1e-37
+
 #: ``sample(n)``: up to *n* stored memories, each as (its text, the vector stored for it).
 Sample = Callable[[int], list[tuple[str, list[float]]]]
 
@@ -104,8 +107,21 @@ class CheckedEmbedder:
             if (self._url, self._model) in _unregistered:
                 return await self._inner.embed_batch(texts)
         elif self._check_key(space) in _checked:
-            return await self._inner.embed_batch(texts)
+            return await self._proven_call(space, texts)
         return await self._first_call(space, texts)
+
+    async def _proven_call(
+        self, space: spaces.EmbeddingSpace, texts: list[str]
+    ) -> list[list[float]]:
+        """A later call: no strings ride along, but an answer no space could hold still ends
+        this process's proof, so the call after it is checked in full."""
+        answered = await self._inner.embed_batch(texts)
+        try:
+            self._require_answers(space, answered, expected_count=len(texts))
+        except EmbeddingSpaceMismatch:
+            self._revoke(space)
+            raise
+        return answered
 
     async def verify(self) -> None:
         """Run the first-call check now, with no text of the caller's riding on it.
@@ -262,11 +278,12 @@ class CheckedEmbedder:
         *,
         expected_count: int | None = None,
     ) -> None:
-        """Every vector the model returned is the space's width and wholly finite.
+        """Every vector the model returned is the space's width, wholly finite and not zero.
 
         Checked before any cosine: a NaN component makes every cosine NaN, which no threshold
         can fail, and it would otherwise be handed to the caller or recorded as the space's
-        fingerprint, after which every model would match it.
+        fingerprint, after which every model would match it. A zero vector has no direction:
+        recorded as the fingerprint, no model could ever be compared with it again.
         """
         if expected_count is not None and len(answered) != expected_count:
             raise EmbeddingSpaceMismatch.wrong_count(
@@ -295,6 +312,10 @@ class CheckedEmbedder:
                         setting=self._setting,
                         value=component,
                     )
+            if sum(component * component for component in vector) < _SMALLEST_NORM_SQUARED:
+                raise EmbeddingSpaceMismatch.zero_vector(
+                    space_id=space.id, model=space.model, dims=space.dims, setting=self._setting
+                )
 
     def _require_fingerprint(
         self, space: spaces.EmbeddingSpace, recorded: bytes, fresh_strings: list[list[float]]

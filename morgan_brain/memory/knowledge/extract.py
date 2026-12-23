@@ -242,6 +242,33 @@ def words(text: str) -> list[str]:
     return [m.group(0) for m in _WORD.finditer(text)]
 
 
+#: Prepositions and auxiliaries: with ``_STOPWORDS``, the words two unrelated texts share.
+_GLUE = frozenset(
+    words(
+        "in on at of to for from with by about as be been am has have had there any all my "
+        "в на с со у к от до из за по о об для же ли бы был была было были есть"
+    )
+)
+#: From this length a word matches one it begins: "live" and "lives", "Берлин" and "Берлине".
+_MIN_STEM = 4
+
+
+def content_words(text: str) -> set[str]:
+    """The lowercased words of *text* that say what it is about."""
+    return set(words(text.lower())) - _STOPWORDS - _GLUE
+
+
+def shared_words(terms: set[str], text: str) -> int:
+    """How many of *terms* (from ``content_words``) *text* mentions, endings aside."""
+    mentioned = content_words(text)
+    return sum(any(_same_word(term, word) for word in mentioned) for term in terms)
+
+
+def _same_word(a: str, b: str) -> bool:
+    shorter, longer = sorted((a, b), key=len)
+    return a == b or (len(shorter) >= _MIN_STEM and longer.startswith(shorter))
+
+
 def _words_with_position(text: str) -> list[tuple[str, bool]]:
     """Every word in *text*, each with whether a sentence, clause or line opens right before it."""
     positioned: list[tuple[str, bool]] = []

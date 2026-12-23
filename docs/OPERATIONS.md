@@ -29,8 +29,8 @@ claude mcp add -s user morgan -- morgan-mcp --transport stdio
 ```
 
 Registration scope controls where Claude Code sees the server. It does not select Morgan's
-memory project. Pass the intended project on each tool call; omitting it selects `personal`,
-including for `forget`, which erases that scope after taking its undo snapshot.
+memory project. Pass the intended project on each tool call; omitting it selects `personal`.
+`forget` refuses a call that names no scope; it takes an undo snapshot before it erases one.
 
 ### Remote HTTP
 
@@ -119,7 +119,8 @@ morgan restore /absolute/path/to/snapshot.db --yes
 Confirmation verifies the snapshot, creates a before-restore snapshot and replaces the database
 and WAL/SHM state. Concurrent writers can lose writes against the replaced file; online restore is
 unsupported.
-Restore with a compatible runtime and the original embedding configuration.
+Restore with a compatible runtime and the original embedding configuration. A file that is not a
+Morgan database is refused before anything changes.
 
 Memory restore does not roll back separate task receipts or external effects. Follow the
 workflow's recovery contract before resuming any execution.
@@ -127,9 +128,10 @@ workflow's recovery contract before resuming any execution.
 ## Erasure and retained copies
 
 `morgan forget --project NAME` snapshots first, then erases registered data for that owner/project.
-After commit it vacuums the database and requests WAL truncation. Another reader can block the
-checkpoint; Morgan reports the warning and a later checkpoint is needed. This is functional
-database erasure, not certified removal from storage media, exports or backups.
+If another process writes between the snapshot and the erasure, nothing is erased and the command
+says to run it again. After commit it vacuums the database and requests WAL truncation. Another
+reader can block the checkpoint; Morgan reports the warning and a later checkpoint is needed. This
+is functional database erasure, not certified removal from storage media, exports or backups.
 
 ## Security and verification records
 

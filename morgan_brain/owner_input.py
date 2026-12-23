@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import fcntl
 import hashlib
 import json
 import os
@@ -49,6 +48,7 @@ from morgan_brain.guided_renewal import RenewalUpdate
 from morgan_brain.local_notes import NoteWorkspace, StopRequested
 from morgan_brain.memory.credentials import refuse_credentials
 from morgan_brain.owner_search import search, task_state
+from morgan_brain.posix_locks import fcntl
 from morgan_brain.surfaces.cli.commands import cmd_remember
 from morgan_brain.surfaces.cli.proposal_review import Proposal
 from morgan_brain.tasks import TaskConflict

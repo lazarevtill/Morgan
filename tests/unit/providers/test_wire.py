@@ -86,12 +86,13 @@ def test_a_model_of_another_width_is_told_the_width_its_new_database_needs():
     "error",
     [
         EmbeddingSpaceMismatch.non_finite(**_SPACE, value=float("nan")),
+        EmbeddingSpaceMismatch.zero_vector(**_SPACE),
         EmbeddingSpaceMismatch.wrong_count(**_SPACE, expected=5, got=3),
         EmbeddingSpaceMismatch.unverified(**_SPACE),
         EmbeddingSpaceMismatch.no_fingerprint(**_SPACE),
         EmbeddingSpaceMismatch.no_active_space(setting="MORGAN_EMBEDDING_ENDPOINT"),
     ],
-    ids=["non-finite", "wrong-count", "unverified", "no-fingerprint", "no-active-space"],
+    ids=["non-finite", "zero", "wrong-count", "unverified", "no-fingerprint", "no-active-space"],
 )
 def test_a_failure_that_is_not_a_model_change_does_not_send_the_owner_to_a_new_database(error):
     """A server answering NaN or too few vectors, or a space that cannot be checked yet, is not

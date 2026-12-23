@@ -106,6 +106,34 @@ async def test_a_sample_that_does_not_match_refuses_and_records_nothing(conn, se
     assert spaces.active(conn).fingerprint is None
 
 
+async def test_a_zero_answer_is_never_recorded_and_a_healthy_model_can_still_be(conn, settings):
+    """A server that is still loading may answer zeros of the right width. Recorded as the
+    fingerprint, they could never be compared with anything, and the space would be lost."""
+    spaces.register(conn, model="model-a", dims=4, table_name="vec_items", clock=_clock)
+    zeros = dict.fromkeys(fingerprint.STRINGS, [0.0] * 4)
+
+    with pytest.raises(EmbeddingSpaceMismatch, match="zero vector"):
+        await _checked(conn, settings, _embedder_returning(zeros)).embed("a real query")
+    assert spaces.active(conn).fingerprint is None
+
+    await _checked(conn, settings, _recording_embedder(dims=4)).embed("a real query")
+    assert spaces.active(conn).fingerprint is not None
+
+
+@pytest.mark.parametrize("answer", [[1.0, 0.0, 0.0], [0.0] * 4, [math.nan] * 4])
+async def test_a_later_call_refuses_a_vector_the_space_cannot_hold(conn, settings, answer):
+    _a_space_with_a_recorded_fingerprint(conn, dims=4)
+    inner = _embedder_returning({"broken": answer})
+    embedder = _checked(conn, settings, inner)
+    await embedder.embed("a real query")
+
+    with pytest.raises(EmbeddingSpaceMismatch):
+        await embedder.embed("broken")
+
+    await embedder.embed("a real query")
+    assert len(inner.calls[-1]) == 6  # the refusal ended the proof: the strings ride again
+
+
 async def test_a_width_change_is_still_caught(conn, settings):
     spaces.register(conn, model="m", dims=4, table_name="vec_items", clock=_clock)
     embedder = CheckedEmbedder(
@@ -953,6 +981,12 @@ class _DelayedEmbedder(_RecordingEmbedder):
 
 def _recording_embedder(*, dims: int) -> _RecordingEmbedder:
     return _RecordingEmbedder(dims=dims, model="model-a")
+
+
+def _checked(conn, settings: Settings, inner: _RecordingEmbedder) -> CheckedEmbedder:
+    return CheckedEmbedder(
+        inner, conn=conn, settings=settings, endpoint=_URL, setting=_SETTING, sample=lambda n: []
+    )
 
 
 def _other_model(*, dims: int) -> _RecordingEmbedder:

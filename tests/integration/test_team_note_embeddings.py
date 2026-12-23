@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import json
 import secrets
-import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from morgan_brain.memory import checked_embedder
 from morgan_brain.surfaces import team_memory
 from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app
+from tests.fakes import QuietHandler, loopback
 
 NOTE = "Rollback uses the previous release marker"
 #: Shares no word with NOTE, so only a vector can connect them.
@@ -32,6 +32,7 @@ class Model:
     name: str = "team-notes-v1"
     axis: int = 0
     up: bool = True
+    refuses: str = ""  # A text the model answers with HTTP 413.
     reply: Any = None  # None: one vector per text.
     seen: list[str] = field(default_factory=list)
     endpoint: str = ""
@@ -47,28 +48,20 @@ class Model:
 def model() -> Iterator[Model]:
     state = Model()
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(QuietHandler):
         def do_POST(self) -> None:
-            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            texts = request["input"]
+            texts = self.request_json()["input"]
             texts = [texts] if isinstance(texts, str) else texts
             state.seen.extend(texts)
             rows = [{"index": i, "embedding": state.vector(t)} for i, t in enumerate(texts)]
-            body = json.dumps({"data": rows} if state.reply is None else state.reply).encode()
-            self.send_response(200 if state.up else 503)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            refused = bool(state.refuses) and state.refuses in texts
+            self.reply_json(
+                {"data": rows} if state.reply is None else state.reply,
+                413 if refused else 200 if state.up else 503,
+            )
 
-        def log_message(self, format: str, *args: object) -> None:
-            pass
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        state.endpoint = f"http://127.0.0.1:{server.server_port}/v1"
+    with loopback(Handler) as state.endpoint:
         yield state
-        server.shutdown()
 
 
 @pytest.fixture
@@ -101,10 +94,15 @@ def app(tmp_path: Path, env: dict[str, str], model: Model | None) -> TestClient:
 
 
 def call(
-    api: TestClient, env: dict[str, str], operation: str, key: str = "A", **body: Any
+    api: TestClient,
+    env: dict[str, str],
+    operation: str,
+    key: str = "A",
+    space: str = "platform",
+    **body: Any,
 ) -> tuple[int, dict[str, Any]]:
     response = api.post(
-        f"/v1/spaces/platform/{operation}",
+        f"/v1/spaces/{space}/{operation}",
         json=body,
         headers={"Authorization": f"Bearer {env[f'MORGAN_TEAM_KEY_{key}']}"},
     )
@@ -163,6 +161,48 @@ def test_reads_fall_back_to_keywords_while_the_model_is_down(
         clock[0] += 60
         status, found = call(api, env, "recall", query=QUESTION, limit=1)
         assert (found["mode"], [row["text"] for row in found["memories"]]) == ("hybrid", [NOTE])
+
+
+def test_one_refused_question_leaves_every_other_question_its_model(
+    tmp_path: Path, env: dict[str, str], model: Model
+) -> None:
+    with app(tmp_path, env, model) as api:
+        model.refuses = "too long"
+        assert call(api, env, "recall", query="too long")[1]["mode"] == "lexical_only"
+        sales = call(api, env, "recall", key="B", space="sales", query=QUESTION)
+        assert (sales[0], sales[1]["mode"]) == (200, "hybrid")
+        assert call(api, env, "recall", query=QUESTION)[1]["mode"] == "hybrid"
+
+
+def test_an_outage_seen_by_one_space_does_not_silence_another(
+    tmp_path: Path, env: dict[str, str], model: Model
+) -> None:
+    with app(tmp_path, env, model) as api:
+        model.up = False
+        assert call(api, env, "recall", query=QUESTION)[1]["mode"] == "lexical_only"
+        model.up = True
+        sales = call(api, env, "recall", key="B", space="sales", query=QUESTION)
+        assert sales[1]["mode"] == "hybrid"
+        assert call(api, env, "recall", query=QUESTION)[1]["mode"] == "lexical_only"
+
+
+@pytest.mark.parametrize("written_before", [True, False])
+def test_a_model_that_comes_back_is_identified_before_it_writes(
+    tmp_path: Path, env: dict[str, str], model: Model, written_before: bool
+) -> None:
+    with app(tmp_path, env, model) as api:
+        if written_before:
+            assert call(api, env, "remember", text=NOTE)[0] == 201
+        model.up = False
+        assert call(api, env, "remember", text=OTHER)[0] == 503
+        model.up, model.axis = True, 4  # Same address, name and width; other weights.
+        came_back = call(api, env, "remember", text=OTHER)
+        if not written_before:  # Nothing was stored, so there is nothing to contradict.
+            assert came_back[0] == 201
+            return
+        assert came_back == (503, {"error": "embedding_space_mismatch"})
+        model.axis = 0
+        assert call(api, env, "remember", text=OTHER)[0] == 201
 
 
 @pytest.mark.parametrize(
@@ -281,3 +321,39 @@ def test_an_unsafe_or_incomplete_model_fails_startup(
     config.write_text(json.dumps(body))
     with pytest.raises(ValueError):
         TeamMemory.from_file(config, env)
+
+
+@pytest.fixture
+def written(tmp_path: Path, env: dict[str, str], model: Model) -> Iterator[TestClient]:
+    """A running service whose space already holds a note the model embedded."""
+    with app(tmp_path, env, model) as api:
+        assert call(api, env, "remember", text=NOTE)[0] == 201
+        yield api
+
+
+def test_a_space_written_by_a_model_is_retired_without_the_model(
+    tmp_path: Path, written: TestClient, model: Model
+) -> None:
+    config = tmp_path / "team.json"
+    body = json.loads(config.read_text())
+    body["spaces"].remove("platform")
+    body["agents"].pop("local-agent")
+    config.write_text(json.dumps(body))
+    model.up = False
+    args = ["--config", str(config), "retire", "platform", "--into", str(tmp_path / "copies")]
+    assert team_memory.main(args) == 0
+    assert not (tmp_path / "teams/platform").exists()
+
+
+def test_a_reload_does_not_trust_the_model_it_finds(
+    tmp_path: Path, env: dict[str, str], model: Model, written: TestClient
+) -> None:
+    model.axis = 4  # Same address, name and width; other weights.
+    assert written.portal is not None
+    reload = cast(Starlette, written.app).state.reload
+    model.up = False
+    assert call(written, env, "remember", text=OTHER)[0] == 503
+    model.up = True
+    assert written.portal.call(reload, tmp_path / "team.json", env)
+    refused = call(written, env, "remember", text=OTHER)
+    assert refused == (503, {"error": "embedding_space_mismatch"})

@@ -155,6 +155,13 @@ def set_status(conn: sqlite3.Connection, space_id: int, status: str) -> None:
         conn.execute("UPDATE embedding_spaces SET status = ? WHERE id = ?", (status, space_id))
 
 
+def release_table(conn: sqlite3.Connection, table_name: str) -> None:
+    """Delete the row of the space that owned *table_name*, whose vectors are being replaced:
+    a row names the model of the vectors its table holds, and it no longer would."""
+    with write_transaction(conn):
+        conn.execute("DELETE FROM embedding_spaces WHERE table_name = ?", (table_name,))
+
+
 def _pack(vectors: list[list[float]], *, dims: int) -> bytes:
     """Validate every vector is *dims*-wide, then delegate the actual packing to
     ``fingerprint.pack`` -- little-endian float32, same format ``record_fingerprint`` has

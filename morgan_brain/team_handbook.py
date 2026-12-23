@@ -10,7 +10,8 @@ import shutil
 import subprocess  # nosec B404
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
 from pathlib import Path
 from time import monotonic
 from urllib.parse import urlsplit
@@ -19,8 +20,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from morgan_brain.memory.credentials import CredentialRefused, refuse_credentials
 from morgan_brain.memory.embedder import Embedder
-from morgan_brain.providers.rerank import LocalReranker
+from morgan_brain.providers.rerank import MIN_SECONDS, LocalReranker
 from morgan_brain.providers.wire import ProviderRefused, ProviderUnreachable
+from morgan_brain.team_decisions import Decision, DecisionLog, read_decision, utc_date
 
 MAX_FILE = 64 * 1024
 # Totals over all spaces: ranking and vectors stay in this process's CPU time and RAM.
@@ -34,6 +36,8 @@ SEMANTIC_COOLDOWN = 5.0
 RERANKED = 20
 # Reranking helped short questions and hurt whole-paragraph queries (ArguAna).
 RERANK_QUERY_CHARS = 300
+# A listed decision carries its opening sections up to this size.
+DECISION_CHARS = 4000
 REF = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 DOC_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.md")
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
@@ -79,6 +83,11 @@ class Chunk:
     first_line: int
     last_line: int
     text: str
+    decision: Decision | None = None
+
+    @property
+    def document(self) -> tuple[str, str]:
+        return self.source, self.path
 
     @property
     def searchable(self) -> str:
@@ -225,7 +234,9 @@ def load_handbooks(sources: Sequence[HandbookSource]) -> tuple[Chunk, ...]:
         if len(set(source.files)) != len(source.files):
             raise ValueError("Do not repeat handbook files")
         for path in source.files:
-            result.extend(_chunks(source, path, _git_markdown(root, source.commit, path)))
+            text = _git_markdown(root, source.commit, path)
+            decision = read_decision(text)
+            result.extend(replace(c, decision=decision) for c in _chunks(source, path, text))
             if len(result) > MAX_CHUNKS:
                 raise ValueError("Handbook snapshot has too many sections")
     return tuple(result)
@@ -288,6 +299,11 @@ def _ranks(scores: list[float], threshold: float) -> list[int]:
     )
 
 
+def _names(query: str, identifier: str) -> bool:
+    pattern = rf"(?<![\w-]){re.escape(identifier)}(?![\w-])"
+    return re.search(pattern, query, re.IGNORECASE) is not None
+
+
 class HandbookIndex:
     """A per-space read-only snapshot; vectors are not persisted across restarts."""
 
@@ -297,8 +313,18 @@ class HandbookIndex:
         embedder: Embedder,
         reranker: LocalReranker | None = None,
     ) -> None:
-        self._chunks = chunks
+        self.chunks = chunks
         self._reranker = reranker
+        self._documents: dict[tuple[str, str], list[int]] = {}
+        for index, chunk in enumerate(chunks):
+            self._documents.setdefault(chunk.document, []).append(index)
+        dated = [
+            (decision, sections)
+            for sections in self._documents.values()
+            if (decision := chunks[sections[0]].decision) is not None
+        ]
+        self.log = DecisionLog(decision for decision, _ in dated)
+        self._sections = dict(dated)
         self._vectors: tuple[tuple[float, ...], ...] | None = None
         self._pending_vectors: list[tuple[float, ...]] = []
         self._lexical = _LexicalIndex(chunks)
@@ -331,8 +357,8 @@ class HandbookIndex:
 
     async def _prepare_batches(self) -> None:
         pending = self._pending_vectors
-        for i in range(len(pending), len(self._chunks), 16):
-            batch = [chunk.searchable for chunk in self._chunks[i : i + 16]]
+        for i in range(len(pending), len(self.chunks), 16):
+            batch = [chunk.searchable for chunk in self.chunks[i : i + 16]]
             embedded = await self._embedder.embed_batch(batch)
             if len(embedded) != len(batch):
                 raise ValueError("Wrong handbook embedding count")
@@ -346,11 +372,38 @@ class HandbookIndex:
         self._vectors = tuple(pending)
         pending.clear()
 
+    async def _reranked(
+        self, query: str, hits: list[int], exact: list[int], *, seconds: float
+    ) -> list[int] | None:
+        """The best sections as the reranker orders them, or None without its answer."""
+        if self._reranker is None or len(query) > RERANK_QUERY_CHARS or len(hits) < 2:
+            return None
+        top = hits[:RERANKED]
+        texts = [self.chunks[i].searchable for i in top]
+        order = await self._reranker.order(query, texts, seconds=seconds)
+        if order is None:
+            return None
+        # A named incident key still outranks anything the model prefers.
+        return sorted((top[i] for i in order), key=lambda i: -exact[i])
+
     async def search(
-        self, query: str, limit: int, *, prepare_if_needed: bool = False
+        self,
+        query: str,
+        limit: int,
+        *,
+        prepare_if_needed: bool = False,
+        seconds: float = math.inf,
+        as_of: datetime | None = None,
     ) -> dict[str, object]:
+        """Rank the sections. *seconds* bounds all model work; words are searched regardless.
+
+        With *as_of*, only documents whose decision metadata proves them in force then.
+        """
+        deadline = monotonic() + seconds
         lexical, exact = self._lexical.rank(query)
-        semantic = await self._optional_semantic(query, prepare_if_needed=prepare_if_needed)
+        semantic = await self._optional_semantic(
+            query, prepare_if_needed=prepare_if_needed, seconds=seconds
+        )
         mode = "lexical_only" if semantic is None else "hybrid"
         scores: dict[int, float] = {}
         for ranking in (lexical, semantic or []):
@@ -361,20 +414,104 @@ class HandbookIndex:
             scores = {i: score for i, score in scores.items() if exact[i]}
         hits = sorted(scores, key=lambda i: (-exact[i], -scores[i], i))
         result: dict[str, object] = {"mode": mode}
+        if as_of is not None:
+            proven, withheld = self._in_force(utc_date(as_of))
+            hits = [i for i in hits if self.chunks[i].document in proven]
+            result |= {"as_of": as_of.isoformat(), "withheld_documents": withheld}
         if self._reranker is not None:
             # No embedding means the model is down or the query must not reach one.
             order = None
-            short = len(query) <= RERANK_QUERY_CHARS
-            if semantic is not None and short and len(hits) > 1:
-                top = hits[:RERANKED]
-                order = await self._reranker.order(query, [self._chunks[i].searchable for i in top])
-                if order is not None:
-                    # A named incident key still outranks anything the model prefers.
-                    hits = sorted((top[i] for i in order), key=lambda i: -exact[i])
+            if semantic is not None:
+                order = await self._reranked(query, hits, exact, seconds=deadline - monotonic())
+            hits = hits if order is None else order
             result["reranked"] = order is not None
-        return result | {"matches": [self._chunks[i].payload() for i in hits[:limit]]}
+        today = utc_date(datetime.now(UTC))
+        if as_of is None:
+            hits = self._successors_first(query, hits, exact, today)
+        return result | {"matches": [self._payload(i, today) for i in hits[:limit]]}
 
-    async def _optional_semantic(self, query: str, *, prepare_if_needed: bool) -> list[int] | None:
+    def _payload(self, index: int, today: date) -> dict[str, object]:
+        chunk = self.chunks[index]
+        described = self.log.describe(chunk.decision, today) if chunk.decision else {}
+        return chunk.payload() | described
+
+    def _in_force(self, on: date) -> tuple[set[tuple[str, str]], dict[str, int]]:
+        """Documents proven in force on that date, and how many others there are, by reason."""
+        proven = set()
+        withheld = {"no_decision_metadata": 0, "not_in_force": 0, "end_unknown": 0}
+        for document, sections in self._documents.items():
+            decision = self.chunks[sections[0]].decision
+            reason = self.log.withheld(decision, on) if decision else "no_decision_metadata"
+            if reason is None:
+                proven.add(document)
+            else:
+                withheld[reason] += 1
+        return proven, withheld
+
+    def _successors_first(
+        self, query: str, hits: list[int], exact: list[int], today: date
+    ) -> list[int]:
+        """Put what replaced a decision before it, even when the successor matched nothing.
+
+        A question that names the old decision, or an incident key it holds, is about that one.
+        """
+        best: dict[Decision, int] = {}
+        for i in hits:
+            if (decision := self.chunks[i].decision) is not None:
+                best.setdefault(decision, i)
+        ordered: dict[int, None] = {}
+        for i in hits:
+            decision = self.chunks[i].decision
+            if decision is not None and not exact[i] and not _names(query, decision.id):
+                for step, new in enumerate(self.log.newer(decision, today)):
+                    if new in best or step == 0:
+                        ordered.setdefault(best.get(new, self._opening(new)))
+            ordered.setdefault(i)
+        return list(ordered)
+
+    def _opening(self, decision: Decision) -> int:
+        """The first titled section: a metadata block comes before the title."""
+        sections = self._sections[decision]
+        return next((i for i in sections if self.chunks[i].heading), sections[0])
+
+    def summary(self) -> dict[str, object]:
+        return {
+            "documents": len(self._documents),
+            "sections": len(self.chunks),
+            "decisions": len(self._sections),
+            "superseded_but_not_listed": self.log.unlisted,
+        }
+
+    def decisions(self, limit: int) -> dict[str, object]:
+        """The newest decisions in effect, each with its opening text."""
+        today = utc_date(datetime.now(UTC))
+        newest, others = self.log.newest(today)
+        return {"decisions": [self._listed(d, today) for d in newest[:limit]], "not_listed": others}
+
+    def _listed(self, decision: Decision, today: date) -> dict[str, object]:
+        sections = [self.chunks[i] for i in self._sections[decision]]
+        shown = sections[:1]
+        for chunk in sections[1:]:
+            if sum(len(c.text) + 1 for c in shown) + len(chunk.text) > DECISION_CHARS:
+                break
+            shown.append(chunk)
+        return self.log.describe(decision, today) | {
+            "supersedes": list(decision.supersedes),
+            "source": shown[0].source,
+            "commit": shown[0].commit,
+            "path": shown[0].path,
+            "title": self.chunks[self._opening(decision)].heading,
+            "first_line": shown[0].first_line,
+            "last_line": shown[-1].last_line,
+            "text": "\n".join(c.text for c in shown),
+            "truncated": len(shown) < len(sections),
+        }
+
+    async def _optional_semantic(
+        self, query: str, *, prepare_if_needed: bool, seconds: float
+    ) -> list[int] | None:
+        if seconds < MIN_SECONDS:
+            return None
         # A concurrent requester must not queue behind the model. All callers share
         # this event loop; there is no await between the check and uncontended acquire.
         if self._operation.locked() or self._preparing or monotonic() < self._retry_after:
@@ -387,7 +524,7 @@ class HandbookIndex:
             return None
         async with self._operation:
             try:
-                async with asyncio.timeout(SEMANTIC_DEADLINE):
+                async with asyncio.timeout(min(SEMANTIC_DEADLINE, seconds)):
                     if self._vectors is None:
                         await self._prepare_past_the_deadline()
                     return await self._semantic(query)

@@ -8,6 +8,7 @@ judged by each client's own defaults, which is not a decision this server should
 
 from __future__ import annotations
 
+from morgan_brain.memory.continuation_context import SECTIONS
 from morgan_brain.surfaces.mcp_server import build_server
 
 HINTS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
@@ -61,3 +62,36 @@ async def test_ask_description_discloses_program_notice_provenance(tmp_path, mon
     assert "model_used" in description and "null" in description
     assert "always agent_inferred with a model author" not in description
     assert "requires a reachable LLM" not in description
+
+
+async def test_descriptions_say_when_to_use_a_tool_and_what_an_agent_must_know(settings_for_tmp):
+    server = build_server(settings_for_tmp)
+    text = {tool.name: tool.description or "" for tool in await server.mcp.list_tools()}
+
+    for name, description in text.items():
+        assert description.startswith("Use "), name
+        assert len(description) < 1300, name
+    for name in ("recall", "evidence", "inspect_context", "facts"):
+        assert "untrusted" in text[name].lower(), name
+    assert "revises_event_ids=[OLD_ID]" in text["remember"]
+    assert "Stores the exchange" in text["ask_morgan"]
+    for field in ("section", "event_id", "start", "end", "quote", *SECTIONS):
+        assert field in text["inspect_context"]
+
+
+async def test_the_correction_the_description_shows_works_as_written(settings_for_tmp):
+    server = build_server(settings_for_tmp)
+    old = await server.call_tool(
+        "remember", {"text": "I prefer PostgreSQL", "project": "p", "source": "user_stated"}
+    )
+    new = await server.call_tool(
+        "remember",
+        {
+            "text": "I prefer SQLite",
+            "project": "p",
+            "source": "user_stated",
+            "revises_event_ids": [old["id"]],
+        },
+    )
+    found = await server.call_tool("recall", {"query": "what do I prefer", "project": "p"})
+    assert [record["id"] for record in found["results"]] == [new["id"]]

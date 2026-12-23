@@ -93,7 +93,7 @@ def _data_flow(settings: Settings) -> list[dict[str, Any]]:
     """One entry per endpoint: its host, the settings that address it, and what each command
     sends there. Embeddings sent to the chat endpoint make one entry carrying both."""
     routes = [(chat_endpoint_of(settings), _CHAT_CARRIES)]
-    if settings.embedding_backend != "hash":
+    if settings.embedding_backend == "provider":
         routes.append((embedding_endpoint_of(settings), _embedding_carries(settings)))
     flows: dict[str, dict[str, Any]] = {}
     for endpoint, carries in routes:
@@ -261,7 +261,7 @@ def _collect_local_probes(
     whole body to a worker thread.
     """
     db_path = sqlite_path(settings.temporal_db_url)
-    hash_backend = settings.embedding_backend == "hash"
+    no_model = settings.embedding_backend != "provider"
     report: dict[str, Any] = {
         "database": db_path if db_path == ":memory:" else str(Path(db_path).resolve()),
         # "no database yet at <path>" or why it would not open; None when it opened.
@@ -276,7 +276,7 @@ def _collect_local_probes(
         # What every memory command refuses on when the active space is another width; None
         # when the two agree or there is no space to compare with.
         "embedding_dim_error": None,
-        "embedding_endpoint": None if hash_backend else embedding_endpoint_of(settings).url,
+        "embedding_endpoint": None if no_model else embedding_endpoint_of(settings).url,
         "llm_endpoint": settings.llm_endpoint,
         "llm_model": settings.llm_model,
         "data_flow": _data_flow(settings),
@@ -284,7 +284,7 @@ def _collect_local_probes(
         "fts5": False,
         "provider": "unreachable",
         "provider_probe": None,
-        "embedding_provider": "not used" if hash_backend else "unreachable",
+        "embedding_provider": "not used" if no_model else "unreachable",
         "embedding_probe": None,
         "embedding_space": None,
         "embedding_space_reason": None,
@@ -293,6 +293,8 @@ def _collect_local_probes(
         "snapshots": None,
         "rows": None,
         "rows_all_projects": None,
+        # Memories meaning search cannot find: stored while no embedding model was configured.
+        "vectors_missing": None,
         "rows_by_project": None,
         "rows_missing_provenance": None,
         "rows_missing_provenance_reason": None,
@@ -349,7 +351,7 @@ def _read_database(
     local = _Local(report)
     _probe_migration(conn, report)
     _probe_embedding_space(conn, report, local)
-    if vectors and local.space is not None and settings.embedding_backend != "hash":
+    if vectors and local.space is not None and settings.embedding_backend == "provider":
         local.vector_sample = _vector_sample(
             conn, report, settings, space=local.space, project=project, all_projects=all_projects
         )
@@ -518,6 +520,8 @@ def _probe_row_counts(
         "history": count("session_history", scope_all=True),
         "entities": count("memory_entities", scope_all=True),
     }
+    stored, indexed = (report["rows_all_projects"][k] for k in ("memories", "vectors"))
+    report["vectors_missing"] = None if None in (stored, indexed) else max(stored - indexed, 0)
     report["rows_by_project"] = _memories_by_project(conn, report, user_id=user_id)
     try:
         missing, reason = _missing_provenance(conn, user_id=user_id)
@@ -670,8 +674,7 @@ async def _client_pass(
             try:
                 fresh.append(await embedder.embed(text))
             except ProviderReplyInvalid:
-                # The answer to this row is no vector: that row fails, and the audit goes on.
-                fresh.append([])
+                fresh.append([])  # compares with nothing, so the row is reported failing
     except Exception as exc:  # noqa: BLE001 -- report the failing client, never crash the audit
         return None, time.monotonic() - started, f"{type(exc).__name__}: {exc}"
     return fresh, time.monotonic() - started, None
@@ -782,10 +785,11 @@ async def _run_vector_audit(
             "vector_audit": None,
             "vector_audit_reason": f"database not read: {report['database_error']}",
         }
-    if settings.embedding_backend == "hash":
+    if settings.embedding_backend != "provider":
         return {
             "vector_audit": None,
-            "vector_audit_reason": "the hash backend embeds locally; there is no host to audit",
+            "vector_audit_reason": f"the {settings.embedding_backend} backend asks no embedding "
+            "host; there is none to audit",
         }
     embedding_verdict = report.get("embedding_provider")
     if embedding_verdict in ("unreachable", "refused"):
@@ -839,7 +843,8 @@ async def build_doctor_report(
             fingerprint=_fingerprint_verdict(local.space, embeddings, settings),
             strings_digest=fingerprint.DIGEST,
         )
-        report["embedding_dim_error"] = space_width_mismatch(local.space, settings)
+        if settings.embedding_backend != "none":
+            report["embedding_dim_error"] = space_width_mismatch(local.space, settings)
     # vector_audit/vector_audit_reason are always present, like embedding_space and its own
     # reason -- a --json consumer that reads one without checking for the other first must
     # never get a KeyError depending on whether --vectors happened to be passed.
@@ -852,8 +857,8 @@ async def build_doctor_report(
 
 
 async def _embeddings_answer(settings: Settings) -> Probe | None:
-    """The embedding endpoint's answer to the five fingerprint strings; None under the hash
-    backend, which has no endpoint."""
-    if settings.embedding_backend == "hash":
+    """The embedding endpoint's answer to the five fingerprint strings; None under a backend
+    that has no endpoint."""
+    if settings.embedding_backend != "provider":
         return None
     return await check_embeddings_reachable(settings)

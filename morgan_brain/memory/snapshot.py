@@ -21,6 +21,7 @@ from pathlib import Path
 
 from morgan_brain.memory import migrations
 from morgan_brain.memory.store.db import open_db, readonly_uri
+from morgan_brain.memory.store.tables import table_columns
 
 #: ``VACUUM INTO``'s destination has no bound-parameter form -- see ``take()`` -- so the reason
 #: is restricted to this shape before it ever reaches SQL text. ``\Z`` rather than ``$``: ``$``
@@ -75,6 +76,32 @@ class SnapshotTooNew(Exception):
         self.path = path
         self.snapshot_version = snapshot_version
         self.code_version = code_version
+
+
+class NotAMorganDatabase(Exception):
+    """*path* is a sound SQLite file that does not hold Morgan's memories."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(
+            f"{path} is not a Morgan database: it has no memories table with the columns every "
+            "Morgan wrote; nothing was changed"
+        )
+        self.path = path
+
+
+#: The columns of ``memories`` in every database Morgan ever wrote.
+_MEMORY_COLUMNS = frozenset({"id", "user_id", "kind", "source", "content", "created_at"})
+
+
+def require_morgan_database(path: Path) -> None:
+    """Raise ``NotAMorganDatabase`` unless *path* holds Morgan's ``memories`` table."""
+    conn = _readonly_connect(path)
+    try:
+        columns = table_columns(conn, "memories")
+    finally:
+        conn.close()
+    if not columns >= _MEMORY_COLUMNS:
+        raise NotAMorganDatabase(path)
 
 
 @dataclass
@@ -264,7 +291,8 @@ def restore(
     restores from: Morgan never deletes a snapshot.
 
     In order: ``quick_check`` *source* itself, raising ``SnapshotCorrupt`` on anything but
-    ``"ok"`` -- a restore never reads from a copy that failed its own check; refuse with
+    ``"ok"`` -- a restore never reads from a copy that failed its own check; refuse a file
+    that is not a Morgan database (``require_morgan_database``); refuse with
     ``SnapshotTooNew`` when *source*'s ``user_version`` is ahead of what this build reads
     (``migrations.code_version()``), naming both numbers; count *db_path*'s rows
     before anything changes; ``take()`` a safety copy of *db_path* under the fixed reason
@@ -284,6 +312,7 @@ def restore(
     ``morgan-mcp``) rather than forced.
     """
     _require_ok(source)
+    require_morgan_database(source)
 
     snapshot_version, _ = describe(source)
     code_version = migrations.code_version()

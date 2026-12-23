@@ -218,7 +218,8 @@ def _rename_default_project(conn: sqlite3.Connection, stores: Stores) -> dict[st
     """
     counts: dict[str, int] = {}
     for table in project_tables(conn):
-        if not _table_exists(conn, table):
+        # Step 6 gives an index older than project scoping its column, and its rows' project.
+        if "project" not in _column_names(conn, table):
             continue
         # `table` is never caller-supplied: it comes from `PROJECT_TABLES` or from
         # `embedding_spaces.table_name`, itself written only by this package's own migrations
@@ -260,7 +261,7 @@ _FTS_MEMORIES_AT_STEP_SIX = """CREATE VIRTUAL TABLE fts_memories USING fts5(
 #: The columns step 6 adds to both tables. A table that has them all was created by this code
 #: -- a store opened before ``morgan migrate`` ran makes a missing table at the latest DDL --
 #: and step 6 leaves it as it is.
-_STEP_SIX_COLUMNS = frozenset({"status", "scope", "author_id"})
+_STEP_SIX_COLUMNS = frozenset({"project", "status", "scope", "author_id"})
 
 
 def _rebuild_vec0_and_fts5(conn: sqlite3.Connection, stores: Stores) -> dict[str, int]:
@@ -271,7 +272,8 @@ def _rebuild_vec0_and_fts5(conn: sqlite3.Connection, stores: Stores) -> dict[str
     dropped and recreated, and the rows are reinserted under their own rowids -- the vectors
     byte for byte, since nothing is embedded. The new columns come from the memory's own row
     in ``memories`` (step 4 gave it all three); a row whose memory is gone gets the values
-    step 4 gave every existing memory: ``stored``, ``private``, and its owner as its author.
+    step 4 gave every existing memory: ``stored``, ``private``, and its owner as its author. A
+    table written before project scoping existed gets its ``project`` here too (``_project_of``).
     Each table's count is checked against the rows read before this step returns, inside the
     wave's transaction: a shortfall raises, and the whole wave rolls back to the old tables.
 
@@ -289,7 +291,7 @@ def _rebuild_vec0_and_fts5(conn: sqlite3.Connection, stores: Stores) -> dict[str
         rows = [
             tuple(r)
             for r in conn.execute(
-                "SELECT v.rowid, v.embedding, v.user_id, v.project, "
+                f"SELECT v.rowid, v.embedding, v.user_id, {_project_of(conn, 'vec_items', 'v')}, "  # noqa: S608 # nosec B608
                 "COALESCE(e.status, 'stored'), COALESCE(e.scope, 'private'), "
                 "COALESCE(e.author_id, v.user_id) "
                 "FROM vec_items v "
@@ -310,7 +312,8 @@ def _rebuild_vec0_and_fts5(conn: sqlite3.Connection, stores: Stores) -> dict[str
         rows = [
             tuple(r)
             for r in conn.execute(
-                "SELECT f.rowid, f.memory_id, f.user_id, f.project, f.content, "
+                "SELECT f.rowid, f.memory_id, f.user_id, "  # noqa: S608 # nosec B608
+                f"{_project_of(conn, 'fts_memories', 'f')}, f.content, "
                 "COALESCE(e.status, 'stored'), COALESCE(e.scope, 'private'), "
                 "COALESCE(e.author_id, f.user_id) "
                 "FROM fts_memories f LEFT JOIN memories e ON e.id = f.memory_id"
@@ -326,6 +329,14 @@ def _rebuild_vec0_and_fts5(conn: sqlite3.Connection, stores: Stores) -> dict[str
         )
         counts["fts_memories"] = _require_every_row(conn, "fts_memories", len(rows))
     return counts
+
+
+def _project_of(conn: sqlite3.Connection, table: str, alias: str) -> str:
+    """The SQL for a row's project: its own column, or, in an index written before project
+    scoping existed, its memory's project and otherwise the personal one."""
+    if "project" in _column_names(conn, table):
+        return f"{alias}.project"
+    return f"COALESCE(e.project, '{PERSONAL_PROJECT}')"
 
 
 def _lacks_step_six_columns(conn: sqlite3.Connection, table: str) -> bool:

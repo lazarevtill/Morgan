@@ -70,6 +70,29 @@ class Erasure:
 Deleter = Callable[[sqlite3.Connection, Erasure], int]
 
 
+def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """The column names of *table*, bound as a parameter; empty when it does not exist."""
+    return {str(r[0]) for r in conn.execute("SELECT name FROM pragma_table_info(?)", (table,))}
+
+
+class ProjectColumn:
+    """Whether a search index has its ``project`` column.
+
+    An index written before project scoping existed gets one only from ``morgan migrate``; every
+    row in it belongs to the personal project. The answer is remembered once it is yes, and
+    asked again until then, because another process may run the migration.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, table: str) -> None:
+        self._conn = conn
+        self._table = table
+        self._present = False
+
+    def present(self) -> bool:
+        self._present = self._present or "project" in table_columns(self._conn, self._table)
+        return self._present
+
+
 def space_tables(conn: sqlite3.Connection) -> tuple[str, ...]:
     """Every embedding space's vec0 table, as ``embedding_spaces`` names it; none before that
     table exists."""

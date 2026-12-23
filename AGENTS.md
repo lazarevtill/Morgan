@@ -110,14 +110,17 @@ come in" are answered by the directory names.
 - `models.py` — the domain models. Everything that persists is `user_id`- and
   `project`-keyed. `Memory` carries a `MemorySource`; `TemporalFact` carries
   `valid_from`/`valid_to`/`superseded_by`.
+- `posix_locks.py` — the one import of `fcntl`, for the optional workflows. The CLI and
+  `morgan-mcp` start without it, on native Windows too.
 - `logging_setup.py` — process output. stdout is UTF-8 because the protocols on it are; logs
   go to stderr. One call per entrypoint.
 - `composition.py` — opens the database and wires the above. `build_memory_context` needs no
   chat model and sends no request: it registers the settings' embedding model and width on a
   writable database that has no embedding space, refusing instead when the vector table was
-  created at another width (the hash backend registers none), and it refuses a space of
-  another width than `MORGAN_EMBEDDING_DIM`. While a heavy migration step waits, it opens the
-  gate read-only and registers nothing. `build_app_context` adds the chat model.
+  created at another width (the hash and none backends register none), and it refuses a space
+  of another width than `MORGAN_EMBEDDING_DIM`, and hash and model vectors in one database. While
+  a heavy migration step waits, it opens the gate read-only and registers nothing.
+  `build_app_context` adds the chat model.
 - `memory/` — the core. `gate.py` is the only door and `module.py` is the one write path and
   the fused recall; `embedder.py` is the embedding seam; `fingerprint.py` is the five frozen
   strings that identify an embedding space and the pure arithmetic (`cosine`, `compare`,
@@ -180,7 +183,9 @@ come in" are answered by the directory names.
   row, vector, FTS5, entity index, and the project's `projects` row. Entities are extracted
   there when the caller gave none. Every row carries its provenance: origin, client, session,
   working directory, author and scope, with defaults; every writer names its origin. A memory
-  visible to one index and not another is found by one search and missed by the next.
+  visible to one index and not another is found by one search and missed by the next. The one
+  exception is explicit: under `MORGAN_EMBEDDING_BACKEND=none` a memory has no vector, every
+  recall is by keyword, and `doctor` counts what `morgan reembed` still has to embed.
 - **`forget` reaches every project-keyed table.** `store/tables.py::PROJECT_TABLES` is the one
   list; a store that adds a table registers it there, and a test fails on any table with a
   `project` column missing from it. `forget` walks the registry and erases each table through
@@ -190,7 +195,9 @@ come in" are answered by the directory names.
   anything is erased. The forgotten words leave the database files: FTS5 is optimized, the
   database vacuumed and the write-ahead log truncated; while another connection's read blocks
   that checkpoint they stay until a later one, and a warning says so. The snapshot `morgan
-  forget` takes first is the undo and keeps them until the owner deletes it.
+  forget` takes first is the undo and keeps them until the owner deletes it. A write another
+  process commits after that snapshot stops the erasure with nothing erased, and
+  `--all-projects` erases every project in one transaction.
 - **Every write holds the lock from its first statement.** Other processes share the database
   file, so a write that reads before acting takes the lock before the read:
   `store/db.py::write_transaction` opens `BEGIN IMMEDIATE`, and a write inside another one
@@ -217,11 +224,18 @@ come in" are answered by the directory names.
   supersession is assembled deterministically
   (`docs/decisions/0001-fact-key-and-forget-reach.md`). Author/scope metadata does not yet
   partition fact timelines; source-protection checks are a separate safeguard.
-- **Facts share the recall budget with episodics.** At `top_k >= 2`, recall reserves slots
+- **Facts share the recall budget with episodics.** Only a fact that shares a content word with
+  the query is placed, best match first (`knowledge/extract.py::shared_words`); a fact stated in
+  other words than the question is not. At `top_k >= 2`, recall reserves slots
   for matching episodics. At `top_k=1`, integer rounding leaves no episodic reservation and a
   fact can fill the only slot.
 - **Actor attribution.** Every memory records its `MemorySource`. The reply to `ask` is
-  stored as `agent_inferred`; never treat an inference as a user statement.
+  stored as `agent_inferred`; never treat an inference as a user statement. A `user_stated`
+  `remember` that names no author records the owner, and only another `user_stated` event can
+  correct it. No other source gets a default author.
+- **Stored text never enters a system message.** Default and strict chat render memories and
+  history through `app/strict_context.py::render_messages`, as untrusted JSON beside a constant
+  instruction. Each MCP session has its own transcript; the CLI continues one per project.
 - **One embedding space is active, and it is fingerprinted.** `embedding_spaces` records
   model, width, prefixes and the vectors of five fixed strings; a model that answers outside
   the measured tolerance of that fingerprint is a named error, never a silently wrong search. A
@@ -251,7 +265,9 @@ come in" are answered by the directory names.
 - **A project is a repository.** The CLI names it after the enclosing git repository; a linked
   worktree belongs to the repository it was created from, a submodule is its own. Outside one,
   the project is `personal`. One resolution answers the name and the repository together, so
-  the two can never come from different checkouts.
+  the two can never come from different checkouts. `MORGAN_PROJECT_IDS` gives a repository root
+  another name, and a write from a repository the project is not recorded for is refused before
+  the write and before any model call.
 - **Every project written to has a row, and a CLI write from inside a repository says what
   that repository is.** A memory, a fact and a turn of session history each register their
   project in `projects` in their own write transaction (`INSERT OR IGNORE`, `unclassified`),
@@ -291,28 +307,29 @@ task journals remain outside it. See `docs/decisions/credential-admission.md`.
   Qwen3-Embedding-0.6B is recorded in the real-archive fit preserved in
   `docs/measurements/historical-retrieval-summary.md`. Its raw run artifacts were not located
   in this repository. Other models are unmeasured.
-- `consolidate` reads a project's episodics with `recall(text="", top_k=50)`: the memories
-  nearest an empty query's embedding, not the most recent, and fewer than 50 when the project
-  holds facts, which take up to half of those places. With `MORGAN_RECALL_FLOOR_MARGIN` set,
-  the floor can decline that query, and consolidate then has nothing to read.
+- `consolidate` reads the 50 most recently recorded eligible sources of a project (active
+  `user_stated` or `tool_observed` episodics, conflicts excluded) without an embedding call, and
+  shows the model at most 30 of them. An older source that no run has covered is not reached
+  while 50 newer ones exist.
 - The import canary catches a model that is still answering wrong when a check runs; a single
   transient wrong vector between two checks passes it. Suspect memories stay stored, a re-run
   of the import skips them, and `doctor --vectors` samples rather than checks every row.
-  Nothing re-embeds named memory ids.
+  `morgan reembed --all` embeds every row again; nothing re-embeds named memory ids.
 - A database keeps the embedding model its vectors were written with. Once its space is
   fingerprinted, a different model -- same width or not -- is refused on every path that
-  stores or searches; nothing retires a space or re-embeds, and a snapshot holds the same
-  model's vectors. To change the model on purpose, point `MORGAN_DATA_DIR` at a new database, with
-  `MORGAN_EMBEDDING_DIM` at the new model's width; the old one keeps working with its own.
+  stores or searches, and a snapshot holds the same model's vectors. To change the model on
+  purpose, set it and run `morgan reembed` (`memory/reembed.py`), which replaces every vector
+  and the space in one transaction. The relevance floor's value is not converted with them.
 - The remote is read from the repository's own config file: `url.<base>.insteadOf` rewriting
   is not applied, and `include`/`includeIf` files are not followed. A work host reached only
   through a rewrite is classified by the URL as written, and a remote declared in an included
   file is not seen at all, leaving the project `unclassified`.
-- `projects` is keyed by the project's name, and a project is named after its folder, so two
-  checkouts called the same thing share one row: each CLI write from either rewrites the
-  other's classification, remote and root. Nothing acts on the label yet, and recall
-  and consolidation are unaffected -- they are keyed by that same name, so the two checkouts
-  share their memories as well.
+- `projects` is keyed by the project's name, and a project is named after its folder. A CLI
+  write from a repository with another root and another remote than the recorded one is refused
+  before anything is stored; `MORGAN_PROJECT_IDS` (`ROOT=NAME`) names the second repository's
+  project. A read is not checked, `morgan-mcp` never sees a checkout, and a project whose
+  repository was never recorded takes the first one that writes to it. Data that two
+  repositories already share is not split.
 - A project written to only through `morgan-mcp` has a row and stays `unclassified`. The
   server may run on another machine than the client, so it never sees the repository a call
   came from, and its `project` argument is a name, not a checkout. The classification, remote
@@ -359,14 +376,26 @@ Python 3.12+, line length 100, `ruff` is the linter and formatter, `mypy --stric
 `main` green. Root-cause fixes only; a workaround gets flagged, not silently applied.
 
 `surfaces/team_memory.py` (`morgan-team`) is a separate opt-in HTTP service over the same core:
-one database per space, per-agent read/write grants, POSIX only. `team_client.py` is its SDK and
-CLI, `slack_team.py` its Slack worker and `team_handbook.py` its pinned Git handbook index. It
-reads no personal settings or database. Corrections use the core revision contract; notes are
-`shared`, so any writer of a space may revise them. Notes are ranked by keywords alone unless
-`note_embedding` names a loopback model; the hash vectors stored without one are never searched,
-and a space never mixes the two. `handbook_reranker` optionally names a loopback `/rerank` model
-(`providers/rerank.py`) that orders the best handbook sections; without its answer the fused order
-stands. See `docs/TEAM_MEMORY.md`.
+one database per space, per-agent read/write grants, POSIX only. `surfaces/team_config.py` reads
+`team.json` (agents, named teams, grants); `surfaces/team_models.py` builds the local models it
+names; `surfaces/team_storage.py` keeps `spaces.json` and the
+deployment and space identity in every database, so a missing, foreign or retired one is refused;
+`surfaces/team_operator.py` and `team_check.py` are the offline `check`, `create`, `backup`,
+`restore` and `retire` commands. SIGHUP swaps in a whole valid configuration or keeps the running
+one. `team_client.py` is the SDK and CLI, `team_mcp.py` (`morgan-team-mcp`) the stdio MCP adapter
+over that client, `slack_team.py` the Slack worker, `team_handbook.py` the pinned Git handbook
+index and `team_decisions.py` its reviewed decision metadata. The service reads no personal
+settings or database. Corrections use the core revision contract; notes are `shared`, so any
+writer of a space may revise them, and an unresolved conflict is stated on every returned branch.
+Notes are ranked by keywords alone unless `note_embedding` names a loopback model; the hash
+vectors stored without one are never searched, and a space never mixes the two. After any failure
+of that model its fingerprint is checked before it is used again. One deadline covers a recall;
+models get what is left of it. No space lock is held while a note is embedded: storage calls never
+await, and the store checks again before it commits. `handbook_reranker` optionally names a
+loopback `/rerank` model (`providers/rerank.py`) that orders the best handbook sections; without
+its answer the fused order stands. `note_reranker` does the same for notes found by meaning,
+fusing its order with the search's own. Stored notes and handbook text are untrusted evidence and
+authorize nothing. See `docs/TEAM_MEMORY.md`.
 
 `owner_ui` is an opt-in bounded macOS dialog adapter over `owner_input`, with explicit
 review, STOP and saved-review recovery. No listener or service is added; see

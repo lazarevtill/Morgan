@@ -7,6 +7,8 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from morgan_brain.composition import migration_stores
+from morgan_brain.memory import migrations
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.memory.store.vectors import SqliteVectorIndex, VectorRecord
 from morgan_brain.models import Memory, MemoryQuery, TemporalFact
@@ -98,11 +100,11 @@ def test_vector_scoping_happens_inside_the_knn_not_after(tmp_path):
     asyncio.run(run())
 
 
-async def test_migration_backfills_default_project_on_a_pre_existing_database(tmp_path):
-    """A database written by pre-Task-12 Morgan has no project column anywhere. Reopening it
-    with the new store classes must migrate in place -- ALTER for regular tables, drop+rebuild
-    for the FTS5/vec0 virtual tables -- and existing data must land in PERSONAL_PROJECT and stay
-    fully queryable, including the vector signal."""
+async def test_a_database_older_than_projects_is_readable_and_rebuilt_only_by_migrate(tmp_path):
+    """A database written before project scoping has no project column anywhere. Opening it
+    leaves the two search indexes byte for byte as they are -- dropping the only copy of every
+    vector is a heavy step's work, behind a snapshot -- and finds its data in PERSONAL_PROJECT
+    and in no other. ``migrate`` then gives both indexes the latest schema and the same rows."""
     path = str(tmp_path / "m.db")
     conn = open_db(path)
     conn.executescript(
@@ -166,3 +168,25 @@ async def test_migration_backfills_default_project_on_a_pre_existing_database(tm
     assert "old harbor note" in [x.content for x in got]
     facts = await m.current_facts(user_id="u")
     assert [f.object for f in facts] == ["Berlin"]
+
+    def index_ddl() -> dict[str, str]:
+        return {
+            r["name"]: r["sql"]
+            for r in m._conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE name IN ('vec_items', 'fts_memories')"
+            )
+        }
+
+    assert all("project" not in sql for sql in index_ddl().values())
+    elsewhere = await m.recall(MemoryQuery(user_id="u", text="harbor", project="acme"))
+    assert elsewhere.memories == []
+
+    migrations.migrate(m._conn, migration_stores(m._conn))
+    assert all("project" in sql and "author_id" in sql for sql in index_ddl().values())
+    # The module opened before the migration sees the new column.
+    again = (await m.recall(MemoryQuery(user_id="u", text="harbor"))).memories
+    assert "old harbor note" in [x.content for x in again]
+    elsewhere = await m.recall(MemoryQuery(user_id="u", text="harbor", project="acme"))
+    assert elsewhere.memories == []
+    [row] = m._conn.execute("SELECT project, embedding FROM vec_items").fetchall()
+    assert (row["project"], row["embedding"]) == ("personal", vec)

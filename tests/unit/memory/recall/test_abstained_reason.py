@@ -17,6 +17,7 @@ from morgan_brain.composition import build_memory_module as build_placed
 from morgan_brain.memory.module import MemoryModule
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.models import Memory, MemoryQuery, TemporalFact
+from tests.fakes import PlacedEmbedder
 from tests.unit.memory.conftest import build_memory_module
 
 #: Where every text the placed embedder is not told about lands -- queries included.
@@ -25,19 +26,6 @@ _QUERY_VECTOR = [1.0, 0.0, 0.0, 0.0]
 _FLAT = [0.5, 0.866, 0.0, 0.0]
 #: Enough equally mediocre neighbours for the floor to judge: it needs five results.
 _BACKGROUND = [f"the Office grocery list number {n} for the weekend" for n in range(6)]
-
-
-class _PlacedEmbedder:
-    """Puts each text where the test says, so the scores recall sees are chosen, not hashed."""
-
-    def __init__(self, placed: dict[str, list[float]]) -> None:
-        self._placed = placed
-
-    async def embed(self, text: str) -> list[float]:
-        return self._placed.get(text, _QUERY_VECTOR)
-
-    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        return [await self.embed(t) for t in texts]
 
 
 async def _store(module: MemoryModule, texts: list[str]) -> None:
@@ -58,7 +46,7 @@ async def _placed_module(tmp_path: Path, *, extra: list[str]) -> MemoryModule:
     """
     module = build_placed(
         open_db(str(tmp_path / "m.db")),
-        embedder=_PlacedEmbedder(dict.fromkeys(_BACKGROUND, _FLAT)),
+        embedder=PlacedEmbedder(dict.fromkeys(_BACKGROUND, _FLAT)),
         dim=4,
         floor_margin=0.1,
     )
@@ -127,6 +115,18 @@ async def test_a_judged_answer_carries_no_reason(tmp_path):
     out = await module.recall(MemoryQuery(user_id="u", project="p", text="unanswerable"))
 
     assert (out.abstained, out.reason) == (False, None)
+    assert out.memories[0].content == "the answer everyone was looking for"
+
+
+@pytest.mark.parametrize("top_k", [1, 2])
+async def test_a_narrow_recall_is_judged_against_a_background_too(tmp_path, top_k):
+    declining = await _module_whose_floor_declines(tmp_path)
+    query = MemoryQuery(user_id="u", project="p", text="unanswerable", top_k=top_k)
+    assert (await declining.recall(query)).reason == "declined"
+
+    (tmp_path / "answering").mkdir()
+    out = await (await _module_whose_floor_answers(tmp_path / "answering")).recall(query)
+    assert (out.reason, len(out.memories)) == (None, top_k)
     assert out.memories[0].content == "the answer everyone was looking for"
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -520,42 +520,78 @@ async def test_unresolved_fork_abstains_then_explicit_resolution_is_usable(stack
     assert len(await worker(gate, clock, fresh).consolidate("owner", project="personal")) == 1
 
 
-async def test_forget_during_retrieval_cancels_before_generation(tmp_path):
-    class PausedEmbedder(FakeEmbedder):
-        def __init__(self):
-            super().__init__(dim=4)
-            self.entered = asyncio.Event()
-            self.release = asyncio.Event()
-            self.paused = False
+async def test_forget_during_retrieval_cancels_before_generation(stack, monkeypatch):
+    conn, _, gate, writer, clock = stack
+    await writer.store(source())
+    capture = gate.capture_consolidation_basis
 
-        async def embed(self, text):
-            if self.paused:
-                self.entered.set()
-                await self.release.wait()
-            return await super().embed(text)
+    async def forgotten_after_selection(**selected):
+        assert selected["event_ids"] == ["A"]
+        await writer.forget(user_id="owner", project="personal")
+        return await capture(**selected)
 
-    path = str(tmp_path / "retrieval.db")
-    conn, second = open_db(path), open_db(path)
-    embedder = PausedEmbedder()
-    gate = MemoryGate(build_memory_module(conn, embedder=embedder, dim=4, clock=lambda: NOW))
-    writer = MemoryGate(
-        build_memory_module(second, embedder=FakeEmbedder(dim=4), dim=4, clock=lambda: NOW)
+    monkeypatch.setattr(gate, "capture_consolidation_basis", forgotten_after_selection)
+    client = FakeChatClient(reply=response())
+
+    with pytest.raises(StaleConsolidationProposal, match="forget"):
+        await worker(gate, clock, client).consolidate("owner", project="personal")
+
+    assert client.calls == 0
+    assert conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0] == 0
+
+
+class _NoEmbedding(FakeEmbedder):
+    """Stores, then refuses: selection for consolidation must not embed anything."""
+
+    refusing = False
+
+    async def embed(self, text):
+        if self.refusing:
+            raise AssertionError("consolidation embedded a query")
+        return await super().embed(text)
+
+
+async def test_consolidation_reads_the_newest_eligible_sources_without_embedding(tmp_path):
+    conn = open_db(str(tmp_path / "newest.db"))
+    embedder = _NoEmbedding(dim=4)
+    at = {"now": JAN}
+    gate = MemoryGate(
+        build_memory_module(
+            conn, embedder=embedder, dim=4, clock=lambda: at["now"], floor_margin=0.9
+        )
     )
     try:
-        await writer.store(source())
-        embedder.paused = True
-        client = FakeChatClient(reply=response())
-        task = asyncio.create_task(
-            worker(gate, {"now": NOW}, client).consolidate("owner", project="personal")
-        )
-        await asyncio.wait_for(embedder.entered.wait(), 2)
-        await writer.forget(user_id="owner", project="personal")
-        embedder.release.set()
-        with pytest.raises(StaleConsolidationProposal, match="forget"):
-            await task
-        assert client.calls == 0
-        assert conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0] == 0
+        # The event times run backwards, so only the recorded time puts the last write first.
+        for n in range(60):
+            at["now"] = JUN + timedelta(minutes=n)
+            await gate.store(
+                source(f"note-{n:02}", content=f"note {n}", created_at=JAN - timedelta(days=n))
+            )
+        at["now"] = JUN + timedelta(hours=2)
+        await gate.store(source("guess", source="agent_inferred"))
+        for name in ("fork-a", "fork-b"):
+            await gate.store(source(name, revises_event_ids=["note-59"], created_at=JAN))
+        embedder.refusing = True
+        at["now"] = NOW
+
+        newest = gate.newest_consolidation_sources(user_id="owner", project="personal")
+
+        assert newest == [f"note-{n:02}" for n in range(58, 8, -1)]
+        client = FakeChatClient(reply=response(support_event_ids=["note-58"]))
+        assert len(await worker(gate, at, client).consolidate("owner", project="personal")) == 1
     finally:
-        embedder.release.set()
         conn.close()
-        second.close()
+
+
+async def test_a_source_without_a_recorded_time_is_placed_by_its_own(stack):
+    conn, _, gate, _, _ = stack
+    for identity, created in [("old", JAN), ("legacy", JUN), ("undated", JAN)]:
+        await gate.store(source(identity, created_at=created))
+    conn.execute("UPDATE memories SET recorded_at = NULL WHERE id = 'legacy'")
+    conn.execute("UPDATE memories SET recorded_at = NULL, created_at = NULL WHERE id = 'undated'")
+    conn.execute("UPDATE memories SET recorded_at = ? WHERE id = 'old'", (JAN.isoformat(),))
+    conn.commit()
+
+    newest = gate.newest_consolidation_sources(user_id="owner", project="personal")
+
+    assert newest == ["legacy", "old", "undated"]

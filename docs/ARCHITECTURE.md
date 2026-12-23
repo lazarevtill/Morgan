@@ -70,21 +70,24 @@ that an answer is true or that all relevant evidence was retrieved.
    (`recall/floor.py`), before anything else is gathered: recall declines unless the best one
    stands that far above the background the same query pulled up, or an exact entity match
    lands on a memory the vector search ranked in its top k. A decline returns nothing, facts
-   included. Fewer than five vector hits are no background to judge against, so they go on
-   unjudged. Without a floor, eligible results are returned without that relevance check.
+   included. The floor compares at least five vector hits whatever the requested k. A scope
+   holding fewer has no background to judge against, so its hits go on unjudged. Without a floor,
+   eligible results are returned without that relevance check.
 3. FTS5 search returns its top 2k over the same scope, and reciprocal rank fusion merges the
    two rankings. The entity index is not a third: a stored name is in the memory's text,
    which the keyword search already matches.
-4. Currently-valid facts for the project are placed first, but budgeted: episodics keep half
-   the window whenever they have hits, and the facts that survive a narrow budget are the
-   ones the query mentions. Facts fill the whole window only when little else came back.
+4. Currently-valid facts that share a content word with the query are placed first, best match
+   first. Function words do not count, and a word of four letters or more matches one it begins.
+   Facts have no vectors, so a fact stated in other words than the question is not placed; its
+   source memory can be. Episodics keep half the window whenever they have hits.
 
 Recall returns a `RecallOutcome`: the memories, `abstained`, and a `reason`, which the CLI's
 `--json`, the MCP result and the `recall.done` log line all carry. An empty result is
 abstained, as `empty` (nothing in scope, not even a fact) or `declined` (the floor). Results
 come back with `too_few_to_judge`, `no_floor`, or `null` when the floor judged them and they
 answered. `keyword_only` marks a recall whose caller set `MemoryQuery.keyword_only`: nothing is
-embedded, no vector is read and no floor judges. Only team memory sets it. The `recall.done` line
+embedded, no vector is read and no floor judges. Team memory sets it, and so does every recall
+under `MORGAN_EMBEDDING_BACKEND=none`. The `recall.done` line
 also carries the embedding's latency and outcome and the query's language.
 
 The fact budget reserves episodic slots when hits exist and `top_k` is at least two.
@@ -96,14 +99,26 @@ At `top_k=1` the reservation rounds down to zero, so one fact can fill the only 
 vec0 table that holds them, and the fingerprint, the vectors of five fixed strings
 (`memory/fingerprint.py`). One space is active. Under the provider backend, opening a writable
 database that has none registers the settings' model and width, refusing when the vector table
-was created at another width; the hash backend, which no model answers, registers none. An
-active space of another width than `MORGAN_EMBEDDING_DIM` is refused on open.
+was created at another width; the `hash` and `none` backends, which no model answers, register
+none. An active space of another width than `MORGAN_EMBEDDING_DIM` is refused on open. A hash
+vector can be computed again from its text, so an open also refuses the hash backend on a
+model's database and a model on a database of hash vectors.
+
+Under `none` a memory is stored without a vector and recalled by keyword. `morgan reembed`
+(`memory/reembed.py`) gives every memory a vector of the configured model. It collects them
+beside the index, checks before and after that the same model is answering, and replaces the
+index, its width and its space in one write transaction, behind a `reembed` snapshot. A run
+that fails changes nothing. When the model answering already owns the space, only memories
+without a vector are embedded, unless `--all` is given. The replacement advances the erasure
+generation, so a write prepared with the old model's vector is refused.
 
 Nothing embeds at open. A process's first embedding call carries the check
 (`CheckedEmbedder`): the five strings ride on the request that was being sent anyway, and the
 answer is compared with the recorded fingerprint. A model answering outside the tolerance is
 `EmbeddingSpaceMismatch`, named, never a silently wrong search, so a model of the same width
-is caught like one of another width. While no fingerprint is recorded, the same request
+is caught like one of another width. Every later answer is still checked for count, width,
+finite components and a nonzero length, and a failure ends the process's proof. While no
+fingerprint is recorded, the same request
 re-embeds a sample of stored memories, and the fingerprint is recorded only when their fresh
 vectors match the stored ones. `morgan migrate` makes the same check once its wave has
 committed.
@@ -119,7 +134,7 @@ A database written by an older Morgan is upgraded by numbered steps:
 | 3 | light | create `embedding_spaces` and `projects` |
 | 4 | heavy | provenance columns on `memories` and `facts`, backfilled |
 | 5 | heavy | rename the project `default` to `personal` in every project-keyed table |
-| 6 | heavy | rebuild `vec_items` and `fts_memories` with `status`, `scope` and `author_id` |
+| 6 | heavy | rebuild `vec_items` and `fts_memories` with `status`, `scope` and `author_id`, and `project` where they are older than it |
 | 7 | light | seed `projects` with one row per project already named (every write after this registers its own) |
 | 8 | light | add event ingestion time without inventing legacy timestamps |
 | 9 | light | add fact ingestion time and source-support IDs |
@@ -149,7 +164,8 @@ Preparation records the source/fact basis; application revalidates it under the 
 A correction, conflicting update or forget invalidates stale proposals. See the
 [preparation-basis contract](decisions/0012-consolidation-preparation-basis.md).
 
-Episodics read through recall, minus those current facts already cover → the model proposes
+The 50 most recently recorded eligible episodics, read without an embedding call, minus those
+current facts already cover → the model proposes
 fact operations as JSON validated against `FactOpBatch` → applied through the gate, in one
 write transaction that re-reads the current facts first, so two runs at once see each other's
 result. UPDATE closes the old interval and opens a new one (`valid_to`, `superseded_by`);

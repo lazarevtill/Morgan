@@ -32,6 +32,14 @@ semantic requirements. Passing storage tests or a tokenizer calibration does not
   evidence basis is re-read and compared before commit. Basis completeness is the caller's
   responsibility. Chat appends to sessions; it has no occupied-session freshness guard.
 
+- **Chat sessions.** Each MCP session has its own `ask_morgan` transcript, on stdio and HTTP alike.
+  `morgan ask` continues one CLI conversation per project. Stored memories are shared: another
+  session's exchange can be recalled as attributed evidence, never as conversation history.
+
+- **Chat prompts.** The system message is constant. Recalled records and earlier turns enter the
+  prompt as untrusted JSON data with source, author, dates and support state. That separates data
+  from instructions; it does not prove that a model will ignore text written as an instruction.
+
 - **Forget.** Registered project stores are erased atomically; erasure generation invalidates
   prepared work. File cleanup reports blocked checkpoint conditions. CLI snapshots preserve an undo
   copy. Erasure cannot recall external exports, earlier model inputs or other backups.

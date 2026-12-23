@@ -144,6 +144,18 @@ def _excerpt(text: str) -> str:
     return clipped + ("…" if len(text) > len(clipped) else "")
 
 
+def _conflict(row: Mapping[str, object]) -> str:
+    if row.get("revision_state") != "conflicted":
+        return ""
+    ids = row.get("eligible_leaf_ids")
+    ids = ids if isinstance(ids, list) else []
+    rivals = [str(i)[:17] for i in ids if i != row.get("memory_id")]
+    return (
+        "\nWARNING: unresolved conflict. This note was corrected in different ways and "
+        f"{row.get('eligible_leaf_count')} versions are current. Others: {', '.join(rivals[:3])}"
+    )
+
+
 def _render_results(result: Mapping[str, object]) -> list[str]:
     found = result.get("memories")
     if not isinstance(found, list):
@@ -158,18 +170,41 @@ def _render_results(result: Mapping[str, object]) -> list[str]:
         date = f" · {written[:10]}" if isinstance(written, str) else ""
         notice = " · instruction-like" if row.get("instruction_like") is True else ""
         excerpts.append(
-            f"{index}. Agent: {writer}{date} · ID: {identifier}{notice}\n{_excerpt(row['text'])}"
+            f"{index}. Agent: {writer}{date} · ID: {identifier}{notice}{_conflict(row)}"
+            f"\n{_excerpt(row['text'])}"
         )
-    if isinstance(handbook := result.get("handbook"), dict):
+    handbook = result.get("handbook")
+    if isinstance(handbook, dict):
         excerpts.extend(_render_handbook(handbook))
-    return excerpts or ["No matching team memories."]
+    return _degraded(result, handbook) + (excerpts or ["No matching team memories."])
+
+
+def _degraded(notes: Mapping[str, object], handbook: object) -> list[str]:
+    """Say which searches lost their model, whether or not anything was found."""
+    searches = {"Team notes": notes, "The handbook": handbook}
+    return [
+        f"WARNING: {name}: keyword search only, the search by meaning is unavailable. "
+        "An answer in other words may be missing."
+        for name, found in searches.items()
+        if isinstance(found, dict) and found.get("mode") == "lexical_only"
+    ]
+
+
+def _decision(row: Mapping[str, object]) -> str:
+    if "decision" not in row:
+        return ""
+    line = f"\nDecision {row['decision']} · {row.get('status')} · effective {row.get('effective')}"
+    newer = row.get("superseded_by")
+    if not isinstance(newer, list) or not newer:
+        return line
+    names = ", ".join(str(new.get("decision")) for new in newer[:3] if isinstance(new, dict))
+    return f"{line}\nWARNING: superseded by {names}"
 
 
 def _render_handbook(handbook: Mapping[str, object]) -> list[str]:
     found = handbook.get("matches")
     if not isinstance(found, list):
         raise TeamMemoryRequestError("Unexpected handbook response.")
-    mode = " (keyword only)" if handbook.get("mode") == "lexical_only" else ""
     sections = []
     for row in found[:3]:
         if not isinstance(row, dict) or not isinstance(row.get("text"), str):
@@ -178,7 +213,8 @@ def _render_handbook(handbook: Mapping[str, object]) -> list[str]:
         source = str(row.get("source", ""))[:48]
         rev = str(row.get("commit", ""))[:12]
         sections.append(
-            f"Handbook{mode}: {source} · {citation[:260]} @ {rev}\n{_excerpt(row['text'])}"
+            f"Handbook: {source} · {citation[:260]} @ {rev}{_decision(row)}"
+            f"\n{_excerpt(row['text'])}"
         )
     return sections
 

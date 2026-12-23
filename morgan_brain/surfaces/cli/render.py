@@ -199,6 +199,8 @@ def _render_vector_audit(value: dict[str, Any]) -> str:
 def _render_doctor_line(key: str, value: Any, data: dict[str, Any]) -> list[str]:
     """The lines one key of doctor's report prints as. A key whose value another key's line
     already carries prints none."""
+    if key == "vectors_missing":
+        return [f"vectors_missing: {value} (run `morgan reembed` to add them)"] if value else []
     if key in (
         "database_error",
         "embedding_dim_error",
@@ -293,6 +295,13 @@ def _render_restore(data: dict[str, Any]) -> str:
     return (
         f"Restored: before={data['before']} after={data['after']} "
         f"(the database as it was is saved at {data['safety_snapshot']})"
+    )
+
+
+def _render_reembed(data: dict[str, Any]) -> str:
+    return (
+        f"Embedded {data['embedded']} memories with {data['model']} ({data['dims']} dims); "
+        f"{data['kept']} already had its vector. Snapshot first: {data['snapshot']}"
     )
 
 
@@ -428,4 +437,5 @@ RENDERERS: dict[str, Callable[[dict[str, Any]], str]] = {
     "snapshot": _render_snapshot,
     "restore": _render_restore,
     "migrate": _render_migrate,
+    "reembed": _render_reembed,
 }

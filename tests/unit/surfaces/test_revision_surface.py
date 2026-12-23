@@ -31,7 +31,6 @@ def remember_args(**fields):
         {"revises_event_ids": [None]},
         {"revises_event_ids": ["x", "x"]},
         {"revises_event_ids": [str(n) for n in range(9)]},
-        {"revises_event_ids": ["parent"]},
     ],
 )
 async def test_invalid_revision_refuses_before_context(settings_for_tmp, monkeypatch, fields):
@@ -365,3 +364,71 @@ async def test_runtime_retry_does_not_relax_other_identity(settings_for_tmp, cha
             client="different-client" if changed == "client" else "first-client",
             session_id="new-session",
         )
+
+
+async def _remember(settings, text, source="user_stated", **fields):
+    return await cmd_remember(argparse.Namespace(text=text, source=source, **fields), settings, "p")
+
+
+async def _recalled(settings, query):
+    args = argparse.Namespace(query=query, top_k=8, all_projects=False)
+    return [row["id"] for row in (await cmd_recall(args, settings, "p"))["results"]]
+
+
+async def test_a_plain_user_statement_is_correctable_without_naming_anyone(settings_for_tmp):
+    first = await _remember(settings_for_tmp, "I prefer PostgreSQL")
+    assert first["author_id"] == settings_for_tmp.owner_user_id
+
+    second = await _remember(
+        settings_for_tmp, "I prefer SQLite", event_id="new", revises_event_ids=[first["id"]]
+    )
+
+    assert second["effective_at"] >= first["effective_at"]
+    assert await _recalled(settings_for_tmp, "Which database do I prefer?") == ["new"]
+    retried = await _remember(
+        settings_for_tmp, "I prefer SQLite", event_id="new", revises_event_ids=[first["id"]]
+    )
+    assert retried["effective_at"] == second["effective_at"]
+
+
+async def test_a_stored_statement_without_an_author_is_correctable_and_retriable(settings_for_tmp):
+    ctx = build_memory_context(settings_for_tmp)
+    try:
+        await ctx.gate.store(
+            Memory(
+                id="legacy",
+                user_id=settings_for_tmp.owner_user_id,
+                project="p",
+                content="I prefer PostgreSQL",
+                source="user_stated",
+                origin_kind=OriginKind.REMEMBER,
+                client="cli",
+            )
+        )
+    finally:
+        ctx.conn.close()
+
+    replayed = await _remember(settings_for_tmp, "I prefer PostgreSQL", event_id="legacy")
+    assert replayed["id"] == "legacy" and replayed["author_id"] == ""
+    fixed = await _remember(settings_for_tmp, "I prefer SQLite", revises_event_ids=["legacy"])
+    assert await _recalled(settings_for_tmp, "Which database do I prefer?") == [fixed["id"]]
+
+
+async def test_an_inference_never_corrects_a_user_statement(settings_for_tmp):
+    said = await _remember(settings_for_tmp, "I prefer PostgreSQL")
+    with pytest.raises(ValueError, match=r"revision_actor_boundary.*own source"):
+        await _remember(
+            settings_for_tmp,
+            "They prefer SQLite",
+            source="agent_inferred",
+            author_id=settings_for_tmp.owner_user_id,
+            revises_event_ids=[said["id"]],
+        )
+
+
+async def test_only_a_user_statement_gets_a_default_author(settings_for_tmp):
+    for source in ("unknown", "tool_observed", "agent_inferred"):
+        assert (await _remember(settings_for_tmp, "Seen", source=source))["author_id"] == ""
+    named = await _remember(settings_for_tmp, "I like tea", author_id="person:guest")
+    with pytest.raises(ValueError, match="revision_actor_boundary"):
+        await _remember(settings_for_tmp, "I like mate", revises_event_ids=[named["id"]])

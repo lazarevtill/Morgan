@@ -620,3 +620,48 @@ class FakeChatClient:
         self, messages: list[ChatMessage], *, model: str, tools: list[ToolSpec] | None = None
     ) -> AsyncIterator[StreamDelta]:
         return self._astream_impl(messages, model=model, tools=tools)
+
+
+class PlacedEmbedder:
+    """Puts each text where the test says, so the scores recall sees are chosen, not hashed.
+
+    A text it is not told about lands on the first axis, queries included."""
+
+    def __init__(self, placed: dict[str, list[float]]) -> None:
+        self._placed = placed
+
+    async def embed(self, text: str) -> list[float]:
+        return self._placed.get(text, [1.0, 0.0, 0.0, 0.0])
+
+    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        return [await self.embed(t) for t in texts]
+
+
+class QuietHandler(BaseHTTPRequestHandler):
+    """A loopback model server's handler: JSON in, JSON out, nothing logged."""
+
+    def request_json(self) -> Any:
+        return json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+
+    def reply_json(self, content: Any, status: int = 200) -> None:
+        body = json.dumps(content).encode()
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:  # The caller stopped waiting.
+            pass
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@contextmanager
+def loopback(handler: type[BaseHTTPRequestHandler]) -> Iterator[str]:
+    """Serve *handler* on a free loopback port; yields the endpoint."""
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{server.server_port}/v1"
+        server.shutdown()

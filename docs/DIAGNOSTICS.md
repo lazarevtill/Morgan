@@ -40,12 +40,31 @@ database and do not initialize one.
 
 Defaults are two seconds for the slow threshold and 60 seconds for each probe timeout.
 JSON exposes `seconds`, `timeout_seconds`, `slow_after_seconds` and `error` under
-`provider_probe` and `embedding_probe`. Hash embeddings report the embedding provider as
-unused. Chat status does not establish that the same server supports embeddings.
+`provider_probe` and `embedding_probe`. The hash and none backends report the embedding provider
+as unused. `vectors_missing` counts memories that only keyword search can find. Chat status does
+not establish that the same server supports embeddings.
 
 An `embedding_dim_error` reports configured and stored widths. A fingerprint mismatch can
 also detect a model change at the same width. Restore the database's original model/configuration,
-or use a new database for the new model. Restoring a snapshot does not convert its vectors.
+or run `morgan reembed` to write the vectors with the new one. Restoring a snapshot does not
+convert its vectors.
+
+## Calibrate the relevance floor
+
+`MORGAN_RECALL_FLOOR_MARGIN` belongs to one embedding model and corpus, and Morgan ships no
+default. From a development checkout, export the endpoint settings of the model in use and run:
+
+```bash
+python -m pytest tests/memory_quality/test_retrieval_quality.py --live \
+  -k what_each_relevance_floor_would_cost
+```
+
+It stores a synthetic corpus in a temporary database and prints, for each candidate margin,
+recall@8, MRR and `abstains`: the share of questions without an answer that came back empty.
+Choose a value in the middle of a range where recall@8 stays near the `off` row and `abstains`
+is high, not the single best row. If no margin does both, leave the floor unset: results then
+carry `reason: "no_floor"`. Set the value in the user file, then ask a few questions your own
+archive can and cannot answer; a synthetic corpus does not establish the value for real notes.
 
 ## Audit stored vectors
 
