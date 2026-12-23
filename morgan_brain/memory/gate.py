@@ -240,6 +240,11 @@ class MemoryGate:
         """
         await self._store.check_embedding_space()
 
+    async def consolidation_sources(self, *, user_id: str, project: str) -> list[Memory]:
+        self.require_writable()
+        self._require_scope(user_id, project)
+        return await self._store.consolidation_sources(user_id=user_id, project=project)
+
     async def capture_consolidation_basis(
         self, *, user_id: str, project: str, event_ids: list[str], generation: int
     ) -> ConsolidationInput:

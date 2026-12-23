@@ -290,11 +290,12 @@ task journals remain outside it. See `docs/decisions/credential-admission.md`.
   with 128 labelled questions (`docs/measurements/2026-09-phase0-baseline.md`); 0.11 for
   Qwen3-Embedding-0.6B is recorded in the real-archive fit preserved in
   `docs/measurements/historical-retrieval-summary.md`. Its raw run artifacts were not located
-  in this repository. Other models are unmeasured.
-- `consolidate` reads a project's episodics with `recall(text="", top_k=50)`: the memories
-  nearest an empty query's embedding, not the most recent, and fewer than 50 when the project
-  holds facts, which take up to half of those places. With `MORGAN_RECALL_FLOOR_MARGIN` set,
-  the floor can decline that query, and consolidate then has nothing to read.
+  in this repository. Other models are unmeasured. Both values were fitted on questions sent
+  without an instruction before them. One moves the margins, so a configured floor turns off the
+  one `Settings.query_prefix` gives Qwen3-Embedding-0.6B. Refit before setting both.
+- `consolidate` reads at most 50 memories a run: the newest no fact cites, then the newest
+  cited ones. A memory no fact is ever drawn from stays in the first group, so 50 of them
+  hide everything older.
 - The import canary catches a model that is still answering wrong when a check runs; a single
   transient wrong vector between two checks passes it. Suspect memories stay stored, a re-run
   of the import skips them, and `doctor --vectors` samples rather than checks every row.

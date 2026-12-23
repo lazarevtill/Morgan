@@ -45,13 +45,18 @@ repository. Those values depend on the model and corpus. The November run above 
 disabled and does not revalidate
 either threshold. Keep dated comparisons in their original reports.
 
+The [December comparison](measurements/2026-12-retrieval-quality.md) measured three
+1,024-wide models on the same probes and on public English and Russian questions. The built-in
+default, `mxbai-embed-large`, misses this suite's own recall bar; `qwen3-embedding:0.6b` meets
+it and is what `.env.example` now names. It also records what was tried and not adopted.
+
 ## Current limitations
 
 | Area | Limit and practical consequence |
 | --- | --- |
 | Ranking | Fusion has no recency term; implicit corrections can leave stale answers ranked first. |
 | Multi-hop | Recall returns records; it does not combine them into a supported answer. |
-| Consolidation | Selects through an empty-query recall, up to 50 results, rather than recent events. Facts consume part of that window; a floor can decline the query. |
+| Consolidation | Reads up to 50 memories a run, the newest no fact cites first. Memories that never yield a fact keep their place and can hide an older backlog. |
 | Native answers | Citation and schema checks do not prove entailment. Strict mode is experimental and disabled by default. |
 | Embedding changes | A database retains its fingerprinted model/width. No automatic space retirement or re-embedding exists. |
 | Import canary | Periodic checks can miss a transient wrong vector; replay does not repair suspect stored vectors. |

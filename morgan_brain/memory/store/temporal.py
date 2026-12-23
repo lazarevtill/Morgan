@@ -145,6 +145,17 @@ class SqliteTemporalStore:
             self._conn.execute("DROP INDEX IF EXISTS idx_facts_current")
             self._conn.execute(_ONE_CURRENT_FACT_INDEX)
 
+    def cited_event_ids(self, *, user_id: str, project: str) -> set[str]:
+        """Every memory a fact of *project* names as its support, whether or not that fact is
+        still valid."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT link.value AS id "
+            "FROM facts, json_each(facts.support_event_ids) AS link "
+            "WHERE facts.user_id = ? AND facts.project = ?",
+            (user_id, project),
+        )
+        return {str(r["id"]) for r in rows}
+
     def _row_to_fact(self, row: sqlite3.Row) -> TemporalFact:
         """Read whatever columns the row has. A database still waiting for migration step 4
         has no ``author_id`` or ``scope``, and recall reads current facts on it while it is

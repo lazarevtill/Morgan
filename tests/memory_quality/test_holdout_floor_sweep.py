@@ -102,6 +102,7 @@ async def _sweep(
     probes: tuple[Probe, ...],
     *,
     threshold: float,
+    query_prefix: str,
     k: int = K,
 ) -> str:
     """Score every probe once at *threshold*, fit and sealed halves reported apart.
@@ -111,7 +112,13 @@ async def _sweep(
     function -- never a probe's query text.
     """
     gate = MemoryGate(
-        build_memory_module(conn=conn, embedder=embedder, dim=dim, floor_margin=threshold)
+        build_memory_module(
+            conn=conn,
+            embedder=embedder,
+            dim=dim,
+            floor_margin=threshold,
+            query_prefix=query_prefix,
+        )
     )
     results = []
     for probe in probes:
@@ -158,4 +165,13 @@ async def test_floor_sweep_over_the_holdout(snapshot_db, holdout_probes, floor_s
     fit_n = sum(1 for p in probes if probe_split(p.id) is Split.FIT)
     print(f"probes: {len(probes)}  fit={fit_n}  sealed={len(probes) - fit_n}")
     for threshold in floor_sweep:
-        print(await _sweep(conn, embedder, settings.embedding_dim, probes, threshold=threshold))
+        print(
+            await _sweep(
+                conn,
+                embedder,
+                settings.embedding_dim,
+                probes,
+                threshold=threshold,
+                query_prefix=settings.query_prefix,
+            )
+        )

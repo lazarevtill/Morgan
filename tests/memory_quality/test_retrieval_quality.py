@@ -92,7 +92,10 @@ async def test_recall_finds_the_right_memory_when_the_query_shares_no_words_with
     settings = Settings()
     conn = open_db(str(tmp_path / "morgan.db"))
     module = build_memory_module(
-        conn=conn, embedder=build_embedder(settings), dim=settings.embedding_dim
+        conn=conn,
+        embedder=build_embedder(settings),
+        dim=settings.embedding_dim,
+        query_prefix=settings.query_prefix,
     )
     probe_set = load_probe_set(PROBES)
 
@@ -144,7 +147,11 @@ async def test_report_what_each_relevance_floor_would_cost(tmp_path, capsys):
     lines = [f"{'margin':>7} {'recall@8':>9} {'abstains':>9} {'mrr':>6}"]
     for margin in (None, 0.05, 0.08, 0.10, 0.11, 0.12, 0.13, 0.15, 0.20):
         module = build_memory_module(
-            conn=conn, embedder=embedder, dim=settings.embedding_dim, floor_margin=margin
+            conn=conn,
+            embedder=embedder,
+            dim=settings.embedding_dim,
+            floor_margin=margin,
+            query_prefix=settings.query_prefix,
         )
         card = score_run(
             await run_probes(fit_half, gate=MemoryGate(module), user_id="owner", k=K), k=K

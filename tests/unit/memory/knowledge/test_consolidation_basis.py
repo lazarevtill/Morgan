@@ -520,42 +520,29 @@ async def test_unresolved_fork_abstains_then_explicit_resolution_is_usable(stack
     assert len(await worker(gate, clock, fresh).consolidate("owner", project="personal")) == 1
 
 
-async def test_forget_during_retrieval_cancels_before_generation(tmp_path):
-    class PausedEmbedder(FakeEmbedder):
-        def __init__(self):
-            super().__init__(dim=4)
-            self.entered = asyncio.Event()
-            self.release = asyncio.Event()
-            self.paused = False
-
-        async def embed(self, text):
-            if self.paused:
-                self.entered.set()
-                await self.release.wait()
-            return await super().embed(text)
-
+async def test_forget_during_retrieval_cancels_before_generation(tmp_path, monkeypatch):
     path = str(tmp_path / "retrieval.db")
     conn, second = open_db(path), open_db(path)
-    embedder = PausedEmbedder()
-    gate = MemoryGate(build_memory_module(conn, embedder=embedder, dim=4, clock=lambda: NOW))
-    writer = MemoryGate(
-        build_memory_module(second, embedder=FakeEmbedder(dim=4), dim=4, clock=lambda: NOW)
+    gate, writer = (
+        MemoryGate(build_memory_module(c, embedder=FakeEmbedder(dim=4), dim=4, clock=lambda: NOW))
+        for c in (conn, second)
     )
+    select = gate.consolidation_sources
+
+    async def forgotten_after_selection(**scope):
+        selected = await select(**scope)
+        assert [event.id for event in selected] == ["A"]
+        await writer.forget(user_id="owner", project="personal")
+        return selected
+
+    monkeypatch.setattr(gate, "consolidation_sources", forgotten_after_selection)
     try:
         await writer.store(source())
-        embedder.paused = True
         client = FakeChatClient(reply=response())
-        task = asyncio.create_task(
-            worker(gate, {"now": NOW}, client).consolidate("owner", project="personal")
-        )
-        await asyncio.wait_for(embedder.entered.wait(), 2)
-        await writer.forget(user_id="owner", project="personal")
-        embedder.release.set()
         with pytest.raises(StaleConsolidationProposal, match="forget"):
-            await task
+            await worker(gate, {"now": NOW}, client).consolidate("owner", project="personal")
         assert client.calls == 0
         assert conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0] == 0
     finally:
-        embedder.release.set()
         conn.close()
         second.close()

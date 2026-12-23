@@ -20,6 +20,19 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 DEFAULT_IMPORT_CANARY_EVERY = 50
 
 
+#: What a retrieval model's documentation puts before a question, and never before a stored text,
+#: by a part of the model's name with ":" read as "-". Only models measured to gain from theirs
+#: are listed: Qwen3-Embedding-0.6B finds 0.72 of held-out LoCoMo answers in its first 8 with it
+#: and 0.69 without, mxbai-embed-large gains nothing, and the larger Qwen3 sizes are unmeasured
+#: (docs/measurements/2026-12-retrieval-quality.md).
+_QUERY_PREFIXES = {
+    "qwen3-embedding-0.6b": (
+        "Instruct: Given a web search query, retrieve relevant passages that answer the query\n"
+        "Query:"
+    ),
+}
+
+
 def default_data_dir() -> str:
     """Where the one database lives when ``MORGAN_DATA_DIR`` is not set.
 
@@ -219,6 +232,10 @@ class Settings(BaseSettings):
     #: spread evenly across the active space's table. 180 is enough to notice a server that
     #: answered a handful of rows wrong without re-embedding the whole archive on every run.
     vector_audit_sample_rows: int = Field(default=180, gt=0)
+    #: What is put before a recall's question when it is embedded; stored memories are embedded
+    #: as written, so changing it re-embeds nothing. ``None`` leaves the choice to
+    #: ``query_prefix``, and an empty value sends the question alone.
+    embedding_query_prefix: str | None = None
     #: "provider" → call the configured embedding endpoint. "hash" → a deterministic sha256
     #: stub, for the memory commands to run with no model server at all.
     embedding_backend: Literal["provider", "hash"] = "provider"
@@ -253,6 +270,18 @@ class Settings(BaseSettings):
 
     #: Filled by settings_for(); private, so no MORGAN_ variable can set what doctor reports.
     _env_files_read: list[EnvFileRead] = PrivateAttr(default_factory=list)
+
+    @property
+    def query_prefix(self) -> str:
+        """The prefix in effect: the owner's, else the embedding model's from ``_QUERY_PREFIXES``.
+        The hash stub is no model and gets none. Neither does a configured relevance floor: it
+        was fitted on questions sent without one, and a prefix moves the margins it judges."""
+        if self.embedding_query_prefix is not None:
+            return self.embedding_query_prefix
+        if self.embedding_backend == "hash" or self.recall_floor_margin is not None:
+            return ""
+        model = self.embedding_model.lower().replace(":", "-")
+        return next((prefix for name, prefix in _QUERY_PREFIXES.items() if name in model), "")
 
     @property
     def env_files_read(self) -> list[EnvFileRead]:

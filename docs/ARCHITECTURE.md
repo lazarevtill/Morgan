@@ -63,7 +63,8 @@ that an answer is true or that all relevant evidence was retrieved.
 
 ## Recall
 
-1. The query is embedded. Vector search returns its top 2k over eligible records in the
+1. The query is embedded, behind the prefix `Settings.query_prefix` gives, if any. Stored
+   memories never carry it. Vector search returns its top 2k over eligible records in the
    project, or every project with `all_projects`. Explicit revision/effective-time eligibility
    applies inside ranked SQL before candidate limits; no entity-based pool narrows the scope.
 2. With `MORGAN_RECALL_FLOOR_MARGIN` set, the floor judges the vector hits alone
@@ -149,13 +150,13 @@ Preparation records the source/fact basis; application revalidates it under the 
 A correction, conflicting update or forget invalidates stale proposals. See the
 [preparation-basis contract](decisions/0012-consolidation-preparation-basis.md).
 
-Episodics read through recall, minus those current facts already cover → the model proposes
-fact operations as JSON validated against `FactOpBatch` → applied through the gate, in one
-write transaction that re-reads the current facts first, so two runs at once see each other's
-result. UPDATE closes the old interval and opens a new one (`valid_to`, `superseded_by`);
-DELETE closes it; confidence decays with age since last confirmation. `--all-projects` skips a
-project whose `projects` row switches consolidation off. It runs when asked, never on a
-schedule of its own.
+The newest 50 eligible episodics, those no fact cites first, minus those current facts already
+cover → the model proposes fact operations as JSON validated against `FactOpBatch` → applied
+through the gate, in one write transaction that re-reads the current facts first, so two runs
+at once see each other's result. UPDATE closes the old interval and opens a new one
+(`valid_to`, `superseded_by`); DELETE closes it; confidence decays with age since last
+confirmation. `--all-projects` skips a project whose `projects` row switches consolidation
+off. It runs when asked, never on a schedule of its own.
 
 ## Erasure (`morgan forget`)
 

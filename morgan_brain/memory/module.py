@@ -181,6 +181,7 @@ class MemoryModule:
         entities: EntityIndex,
         episodics: EpisodicStore,
         floor_margin: float | None = None,
+        query_prefix: str = "",
     ) -> None:
         # store() and forget() are each one transaction on the episodic store's connection. An
         # index on any other connection would commit on its own, outside that transaction, and
@@ -205,6 +206,7 @@ class MemoryModule:
         self._entities = entities
         self._episodics = episodics
         self._floor_margin = floor_margin
+        self._query_prefix = query_prefix
 
     @property
     def _conn(self) -> sqlite3.Connection:
@@ -452,7 +454,7 @@ class MemoryModule:
         project = None if query.all_projects else query.project
         embed_started = time.monotonic()
         try:
-            q_vector = await self._embedder.embed(query.text)
+            q_vector = await self._embedder.embed(self._query_prefix + query.text)
         except ProviderRefused:
             self._log_recall_done(query, time.monotonic() - embed_started, "refused", reason=None)
             raise
@@ -623,6 +625,31 @@ class MemoryModule:
         return event, SourceBasis(
             event.id, event.revision_root_id or event.id, family.leaf_ids, event_fingerprint(event)
         )
+
+    async def consolidation_sources(self, *, user_id: str, project: str) -> list[Memory]:
+        """The memories a consolidation run reads: the newest eligible ones that no fact cites
+        yet, then the newest cited ones, up to ``MAX_SOURCE_INPUTS``.
+
+        A closed fact's sources count as cited: they stated what was since replaced. Selected
+        by time, not by similarity, so a run needs no embedding and no relevance floor applies.
+        """
+        # shortcut: a memory no fact was drawn from stays ahead of older ones, so a long run of
+        # them hides the backlog; record a per-project cursor if that is ever measured.
+        with read_transaction(self._conn):
+            resolver = RevisionResolver(self._episodics, conn=self._conn, at=self._clock())
+            cited = self._temporal.cited_event_ids(user_id=user_id, project=project)
+            newest = self._episodics.newest_sources(
+                resolver.ranked_candidates(user_id=user_id, project=project)
+            )
+            sources: list[Memory] = []
+            for memory_id in sorted(newest, key=lambda i: i in cited):
+                event = self._episodics.get(memory_id, user_id=user_id, project=project)
+                if event is None or resolver.annotate(event).revision_state != "active":
+                    continue
+                sources.append(event)
+                if len(sources) == MAX_SOURCE_INPUTS:
+                    break
+            return sources
 
     async def capture_consolidation_basis(
         self, *, user_id: str, project: str, event_ids: list[str], generation: int
