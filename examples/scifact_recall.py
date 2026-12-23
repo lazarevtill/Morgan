@@ -9,6 +9,7 @@ import sqlite3
 import statistics
 import sys
 import time
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -89,7 +90,7 @@ def measure(rows):
     return out
 
 
-async def main(directory):
+def select_inputs(directory):
     docs = {
         str(d["doc_id"]): d["title"] + "\n" + "\n".join(d["abstract"])
         for d in load(directory, "corpus.jsonl")
@@ -103,13 +104,29 @@ async def main(directory):
         and set(d["evidence"]) <= filtered.keys()
         and not SAFE_EXCLUSION.search(d["claim"])
     ]
-    b = sqlite3.connect(":memory:")
-    b.execute("CREATE VIRTUAL TABLE corpus USING fts5(id UNINDEXED, text, tokenize='unicode61')")
+    metadata = {
+        "corpus_count": len(docs),
+        "corpus_included": len(filtered),
+        "dev_count": len(claims),
+        "dev_with_gold": sum(bool(x["evidence"]) for x in claims),
+        "included_queries": len(examples),
+        "multi_document_queries": sum(len(g) > 1 for _, _, g in examples),
+        "selection_ids_sha256": hashlib.sha256(
+            json.dumps([i for i, _, _ in examples]).encode()
+        ).hexdigest(),
+    }
+    return filtered, examples, metadata
+
+
+def ingest_baseline(conn, filtered):
+    conn.execute("CREATE VIRTUAL TABLE corpus USING fts5(id UNINDEXED, text, tokenize='unicode61')")
     t = time.perf_counter()
-    b.executemany("INSERT INTO corpus VALUES (?,?)", sorted(filtered.items()))
-    baseline_ingest = time.perf_counter() - t
-    c = open_db(":memory:")
-    gate = MemoryGate(build_memory_module(c, embedder=None, dim=16, clock=lambda: NOW))
+    conn.executemany("INSERT INTO corpus VALUES (?,?)", sorted(filtered.items()))
+    return time.perf_counter() - t
+
+
+async def ingest_morgan(conn, filtered):
+    gate = MemoryGate(build_memory_module(conn, embedder=None, dim=16, clock=lambda: NOW))
     t = time.perf_counter()
     for i, doc in sorted(filtered.items()):
         await gate.store(
@@ -123,14 +140,17 @@ async def main(directory):
                 author_id="public:scifact",
             )
         )
-    morgan_ingest = time.perf_counter() - t
+    return gate, time.perf_counter() - t
+
+
+async def score_queries(conn, gate, examples):
     baselines, morgan = [], []
     bt, mt = [], []
     for _, query, gold in examples:
         start = time.perf_counter()
         words = query_words(query)
         q = " OR ".join('"' + term + '"' for term in words)
-        ranking = b.execute(
+        ranking = conn.execute(
             "SELECT id FROM corpus WHERE corpus MATCH ? ORDER BY bm25(corpus),id LIMIT 20", (q,)
         ).fetchall()
         bt.append(time.perf_counter() - start)
@@ -148,29 +168,26 @@ async def main(directory):
         )
         mt.append(time.perf_counter() - start)
         morgan.append(([m.id for m in hits.memories], gold))
-    c.close()
-    b.close()
-    result = {
-        "corpus_count": len(docs),
-        "corpus_included": len(filtered),
-        "dev_count": len(claims),
-        "dev_with_gold": sum(bool(x["evidence"]) for x in claims),
-        "included_queries": len(examples),
-        "multi_document_queries": sum(len(g) > 1 for _, _, g in examples),
-        "selection_ids_sha256": hashlib.sha256(
-            json.dumps([i for i, _, _ in examples]).encode()
-        ).hexdigest(),
+    return (baselines, bt), (morgan, mt)
+
+
+def summarize(rows, times, ingest):
+    return {
+        **measure(rows),
+        "ingest_seconds": ingest,
+        "query_p50_ms": 1000 * statistics.median(times),
+        "query_p95_ms": 1000 * sorted(times)[math.ceil(0.95 * len(times)) - 1],
     }
-    for name, rows, times, ingest in (
-        ("standalone_fts5_bm25", baselines, bt, baseline_ingest),
-        ("morgan_keyword_only", morgan, mt, morgan_ingest),
-    ):
-        result[name] = {
-            **measure(rows),
-            "ingest_seconds": ingest,
-            "query_p50_ms": 1000 * statistics.median(times),
-            "query_p95_ms": 1000 * sorted(times)[math.ceil(0.95 * len(times)) - 1],
-        }
+
+
+async def main(directory):
+    filtered, examples, result = select_inputs(directory)
+    with closing(sqlite3.connect(":memory:")) as baseline, closing(open_db(":memory:")) as memory:
+        baseline_ingest = ingest_baseline(baseline, filtered)
+        gate, morgan_ingest = await ingest_morgan(memory, filtered)
+        baseline_queries, morgan_queries = await score_queries(baseline, gate, examples)
+    result["standalone_fts5_bm25"] = summarize(*baseline_queries, baseline_ingest)
+    result["morgan_keyword_only"] = summarize(*morgan_queries, morgan_ingest)
     print(json.dumps(result, indent=2))
 
 
