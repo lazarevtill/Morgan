@@ -471,12 +471,9 @@ class MemoryModule:
     async def _recall_once(self, query: MemoryQuery) -> RecallOutcome | None:
         """One attempt, or None when the query's vector may belong to a replaced embedding space:
         ``morgan reembed`` advances the erasure generation, as ``forget`` does."""
-        # None means "no project filter" at the store layer -- the cross-project escape hatch.
         if self._embedder is None:
             query = query.model_copy(update={"keyword_only": True})
-        scopes = query.scopes()
-        # An index takes one project or none; with two, the candidates alone hold the scope.
-        project = scopes[0] if scopes is not None and len(scopes) == 1 else None
+        project = _one_project(query)
         generation = erasure_store.generation_for_reading(self._conn)
         embed_started = time.monotonic()
         q_vector = None if query.keyword_only else await self._query_vector(query)
@@ -512,25 +509,7 @@ class MemoryModule:
                 return self._recall_done(
                     query, embed_elapsed, RecallOutcome([], abstained=True, reason="declined")
                 )
-            vector_ranking = [h.id for h in vec_hits[: query.top_k * 2]]
-            fts_ranking = self._fts.search(
-                query.text,
-                user_id=query.user_id,
-                top_k=query.top_k * 2,
-                project=project,
-                candidates=candidates,
-            )
-            # The entity ranking is not fused. A stored name is in the memory's text, so the keyword
-            # search already counts it; a third vote for the same evidence pushed paraphrased
-            # answers down on a real archive (recall@8 0.83 fused, 0.90 not).
-            fused_ids = reciprocal_rank_fusion([vector_ranking, fts_ranking])
-            episodic = [m for m in (self._episodics.get(mid) for mid in fused_ids) if m is not None]
-            # Defense in depth: every signal above is already project-scoped, but fusion resolves
-            # ids through episodic rehydration, which isn't -- drop anything that slipped through.
-            if scopes is not None:
-                episodic = [m for m in episodic if m.project in scopes]
-            episodic = [resolver.annotate(event) for event in episodic if resolver.is_leaf(event)]
-
+            episodic = self._ranked_episodics(query, vec_hits, resolver, candidates)
             facts = await self._matching_facts(query, resolver)
             merged = _merge_facts_and_episodics(facts, episodic, query.top_k)
             # "empty" is decided on what comes back, facts included: a project holding only facts
@@ -540,6 +519,33 @@ class MemoryModule:
             else:
                 outcome = RecallOutcome(merged, abstained=False, reason=verdict)
             return self._recall_done(query, embed_elapsed, outcome)
+
+    def _ranked_episodics(
+        self,
+        query: MemoryQuery,
+        vec_hits: list[VectorHit],
+        resolver: RevisionResolver,
+        candidates: EventCandidates,
+    ) -> list[Memory]:
+        """The memories of both searches in fused order, each with its revision state."""
+        vector_ranking = [h.id for h in vec_hits[: query.top_k * 2]]
+        fts_ranking = self._fts.search(
+            query.text,
+            user_id=query.user_id,
+            top_k=query.top_k * 2,
+            project=_one_project(query),
+            candidates=candidates,
+        )
+        # The entity ranking is not fused. A stored name is in the memory's text, so the keyword
+        # search already counts it; a third vote for the same evidence pushed paraphrased
+        # answers down on a real archive (recall@8 0.83 fused, 0.90 not).
+        fused_ids = reciprocal_rank_fusion([vector_ranking, fts_ranking])
+        episodic = [m for m in (self._episodics.get(mid) for mid in fused_ids) if m is not None]
+        # Defense in depth: every signal above is already project-scoped, but fusion resolves
+        # ids through episodic rehydration, which isn't -- drop anything that slipped through.
+        if (scopes := query.scopes()) is not None:
+            episodic = [m for m in episodic if m.project in scopes]
+        return [resolver.annotate(event) for event in episodic if resolver.is_leaf(event)]
 
     async def _matching_facts(self, query: MemoryQuery, resolver: RevisionResolver) -> list[Memory]:
         """Currently-valid, supported facts that share a content word with the query, the ones
@@ -1020,6 +1026,13 @@ class MemoryModule:
 #: the whole window when little else comes back, so the reservation costs nothing on a
 #: project with no episodic hits -- it only stops facts from evicting memories that matched.
 _EPISODIC_RESERVE = 0.5
+
+
+def _one_project(query: MemoryQuery) -> str | None:
+    """The project to filter an index by. ``None`` is no filter at the store layer: for the
+    cross-project escape hatch, and for two projects, whose scope the candidates hold."""
+    scopes = query.scopes()
+    return scopes[0] if scopes is not None and len(scopes) == 1 else None
 
 
 def _merge_facts_and_episodics(
