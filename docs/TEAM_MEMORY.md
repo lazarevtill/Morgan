@@ -114,7 +114,7 @@ All data and keys from this demo are disposable; it does not connect to Slack.
 | List decisions | `POST /v1/spaces/{space}/decisions` | `{"limit":3}`; needs a [handbook](#decisions-in-the-handbook) |
 
 The optional `morgan.team-catalog.v1` response is available as the SDK method
-`catalog()` or the team MCP tool `catalog`. It lists the same granted spaces and
+`catalog()` or the team MCP tool `spaces(include_sources=True)`. It lists the same granted spaces and
 permissions as `spaces`, plus `read_sources`: `notes` for read access and
 `handbook` only when that space has a configured handbook. A write-only grant
 has no readable sources. The catalog does not open a space, run a model, or
