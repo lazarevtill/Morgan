@@ -308,7 +308,7 @@ task journals remain outside it. See `docs/decisions/credential-admission.md`.
   `docs/measurements/historical-retrieval-summary.md`. Its raw run artifacts were not located
   in this repository. Other models are unmeasured. Both values were fitted on questions sent
   without an instruction before them. One moves the margins, so a configured floor turns off the
-  one `Settings.query_prefix` gives Qwen3-Embedding-0.6B. Refit before setting both.
+  one `Settings.query_prefix` gives Qwen3-Embedding 0.6B and 8B. Refit before setting both.
 - `consolidate` reads 50 eligible sources of a project (active `user_stated` or `tool_observed`
   episodics, conflicts excluded) without an embedding call: the most recently recorded no fact
   cites, then the most recent cited ones. The model is shown at most 30 of them, those that say

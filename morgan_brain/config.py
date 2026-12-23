@@ -22,15 +22,13 @@ DEFAULT_IMPORT_CANARY_EVERY = 50
 
 #: What a retrieval model's documentation puts before a question, and never before a stored text,
 #: by a part of the model's name with ":" read as "-". Only models measured to gain from theirs
-#: are listed: Qwen3-Embedding-0.6B finds 0.72 of held-out LoCoMo answers in its first 8 with it
-#: and 0.69 without, mxbai-embed-large gains nothing, and the larger Qwen3 sizes are unmeasured
-#: (docs/measurements/2026-12-retrieval-quality.md).
-_QUERY_PREFIXES = {
-    "qwen3-embedding-0.6b": (
-        "Instruct: Given a web search query, retrieve relevant passages that answer the query\n"
-        "Query:"
-    ),
-}
+#: are listed: of the held-out LoCoMo answers, Qwen3-Embedding finds 0.72 in its first 8 with it
+#: and 0.69 without at 0.6B, 0.69 and 0.66 at 8B. mxbai-embed-large gains nothing, and the 4B
+#: is unmeasured (docs/measurements/2026-12-retrieval-quality.md).
+_QUERY_PREFIXES = dict.fromkeys(
+    ("qwen3-embedding-0.6b", "qwen3-embedding-8b"),
+    "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:",
+)
 
 
 def default_data_dir() -> str:

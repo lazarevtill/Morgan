@@ -30,10 +30,11 @@ class RecordingEmbedder(FakeEmbedder):
     [
         ("qwen3-embedding:0.6b", QWEN),
         ("Qwen/Qwen3-Embedding-0.6B", QWEN),
+        ("qwen3-embedding:8b", QWEN),
+        ("Qwen/Qwen3-Embedding-8B", QWEN),
         # The same family and the same documented instruction, but never measured with it.
-        ("qwen3-embedding:8b", ""),
         ("Qwen/Qwen3-Embedding-4B", ""),
-        # Ollama's untagged name is the 8b.
+        # Names no size, so it may be one that was not measured.
         ("qwen3-embedding", ""),
         ("mxbai-embed-large", ""),
         ("bge-m3", ""),

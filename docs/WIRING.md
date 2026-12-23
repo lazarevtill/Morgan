@@ -70,7 +70,7 @@ MORGAN_EMBEDDING_DIM=1024
 | `MORGAN_TEMPORAL_DB_URL` | Explicit SQLite URL; otherwise derived from the data directory. |
 | `MORGAN_SNAPSHOT_DIR` | Snapshot directory; otherwise `snapshots/` under the data directory. |
 | `MORGAN_RECALL_FLOOR_MARGIN` | Optional model-specific relevance threshold; [calibrate it](DIAGNOSTICS.md#calibrate-the-relevance-floor). |
-| `MORGAN_EMBEDDING_QUERY_PREFIX` | Text put before a question when it is embedded. Unset: Qwen3-Embedding-0.6B's documented instruction for that model when no floor is set, nothing for any other. Empty: nothing. |
+| `MORGAN_EMBEDDING_QUERY_PREFIX` | Text put before a question when it is embedded. Unset: the documented instruction for Qwen3-Embedding 0.6B and 8B when no floor is set, nothing for any other model. Empty: nothing. |
 | `MORGAN_EMBEDDING_BACKEND` | `provider` for semantic embeddings; `none` to work without a model server; `hash` for tests. |
 
 Without a separate embedding endpoint, embeddings go to the chat endpoint and use its key.
