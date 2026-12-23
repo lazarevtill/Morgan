@@ -66,14 +66,23 @@ authoritative execution records.
   requires source-grounded answers and separate acceptance testing. Model-drafted
   consolidation is not reliably correct merely because its output conforms to a schema:
   [#137] reports unknown source IDs in two of four runs under its proposed schema.
+  Its 0.6B comparison increased stale-first from 0.50 to 0.70 on ten probes (small sample);
+  the offline public harness is not in the repository. CI does not establish model reliability
+  or independent replication.
 
 ## Follow-ups and acceptance
 
-1. **Versioned memory catalog:** build on authenticated space discovery with an opaque
-   configuration-generation identifier. Return only the caller's current memory scopes,
-   with separate read/write permissions and no credentials or routes for other teams.
-   Check read-only, write-only, removed and unrelated identities. Access must use the
-   current grant even when the client holds an old catalog; add no execution endpoint.
+1. **Memory source catalog:** [#139] proposes a read-only extension of authenticated
+   space discovery. Its `morgan.team-catalog.v1` schema returns the caller's agent name,
+   permitted spaces, read/write permissions, and available read-source classes: notes
+   and, where configured, handbook. Write-only spaces have no readable sources.
+   Use `GET /v1/spaces/catalog`, SDK `catalog()` or MCP `spaces(include_sources=True)`.
+   The schema version describes response format, not configuration generation.
+   Accept only if subsequent requests use current grants even with a cached catalog;
+   in-flight requests still finish under their starting configuration (not cancelled).
+   A catalog is neither a lease nor authorization for an operation. Add opaque config
+   generation metadata only if an operator integration demonstrates the need; it is
+   not required for the catalog and must not preserve revoked permissions.
 2. **Typed artifacts and independent observations:** before adoption, require one
    scoped evidence lookup with missing/inactive/conflicted states and stable delivery
    under replay. Validate the observation against an anchor kept by an independent
@@ -88,6 +97,7 @@ authoritative execution records.
 [#135]: https://github.com/lazarevtill/Morgan/pull/135
 [#136]: https://github.com/lazarevtill/Morgan/pull/136
 [#137]: https://github.com/lazarevtill/Morgan/pull/137
+[#139]: https://github.com/lazarevtill/Morgan/pull/139
 [gen2]: https://t.me/llm_under_hood/1027
 [metr]: https://metr.org/blog/2026-12-22-anthropic-control-assessment/
 [sleep]: https://t.me/llm_under_hood/1020
