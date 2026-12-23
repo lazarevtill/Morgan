@@ -60,9 +60,12 @@ def build_server(client: TeamMemoryClient) -> FastMCP:
     server = FastMCP("morgan-team", instructions=NOTICE)
 
     @server.tool(annotations=_READ)
-    async def spaces() -> dict[str, Any]:
-        """List the team spaces this agent may use and whether it may read or write each."""
-        return await _ask(client.spaces)
+    async def spaces(include_sources: bool = False) -> dict[str, Any]:
+        """List granted team spaces. Ask for source types without loading content.
+
+        Discovered source metadata is advisory, and does not authorize later reads.
+        """
+        return await _ask(client.catalog if include_sources else client.spaces)
 
     @server.tool(annotations=_READ)
     async def recall(

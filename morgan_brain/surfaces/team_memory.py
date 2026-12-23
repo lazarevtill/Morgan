@@ -603,6 +603,26 @@ class _TeamRoutes:
         ]
         return _reply(200, {"agent": agent.name, "spaces": granted})
 
+    async def catalog(self, request: Request) -> JSONResponse:
+        # The catalog is a discovery snapshot of the same authorization configuration
+        # as an ordinary request, never a reusable capability or a storage probe.
+        service = self._service
+        agent = _agent(service, request)
+        if agent is None:
+            return _reply(401, {"error": "authentication_required"})
+        entries = []
+        for space, permissions in sorted(agent.grants.items()):
+            sources = ["notes"] if "read" in permissions else []
+            if sources and space in service.handbooks:
+                sources.append("handbook")
+            entries.append(
+                {"space": space, "permissions": sorted(permissions), "read_sources": sources}
+            )
+        return _reply(
+            200,
+            {"schema_version": "morgan.team-catalog.v1", "agent": agent.name, "spaces": entries},
+        )
+
     async def handle(
         self, request: Request, permission: Permission, validated: Callable[[Any], _Body]
     ) -> JSONResponse:
@@ -641,6 +661,7 @@ def build_team_app(service: TeamMemory) -> Starlette:
     app = Starlette(
         routes=[
             Route("/v1/spaces", routes.spaces, methods=["GET"]),
+            Route("/v1/spaces/catalog", routes.catalog, methods=["GET"]),
             Route("/v1/spaces/{space}/remember", routes.remember, methods=["POST"]),
             Route("/v1/spaces/{space}/recall", routes.recall, methods=["POST"]),
             Route("/v1/spaces/{space}/decisions", routes.decisions, methods=["POST"]),

@@ -117,3 +117,21 @@ def test_a_shared_token_file_is_refused(
     assert team_mcp.main() == 2
     out, err = capsys.readouterr()
     assert out == "" and "owner-only" in err
+
+
+async def test_scoped_source_catalog_uses_real_mcp_transport(
+    team: tuple[str, dict[str, str]],
+) -> None:
+    origin, keys = team
+    async with connected(origin, MORGAN_TEAM_TOKEN=keys["local-demo"]) as session:
+        legacy = await call(session, "spaces")
+        assert "schema_version" not in legacy
+        catalog = await call(session, "spaces", include_sources=True)
+        assert catalog["schema_version"] == "morgan.team-catalog.v1"
+        assert catalog["spaces"] == [
+            {
+                **space,
+                "read_sources": ["notes"] if "read" in space["permissions"] else [],
+            }
+            for space in legacy["spaces"]
+        ]
