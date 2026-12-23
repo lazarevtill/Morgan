@@ -196,6 +196,19 @@ still contain forgotten data.
 morgan import /path/to/conversations.json
 ```
 
+Before writing anything, inspect the selected local export:
+
+```bash
+morgan import /path/to/conversations.json --preview --json
+```
+
+Preview reports counts per destination using the same visibility, split and chunking rules.
+It never reads or writes the memory database or invokes a model. It screens recognized
+credential-shaped text and reports only counts, not message text or identifiers. Counts assume
+a fresh import, not replay compatibility, complete secret detection or verified human ownership.
+Preview reads up to 256 MiB of source JSON in memory. See the
+[import preview and lifecycle audit](decisions/import-preview.md).
+
 Import accepts an explicitly selected ChatGPT export. It writes to `archive/chatgpt` and
 reserves one fifth of conversations in `archive/chatgpt-holdout`; it takes no `--project`.
 Import resumes per event. Exact replay skips stored events; changed content under an existing

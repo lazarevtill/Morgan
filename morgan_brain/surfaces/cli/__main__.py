@@ -22,7 +22,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from morgan_brain.app.chatgpt_import import ImportStopped
+from morgan_brain.app.chatgpt_import import ImportStopped, preview_chatgpt
 from morgan_brain.app.strict_context import StrictContextError
 from morgan_brain.config import Settings, settings_for
 from morgan_brain.logging_setup import configure_logging
@@ -300,6 +300,7 @@ def build_parser() -> argparse.ArgumentParser:
         "import", help="Seed memory from a ChatGPT conversations.json export."
     )
     p_import.add_argument("path", help="Path to the export's conversations.json.")
+    p_import.add_argument("--preview", action="store_true", help="Count fresh candidates only.")
     p_import.add_argument(
         "--json", action="store_true", help="Emit machine-readable JSON instead of human text."
     )
@@ -421,11 +422,33 @@ async def _dispatch(
     return 0
 
 
+def _run_import_preview(args: argparse.Namespace) -> int:
+    try:
+        report = preview_chatgpt(Path(args.path))
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        # The export may contain private text and paths; do not echo parser exceptions.
+        message = "Cannot preview export: invalid format, unreadable file or preview size limit."
+        if args.json:
+            print(json.dumps({"error": message}))
+        else:
+            print(message, file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print("Preview only: no database or model consulted; counts assume a fresh import.")
+        for project, counts in report["projects"].items():
+            print(f"{project}: {json.dumps(counts, sort_keys=True)}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     # stdout is the --json contract; every log line belongs on stderr.
     configure_logging()
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "import" and args.preview:
+        return _run_import_preview(args)
     if args.command == "install-skill":
         # Touches no memory and needs no settings: it writes into the agents' own folders.
         from morgan_brain.surfaces.cli.install_skill import run
