@@ -207,8 +207,11 @@ platforms return null with the platform recorded. Only Linux was actually
 measured. Historical receipts keep their original Linux KiB field. DB bytes
 report SQLite allocated pages rather than process memory.
 
-Three focused smoke tests check the prior harness, payload-free per-query
-report and paired counting, and public import provenance plus RSS normalization.
-The macOS unit conversion is synthetic, not a macOS benchmark. This does not establish deployment,
+Four focused smoke tests check the prior harness, payload-free per-query
+report and paired counting, public import provenance plus RSS normalization,
+and direct hybrid-query failure handling: provider refusal/unreachability and
+keyword-only fallback keep each failed ID and empty ranking; an unexpected error
+aborts without issuing the next query. Those failure paths and the macOS unit
+conversion use synthetic fixtures, not additional runtime measurements. This does not establish deployment,
 latency SLA, sustained concurrency, semantic answer quality, cross-project
 permissions or longitudinal memory performance.
