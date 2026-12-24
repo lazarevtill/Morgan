@@ -449,9 +449,11 @@ has a valid deny state. It logs `team-memory.revocations-loaded` with the
 reload attempt before validating the roster. The denial stays active even if
 the subsequent roster reload fails. All new HTTP requests with a revoked
 identity receive the same 401 as missing authentication; other identities
-retain the last valid roster. A malformed, unreadable, missing or reduced
-deny list causes `team-memory.revocations-refused` and all new authentication
-is refused, rather than silently reverting to an earlier deny policy. A correct
+retain the last valid roster. On SIGHUP, a malformed, unreadable, missing or
+reduced deny list causes `team-memory.revocations-refused` and all new
+authentication is refused, rather than silently reverting to an earlier deny
+policy. Startup also validates the file. The service does not read it on every
+request; operators need separate monitoring to detect changes between reloads. A correct
 file retaining acknowledged tombstones recovers service after SIGHUP. An
 already-authenticated request may finish; this is not cancellation of in-flight
 operations. The independent deny acknowledgement is not a roster acknowledgement.
