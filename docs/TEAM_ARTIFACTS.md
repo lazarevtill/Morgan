@@ -130,10 +130,51 @@ revision siblings/ancestors (only their metadata is included), external files or
 The deprecated-in-design compatibility name `export_artifact_bundle` invokes the same explicit
 full observation workflow; it is not a selective share operation.
 
-**Selective human transfer remains deliberately unsupported.** A root-only/minimal-reference view
-and explicit, reviewed source selection require a separate contract, recipient policy, precise
-withheld/missing states and an import plan. A full observation exports raw plaintext for all
-referenced nodes, not just chosen text. Do not treat it as a safe default shareable artifact.
+### Selective context preview for human review
+
+The separate `morgan.context-preview.v1` contract is a **private preview**. A fresh
+preview obtains the same complete, authorized observation and selects only the root's exact
+stored text by default. Additional source IDs must be explicitly selected, present in the
+validated graph, distinct, and different from the root. Unselected rows become minimal
+namespaced references with revision status and `disclosure: "withheld"`; no raw source text,
+author labels, timestamps or content digests from withheld rows are copied into the preview.
+
+```python
+from morgan_brain.team_context import (
+    preview_artifact_context, project_artifact_context, verify_context_preview,
+)
+
+preview = preview_artifact_context(client, "platform", handoff["memory_id"])
+selected = preview_artifact_context(
+    client, "platform", handoff["memory_id"], selected_ids=[original["memory_id"]]
+)
+# Or use an independently anchored full observation already retained in private storage.
+selected = project_artifact_context(
+    bundle, expected_sha256=anchor, expected_namespace=trusted_namespace,
+    selected_ids=[original["memory_id"]],
+)
+# Anchor the preview digest separately as well.
+verify_context_preview(selected, expected_sha256=trusted_preview_sha256,
+                       expected_namespace=trusted_namespace)
+```
+
+Trust the namespace and full/preview anchor from an authenticated source read and separately
+retained integrity record, not a candidate's self-asserted origin or checksum. The projection
+has an independent SHA-256, preserves the source namespace, exact IDs and UTC cutoff,
+records the full bundle digest, and marks currentness as of the observation. Selected raw
+text and content digests are copied exactly, including historical source versions.
+Unknown or duplicate selection IDs and incomplete full graphs are refused. A withheld
+reference is not missing evidence, and the preview cannot reconstruct its bytes. As with full
+observations, callers must bound JSON input before parsing and reject duplicate object keys.
+
+**Actual human transfer remains a separate authorization boundary.** Even the root's
+text can contain sensitive derived content or private references, and minimal reference
+IDs or lifecycle states may themselves be sensitive. Do not send this preview to a
+recipient before an authorized human has reviewed every included byte and reference,
+confirmed source disclosure permission and destination consent/retention policy. Neither
+the preview nor the full observation proves such approval: `transfer_authorized: false`
+and `execution_authorized: false` are explicit. No real transfer or import is implemented.
+
 Within a shared authorized space, publish a separate derived artifact with exact source IDs to
 extend the handoff; corrections are separate revisions. Across spaces or organizations there is
 no automatic import, identity remapping, permission transfer, or fork write. Only transfer data
