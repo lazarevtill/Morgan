@@ -22,7 +22,7 @@ from examples.scifact_recall import (
 )
 from morgan_brain.composition import build_memory_context
 from morgan_brain.memory.gate import MemoryGate
-from morgan_brain.models import Memory, MemoryQuery, MemorySource
+from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind
 from morgan_brain.providers.wire import (
     EmbeddingSpaceMismatch,
     ProviderRefused,
@@ -57,6 +57,7 @@ async def ingest(gate: MemoryGate, documents: dict[str, str]) -> float:
                 created_at=NOW,
                 content=text,
                 source=MemorySource.TOOL_OBSERVED,
+                origin_kind=OriginKind.IMPORT,
                 author_id="public:scifact",
             )
         )
@@ -148,6 +149,15 @@ def settings(endpoint: str) -> StoreSettings:
     )
 
 
+def peak_rss_bytes(platform: str, max_rss: int) -> int | None:
+    """Normalize documented Linux (KiB) and macOS (bytes) units; otherwise unknown."""
+    if platform == "linux":
+        return max_rss * 1024
+    if platform == "darwin":
+        return max_rss
+    return None
+
+
 async def main(directory: Path, endpoint: str) -> None:
     verify_data(directory)
     documents, examples, result = select_inputs(directory)
@@ -185,7 +195,10 @@ async def main(directory: Path, endpoint: str) -> None:
             ctx.conn.execute("PRAGMA page_count").fetchone()[0]
             * ctx.conn.execute("PRAGMA page_size").fetchone()[0]
         )
-        result["process_peak_rss_kib_linux"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        result["process_peak_rss_platform"] = sys.platform
+        result["process_peak_rss_bytes"] = peak_rss_bytes(
+            sys.platform, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        )
         print(json.dumps(result, indent=2))
     finally:
         ctx.conn.close()

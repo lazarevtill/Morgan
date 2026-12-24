@@ -23,3 +23,32 @@ assert query_receipt(examples, {'fts': baseline, 'hybrid': hybrid}) == [
         check=True,
         timeout=10,
     )
+
+
+def test_import_provenance_and_rss_units() -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """import asyncio
+from examples.scifact_hybrid_recall import ingest, peak_rss_bytes
+from morgan_brain.models import OriginKind, MemorySource
+class Store:
+    def __init__(self):
+        self.rows = []
+    async def store(self, row):
+        self.rows.append(row)
+gate = Store()
+asyncio.run(ingest(gate, {'one': 'public fixture'}))
+assert len(gate.rows) == 1
+assert gate.rows[0].origin_kind is OriginKind.IMPORT
+assert gate.rows[0].source is MemorySource.TOOL_OBSERVED
+assert gate.rows[0].author_id == 'public:scifact'
+assert peak_rss_bytes('linux', 200) == 204800
+assert peak_rss_bytes('darwin', 204800) == 204800
+assert peak_rss_bytes('freebsd', 200) is None
+""",
+        ],
+        check=True,
+        timeout=10,
+    )
