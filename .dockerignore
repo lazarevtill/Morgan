@@ -1,4 +1,4 @@
-# The image needs pyproject.toml and morgan_brain/ only.
+# The image needs pyproject.toml, LICENSE, NOTICE and morgan_brain/.
 .git/
 .venv/
 data/
