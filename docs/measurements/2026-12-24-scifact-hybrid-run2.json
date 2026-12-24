@@ -1,0 +1,101 @@
+{
+  "corpus_count": 5183,
+  "corpus_included": 4401,
+  "dev_count": 300,
+  "dev_with_gold": 188,
+  "included_queries": 158,
+  "multi_document_queries": 10,
+  "selection_ids_sha256": "9c8b461d4efe31a3c69471503b9a4e05437395cfd99617c79fd274c01adf1cde",
+  "standalone_fts5_bm25": {
+    "recall@1": 0.7083333333333334,
+    "hit@1": 0.7278481012658228,
+    "all_evidence@1_multi": 0,
+    "ndcg@1": 0.7278481012658228,
+    "recall@5": 0.8581223628691983,
+    "hit@5": 0.879746835443038,
+    "all_evidence@5_multi": 0.1,
+    "ndcg@5": 0.797971083651651,
+    "recall@10": 0.9287974683544303,
+    "hit@10": 0.9430379746835443,
+    "all_evidence@10_multi": 0.4,
+    "ndcg@10": 0.8221476217245813,
+    "recall@20": 0.9379746835443038,
+    "hit@20": 0.9556962025316456,
+    "all_evidence@20_multi": 0.4,
+    "ndcg@20": 0.8251421161055793,
+    "mrr@20": 0.7949871682466619,
+    "ingest_seconds": 0.1135372329990787,
+    "query_p50_ms": 2.725423999436316,
+    "query_p95_ms": 5.103221999888774
+  },
+  "morgan_keyword_only": {
+    "recall@1": 0.7083333333333334,
+    "hit@1": 0.7278481012658228,
+    "all_evidence@1_multi": 0,
+    "ndcg@1": 0.7278481012658228,
+    "recall@5": 0.8581223628691983,
+    "hit@5": 0.879746835443038,
+    "all_evidence@5_multi": 0.1,
+    "ndcg@5": 0.799077118489691,
+    "recall@10": 0.9287974683544303,
+    "hit@10": 0.9430379746835443,
+    "all_evidence@10_multi": 0.4,
+    "ndcg@10": 0.8234943725304849,
+    "recall@20": 0.9379746835443038,
+    "hit@20": 0.9556962025316456,
+    "all_evidence@20_multi": 0.4,
+    "ndcg@20": 0.8264888669114828,
+    "mrr@20": 0.7965091694522074,
+    "query_p50_ms": 16.53037849791872,
+    "query_p95_ms": 24.76252699852921
+  },
+  "morgan_hybrid": {
+    "recall@1": 0.6716244725738396,
+    "hit@1": 0.6962025316455697,
+    "all_evidence@1_multi": 0,
+    "ndcg@1": 0.6962025316455697,
+    "recall@5": 0.8535864978902954,
+    "hit@5": 0.879746835443038,
+    "all_evidence@5_multi": 0.1,
+    "ndcg@5": 0.7796335260164009,
+    "recall@10": 0.9149789029535865,
+    "hit@10": 0.9367088607594937,
+    "all_evidence@10_multi": 0.2,
+    "ndcg@10": 0.8010551701125801,
+    "recall@20": 0.9566455696202532,
+    "hit@20": 0.9746835443037974,
+    "all_evidence@20_multi": 0.4,
+    "ndcg@20": 0.8119849100220881,
+    "mrr@20": 0.7785089702103359,
+    "query_p50_ms": 44.811228501203004,
+    "query_p95_ms": 67.316483000468
+  },
+  "morgan_shared_index_build_seconds": 50.54725126199992,
+  "hybrid_vs_keyword_query_counts": {
+    "1": {
+      "wins": 12,
+      "ties": 129,
+      "losses": 17
+    },
+    "5": {
+      "wins": 11,
+      "ties": 135,
+      "losses": 12
+    },
+    "10": {
+      "wins": 4,
+      "ties": 148,
+      "losses": 6
+    },
+    "20": {
+      "wins": 5,
+      "ties": 152,
+      "losses": 1
+    }
+  },
+  "hybrid_failures": 0,
+  "first_hybrid_query_ms": 41.38145900287782,
+  "max_hybrid_query_ms": 125.00134799847729,
+  "morgan_db_allocated_bytes": 47910912,
+  "process_peak_rss_kib_linux": 138608
+}
