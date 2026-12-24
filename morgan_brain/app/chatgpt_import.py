@@ -388,8 +388,7 @@ class _ImportRun:
         role, source, text = turn
         self.unresolved += role == "user"
         screened = False
-        pieces = split_for_embedding(text)
-        for part, piece in enumerate(pieces):
+        for part, piece in enumerate(split_for_embedding(text)):
             memory_id = _memory_id(str(message["id"]), part)
             existing = await self.gate.get(memory_id, user_id=self.user_id)
             if not screened and (existing is None or existing.content != piece):
@@ -422,7 +421,7 @@ class _ImportRun:
                 pending.append(candidate.id)
                 if self.stored % self.canary_every == 0:
                     await self.canary(pending)
-        return bool(pieces)
+        return True
 
     async def store_conversation(
         self, conversation: dict[str, Any], pending: list[str]

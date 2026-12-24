@@ -73,8 +73,10 @@ Source: [Codacy current-issue API documentation][codacy-api].
   prepared home/data directory. Existing bind mounts must be checked by
   the operator before upgrading, as documented in WIRING. No automatic
   recursive permission change and no deployment performed. Docker runtime
-  was unavailable in the audit environment; image behavior is not yet
-  operationally verified.
+  was unavailable in the audit environment. A later
+  [GitHub run](https://github.com/lazarevtill/Morgan/actions/runs/51477116921)
+  built the image and, as UID 10001, stored and recalled a note in its own data
+  directory and in a prepared bind mount. No existing deployment was upgraded.
 
 ## Verification and intentionally retained findings
 
