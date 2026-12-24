@@ -680,18 +680,31 @@ class _TeamRoutes:
     def __init__(self, service: TeamMemory) -> None:
         self._service = service
         self._reloading = asyncio.Lock()
+        self._generation = 1
+        self._reload_attempt = 0
 
     async def reload(self, path: Path, env: Mapping[str, str]) -> bool:
         """Swap in the whole configuration as it is now, or keep the running one."""
         async with self._reloading:
+            self._reload_attempt += 1
             try:
                 fresh = await asyncio.to_thread(TeamMemory.from_file, path, env)
             except (ValueError, OSError) as exc:
-                log.warning("team-memory.reload-refused", reason=reason(exc))
+                log.warning(
+                    "team-memory.reload-refused",
+                    reason=reason(exc),
+                    generation=self._generation,
+                    reload_attempt=self._reload_attempt,
+                )
                 return False
             fresh.keep_indexes_of(self._service)
             self._service = fresh
-        log.info("team-memory.reloaded")
+            self._generation += 1
+            log.info(
+                "team-memory.reloaded",
+                generation=self._generation,
+                reload_attempt=self._reload_attempt,
+            )
         return True
 
     async def spaces(self, request: Request) -> JSONResponse:

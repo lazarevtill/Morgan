@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from statistics import median
 from time import perf_counter
 
 import httpx
+from structlog.testing import capture_logs
 
 from morgan_brain.surfaces.team_config import (
     MAX_AGENTS,
@@ -215,7 +217,7 @@ async def test_enterprise_roster_reload_preserves_authorization_and_evidence(
 
 
 @contextmanager
-def _serve(cfg: Path, env: dict[str, str]) -> Iterator[str]:
+def _serve(cfg: Path, env: dict[str, str]) -> Iterator[tuple[str, subprocess.Popen[bytes]]]:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
@@ -245,7 +247,7 @@ def _serve(cfg: Path, env: dict[str, str]) -> Iterator[str]:
             time.sleep(0.05)
         else:
             raise AssertionError("Team process did not start")
-        yield origin
+        yield origin, process
     finally:
         process.terminate()
         process.wait(timeout=10)
@@ -257,14 +259,14 @@ def test_cli_large_roster_restart_keeps_note(tmp_path: Path) -> None:
     _expand(configuration, env)
     _write(cfg, configuration)
     started = perf_counter()
-    with _serve(cfg, env) as origin, httpx.Client(base_url=origin, trust_env=False) as api:
+    with _serve(cfg, env) as (origin, _), httpx.Client(base_url=origin, trust_env=False) as api:
         print(f"cli_start_ms={(perf_counter() - started) * 1000:.1f}")
         note = api.post(
             PLATFORM + "/remember", headers=_headers(env, "writer"), json={"text": "Stable marker"}
         )
         assert note.status_code == 201
         memory_id = note.json()["memory_id"]
-    with _serve(cfg, env) as origin, httpx.Client(base_url=origin, trust_env=False) as api:
+    with _serve(cfg, env) as (origin, _), httpx.Client(base_url=origin, trust_env=False) as api:
         result = api.post(
             PLATFORM + "/recall", json={"query": "Stable marker"}, headers=_headers(env, "reader")
         )
@@ -295,3 +297,76 @@ def test_index_matches_reference_scan_at_large_roster(tmp_path: Path) -> None:
         assert actual == expected
     print(f"scan_median_us={median(scans):.2f} indexed_median_us={median(indexed):.2f}")
     assert service.principal(f"Bearer {secrets.token_urlsafe(32)}") is None
+
+
+def _reload(process: subprocess.Popen[bytes], log: Path, event: str) -> None:
+    seen = log.read_text(encoding="utf-8").count(event)
+    process.send_signal(signal.SIGHUP)
+    for _ in range(200):
+        if log.read_text(encoding="utf-8").count(event) > seen:
+            return
+        time.sleep(0.05)
+    raise AssertionError("No configuration reload acknowledgement")
+
+
+def test_cli_mixed_reload_keeps_old_roster_until_valid_revoke(tmp_path: Path) -> None:
+    cfg, env = tmp_path / "team.json", _credentials()
+    configuration = _baseline(tmp_path)
+    configuration["agents"]["other"]["grants"]["platform"] = ["read"]
+    env[_key("other_next")] = secrets.token_urlsafe(32)
+    _write(cfg, configuration)
+    log = cfg.parent / "server.log"
+    with (
+        _serve(cfg, env) as (origin, process),
+        httpx.Client(base_url=origin, trust_env=False) as api,
+    ):
+        previous_reader = _headers(env, "reader")
+        note = api.post(
+            PLATFORM + "/remember",
+            headers=_headers(env, "writer"),
+            json={"text": "Stable evidence"},
+        )
+        assert note.status_code == 201
+        memory_id = note.json()["memory_id"]
+        # The parent changing its own environment does not change the launched process.
+        env[_key("joiner")] = secrets.token_urlsafe(32)
+        del configuration["agents"]["reader"]
+        configuration["agents"]["joiner"] = {
+            "token_env": _key("joiner"),
+            "grants": {"platform": ["read"]},
+        }
+        _write(cfg, configuration)
+        _reload(process, log, "team-memory.reload-refused")
+        assert api.get(CATALOG, headers=previous_reader).status_code == 200
+        assert api.get(CATALOG, headers=_headers(env, "joiner")).status_code == 401
+        # Validate and apply the revocation alone, then rotate an already-provisioned key.
+        del configuration["agents"]["joiner"]
+        _write(cfg, configuration)
+        _reload(process, log, "team-memory.reloaded")
+        assert api.get(CATALOG, headers=previous_reader).status_code == 401
+        configuration["agents"]["other"]["token_env"] = _key("other_next")
+        _write(cfg, configuration)
+        _reload(process, log, "team-memory.reloaded")
+        assert api.get(CATALOG, headers=_headers(env, "other")).status_code == 401
+        result = api.post(
+            PLATFORM + "/recall",
+            headers=_headers(env, "other_next"),
+            json={"query": "Stable evidence"},
+        )
+        assert result.json()["memories"][0]["memory_id"] == memory_id
+        assert result.json()["memories"][0]["text"] == "Stable evidence"
+
+
+async def test_reload_acknowledges_generation_without_credentials(tmp_path: Path) -> None:
+    cfg, env = tmp_path / "team.json", _credentials()
+    configuration = _baseline(tmp_path)
+    _write(cfg, configuration)
+    app = build_team_app(TeamMemory.from_file(cfg, env))
+    with capture_logs() as logs:
+        assert not await app.state.reload(cfg, {})
+        assert await app.state.reload(cfg, env)
+    assert [(row["event"], row["reload_attempt"], row["generation"]) for row in logs] == [
+        ("team-memory.reload-refused", 1, 1),
+        ("team-memory.reloaded", 2, 2),
+    ]
+    assert all(token not in repr(logs) for token in env.values())

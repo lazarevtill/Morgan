@@ -48,6 +48,17 @@ single-run observations, not a throughput or tail-latency SLA.
   stops it, starts a new process over the same database and reads the same note
   ID and text. Credentials are random fixtures and are not persisted in reports.
 
+A separate real CLI/SIGHUP regression removes a reader in a replacement that
+also adds an identity whose credential was not in the process environment.
+Reload is refused, the reader remains active, and the new identity cannot
+authenticate. A valid removal-only reload denies the old reader, and rotation
+to a key already present at process start denies the superseded credential;
+the note's original ID and text remain readable by the authorized observer.
+An ASGI test checks generation/attempt acknowledgements for a refused then
+successful update and confirms fixture credentials are absent from the logs.
+These expose the previous-policy behavior explicitly rather than attempting
+partial permission updates.
+
 These tests do not provision databases for every configured space; database
 creation remains lazy. No destructive migration or external identity integration
 is implied. A real enterprise rollout still requires a workload/load profile,

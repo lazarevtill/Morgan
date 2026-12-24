@@ -375,8 +375,12 @@ The service reads the whole file, the approved Git commits and the data director
 again and swaps them in together. Requests already running finish under the
 configuration they started with. If anything is invalid it logs
 `team-memory.reload-refused` with the reason and goes on unchanged; otherwise it logs
-`team-memory.reloaded`. A handbook whose text and models did not change keeps its
-index. A changed one answers by keywords until its index is built.
+`team-memory.reloaded`. Each acknowledgement carries a process-local
+`reload_attempt` (starting at 1) and the active `generation` (starting at
+1 on startup; increments only after successful reload). These are diagnostic
+counters, not durable policy version identifiers, and reset on restart. They
+contain no credentials or roster membership. A handbook whose text and models
+did not change keeps its index. A changed one answers by keywords until its index is built.
 
 A running process does not see new environment variables. Removing an agent or a grant
 needs only a reload. To replace a credential without a restart, put the next one into
@@ -384,6 +388,34 @@ the environment in advance under its own name, such as
 `MORGAN_TEAM_KEY_LOCAL_PLATFORM_B`, and point `token_env` to it; the old one stops
 working at the reload. Otherwise restart the service. The agent keeps its name, so
 its retried writes are still recognised.
+
+**Urgent revocation is not a failed mixed update.** An invalid replacement
+keeps the entire previous policy active, even when the replacement also removed
+a credential. For example, combining a removal with a new agent whose
+credential is missing refuses the whole reload. The removed identity can still
+authenticate under the old generation. Do not count an edit or SIGHUP delivery
+as revocation: validate and apply the removal alone, check the successful
+acknowledgement and confirm denial with an authorized verification procedure.
+If that cannot be established, stop serving the affected deployment through
+the operator's existing service controls until access is verified. Do not
+partially apply an invalid roster. Already-started requests retain their original
+configuration, including after successful removal.
+
+Names of static agents are application identities and audit labels, not
+verified human subjects. Keep a name for credential rotation by the same
+principal; do not reuse it to represent another human or runtime. The name
+participates in write attribution and receipt identity. Replacing a person
+requires distinct application identity and a reviewed operator policy.
+
+An independently applied revocation authority (e.g. a durable deny decision
+that remains effective during an unrelated roster validation failure), stable
+subject namespaces, and authenticated IdP-based lifecycle integration are
+separate design work, not a feature of this static pilot. A production design
+must define how revocations are authenticated, persisted, audited, synchronized
+and recovered, and how already-started requests are treated. Acceptance must
+include refusal of an invalid mixed update without restoring revoked access,
+process restart, concurrent requests, subject reassignment and credential
+rotation. Do not claim these properties for the current process-local counters.
 
 ## Create, back up, restore and retire a space
 
