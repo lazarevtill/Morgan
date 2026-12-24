@@ -161,3 +161,27 @@ def test_state_is_fenced_between_independent_connections(tmp_path: Path) -> None
         assert two.verify(expected=retained).record_ids == {"record-a"}
         second = two.append(decision("two", "record-b"), expected=retained).next_anchor
         assert one.verify(expected=second).record_ids == {"record-a", "record-b"}
+
+
+def test_fence_blocks_reentry_and_an_independent_authority_writer(tmp_path: Path) -> None:
+    path = tmp_path / "authority.db"
+    with (
+        closing(WithdrawalAuthority.enroll(path, initial=START)) as first,
+        closing(WithdrawalAuthority(path, SCOPE)) as second,
+    ):
+        # A short wait budget on the synthetic second connection demonstrates
+        # BEGIN IMMEDIATE serialization without a timing-sensitive thread test.
+        second._conn.execute("PRAGMA busy_timeout=20")
+        with first.hold(expected=START) as state:
+            assert state.record_ids == frozenset()
+            with pytest.raises(WithdrawalConflict):
+                first.append(decision("one"), expected=START)
+            with pytest.raises(WithdrawalConflict), first.hold(expected=START):
+                pass
+            with pytest.raises(WithdrawalConflict):
+                second.append(decision("one"), expected=START)
+            assert first.verify(expected=START) == state
+        retained = second.append(decision("one"), expected=START).next_anchor
+        assert first.verify(expected=retained).record_ids == {"record-a"}
+        with pytest.raises(WithdrawalConflict), first.hold(expected=START):
+            pass

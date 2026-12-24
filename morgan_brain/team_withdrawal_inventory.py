@@ -1,15 +1,16 @@
 """Internal, read-only withdrawal preview over a coherent team DB snapshot.
 
-No gate, provider, content response, command or restore operation uses this
-module. The result is private metadata, never a serving authorization or a
+No ordinary serving gate, provider, content response, command or restore
+operation uses this module. The private fenced exact-read experiment reuses its
+snapshot inventory helper. The result is private metadata, never a serving authorization or a
 lease. A later implementation must fence publication/read/model/restore.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
-from contextlib import closing
+from collections.abc import Iterator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -130,24 +131,35 @@ async def _facts(conn: sqlite3.Connection, project: str) -> list[TemporalFact]:
     return records
 
 
-async def _read_inventory(
-    path: Path, space: str, expected: WithdrawalAnchor
-) -> DependencyInventory:
+@contextmanager
+def _open_source(path: Path) -> Iterator[sqlite3.Connection]:
     with closing(sqlite3.connect(readonly_uri(path), uri=True, timeout=0.1)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only=ON")
         conn.execute("PRAGMA trusted_schema=OFF")
-        with read_transaction(conn):
-            _validate_snapshot(conn, space, expected)
-            events, facts = _counts(conn, space)
-            return DependencyInventory(
-                expected.scope,
-                space,
-                _events(conn, space),
-                await _facts(conn, space),
-                events,
-                facts,
-            )
+        yield conn
+
+
+async def _inventory(
+    conn: sqlite3.Connection, space: str, expected: WithdrawalAnchor
+) -> DependencyInventory:
+    if not conn.in_transaction:
+        raise WithdrawalConflict("Inventory requires a source read transaction.")
+    _validate_snapshot(conn, space, expected)
+    events, facts = _counts(conn, space)
+    return DependencyInventory(
+        expected.scope, space, _events(conn, space), await _facts(conn, space), events, facts
+    )
+
+
+async def _read_inventory(
+    path: Path, space: str, expected: WithdrawalAnchor
+) -> DependencyInventory:
+    with (
+        _open_source(path) as conn,
+        read_transaction(conn),
+    ):
+        return await _inventory(conn, space, expected)
 
 
 async def inspect_policy(

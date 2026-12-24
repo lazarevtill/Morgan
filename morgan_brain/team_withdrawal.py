@@ -11,6 +11,8 @@ import json
 import os
 import sqlite3
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -153,6 +155,7 @@ class WithdrawalAuthority:
     def __init__(self, path: Path, scope: WithdrawalScope) -> None:
         self._scope = WithdrawalScope.model_validate(scope)
         self._path = path
+        self._fenced = False
         try:
             _existing(path)
             info = path.stat()
@@ -204,7 +207,31 @@ class WithdrawalAuthority:
         return cls(path, initial.scope)
 
     def close(self) -> None:
+        if self._fenced:
+            raise WithdrawalConflict("Withdrawal authority fence is held.")
         self._conn.close()
+
+    @contextmanager
+    def hold(self, *, expected: WithdrawalAnchor) -> Iterator[WithdrawalState]:
+        """Serialize a short, local SQLite-only operation against authority appends.
+
+        Not an external-response lease. No provider, network or real asynchronous
+        I/O may execute inside this context; keep ordinary service integration off.
+        """
+        if self._fenced or self._conn.in_transaction:
+            raise WithdrawalConflict("Withdrawal authority fence is held.")
+        try:
+            with write_transaction(self._conn):
+                self._fenced = True
+                try:
+                    state = self.verify(expected=expected)
+                    yield state
+                    if self.verify(expected=expected) != state:
+                        raise WithdrawalConflict("Withdrawal authority changed inside fence.")
+                finally:
+                    self._fenced = False
+        except sqlite3.Error:
+            raise WithdrawalConflict("Withdrawal authority fence unavailable.") from None
 
     def _verify_schema(self) -> None:
         _existing(self._path)
@@ -270,6 +297,8 @@ class WithdrawalAuthority:
         self, decision: WithdrawalDecision, *, expected: WithdrawalAnchor
     ) -> WithdrawalAppend:
         """Exact replay may reconcile the immediately preceding unacknowledged append."""
+        if self._fenced:
+            raise WithdrawalConflict("Withdrawal authority fence is held.")
         try:
             decision = WithdrawalDecision.model_validate(decision)
             expected = WithdrawalAnchor.model_validate(expected)

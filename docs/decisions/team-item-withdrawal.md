@@ -273,3 +273,63 @@ its tests pass. Older policy-retained content snapshots that lack required
 withdrawal identities deliberately block this preliminary preview; an eventual
 recovery implementation needs a retained dependency/identity ledger and
 reviewed reconciliation before serving. No partial response filter is enabled.
+
+### Private fenced exact-read experiment (staged)
+
+`WithdrawalAuthority.hold` serializes one short trusted local operation with
+other authority appends using SQLite's write transaction and the independently
+retained anchor. The operation cannot reenter append/hold on the same object;
+its entry and exit both verify the scoped chain. No provider or real asynchronous
+I/O is permitted inside the authority lock. The new internal
+`team_withdrawal_fence.local_exact_read` takes a bounded exact-ID request from a
+local trusted caller, not an agent token or public HTTP route. It holds that
+authority fence, reads and validates the complete source inventory and declared
+closure in one read-only SQLite snapshot, refuses a request if any selected
+record is missing or withheld (same refusal for both), and only then invokes
+the existing evidence-only MemoryGate and ScopedEvidenceReader on that same
+snapshot. It checks result cross-references before returning. This is a private
+all-or-nothing exact read, not a filtered ordinary response, and it does not
+return a partial set in a mixed allowed/withheld request.
+
+The experiment detects an overlapping source commit through the connection's
+`PRAGMA data_version` before/after the read transaction and detects the
+current real restore implementation's same-directory file replacement through
+the source inode and verified scope after the read. Current
+`snapshot.restore` replaces the database file and does not maintain an
+independent monotonically increasing restore generation; the restored content
+DB can carry an older erasure generation. Neither a read transaction nor a
+connection-local change counter establishes a durable restore epoch. An
+ordinary writer or restore not bound to the authority can still begin after
+the final source check. This local experiment cannot fence future changes or
+external response serialization. The authority lock is not a serving lease and
+the result must never be treated as one. To acknowledge a real withdrawal,
+coordinate all serving and restore processes with a shared admission/operation
+fence (or stop/quiesce them until an independently verified policy is installed).
+The ordinary team service deliberately does not call this experiment.
+
+Executable synthetic evidence: current and historical withdrawn source, revision
+and declared derivative/fact IDs and mixed requests refuse before the existing
+exact reader materializes results; allowed unrelated evidence remains readable;
+stale authority refuses before source path access. Reentrant and separate
+authority writer attempts refuse while held, then an append succeeds after
+release. A normal synthetic source commit and the actual
+`snapshot.restore` to a matching older SQLite copy during a local read both
+cause it to refuse rather than return materialized content. No provider is
+called, no production note is read, and no deletion or normal behavior change
+is introduced.
+
+#### Integration acceptance matrix (not enabled)
+
+| Live call path | What remains mandatory before enabling |
+| --- | --- |
+| Team HTTP `_TeamRoutes.handle` and `TeamMemory.evidence`; SDK/MCP exact reads and CLI | Authenticate the caller and current grant, bind the policy scope, and integrate the same gate-level pre-materialization decision with a shared response/fencing protocol. Ordinary exact evidence currently returns inactive versions. Private experiment alone does not guard those routes. |
+| `TeamMemory.recall`, `_recall_notes`, `MemoryModule._recall_once`, `RevisionResolver.ranked_candidates` | Intersect complete affected closure before FTS/KNN/entity/floor/limits, preserve suppression of old family members and filter facts with affected support, then fence model reranking and final response. Do not pass withdrawn text into provider inputs. |
+| `TeamMemory.remember`, `_delivered`, `MemoryGate.store`, `MemoryModule` prepared-store/evidence basis | Separate exact internal retry reconciliation from caller disclosure; reject affected revision parents/declared sources before embeddings or writes; atomically bind closure, dependency index, grant and authority through publication/receipt. Do not let an exact retry or restore recreate active content. |
+| `TeamArtifact.resolve_artifact`, MCP artifact inspection, Slack output/export and future transfer | Use a single authorized source observation, not separate uncoordinated exact reads; withhold declared transitive descendants and references, and ensure no stale or already materialized content crosses the response/transport boundary. Previously disclosed copies and undeclared prose remain outside the guarantee. |
+| Fact support, consolidation and personal-memory entrypoints against team DB | Guard exact facts, supported facts, history/promotion and direct getters across the same team policy, or prohibit unsupported surfaces before data access. The team's separate database identity alone does not make personal/uncoordinated access safe. |
+| `team_operator.restore` / `snapshot.restore`, deployment reload, creation and retirement | Require independently retained current withdrawal authority and complete recovery of known identity/dependency exclusions; use a durable independent generation/fence, reject old/lost authority, prevent live restore races and re-run admission before resuming. Current content-only snapshot restore and ordinary operator commands do not implement this. |
+
+This stages a tested local exact-evidence boundary, not an integrated feature.
+No serving configuration is exposed; the release remains blocked by the full
+matrix above and the independent enrollment/retention, migration/backfill,
+performance and complete cross-surface acceptance gates.

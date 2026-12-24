@@ -256,3 +256,137 @@ async def test_invalid_selection_denies_before_content_and_no_model_work(
     monkeypatch.setattr(FakeEmbedder, "embed", must_not_embed)
     current = await adapter.inspect_policy(team.storage, "platform", team.authority, team.initial)
     assert current.closure.affected_ids == ()
+
+
+async def test_fenced_exact_read_all_or_nothing_and_historical(
+    team: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from morgan_brain import team_withdrawal_fence as fenced
+
+    corrected = note("corrected", "Fictional new statement").model_copy(
+        update={"revises_event_ids": ["source"]}
+    )
+    await team.gate.store(corrected)
+    retained = team.decide("source", team.initial)
+
+    async def no_model(*args: object) -> list[float]:
+        raise AssertionError("A private exact read must not embed")
+
+    monkeypatch.setattr(FakeEmbedder, "embed", no_model)
+    allowed = await fenced.local_exact_read(
+        team.storage,
+        fenced.LocalExactRead("platform", ("unrelated",), NOW),
+        team.authority,
+        retained,
+    )
+    assert [row.id for row in allowed.records] == ["unrelated"]
+    before = team.conn.total_changes
+
+    async def forbidden(*args: object) -> None:
+        raise AssertionError("Refused exact evidence must not materialize")
+
+    monkeypatch.setattr(fenced, "_materialize", forbidden)
+    for ids in (
+        ("source",),
+        ("corrected",),
+        ("derived",),
+        ("fact",),
+        ("unrelated", "source"),
+        ("unknown",),
+        ("unrelated", "unknown"),
+    ):
+        with pytest.raises(WithdrawalConflict, match="Exact evidence unavailable"):
+            await fenced.local_exact_read(
+                team.storage,
+                fenced.LocalExactRead("platform", ids, NOW),
+                team.authority,
+                retained,
+            )
+    assert team.conn.total_changes == before
+
+
+async def test_fenced_authority_denial_precedes_source_access(
+    team: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from morgan_brain import team_withdrawal_fence as fenced
+
+    team.decide("source", team.initial)
+
+    def forbidden(*args: object) -> None:
+        raise AssertionError("Stale authority must never consult content")
+
+    monkeypatch.setattr(fenced, "_verified_path", forbidden)
+    with pytest.raises(WithdrawalConflict, match="anchor differs"):
+        await fenced.local_exact_read(
+            team.storage,
+            fenced.LocalExactRead("platform", ("unrelated",)),
+            team.authority,
+            team.initial,
+        )
+
+
+async def test_fenced_read_refuses_concurrent_source_commit(
+    team: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from morgan_brain import team_withdrawal_fence as fenced
+    from morgan_brain.memory.gate import EvidenceResult
+
+    original = fenced._materialize
+
+    async def commit_after_read(
+        conn: sqlite3.Connection, request: fenced.LocalExactRead, selected: tuple[str, ...]
+    ) -> EvidenceResult:
+        result = await original(conn, request, selected)
+        await team.gate.store(note("later"))
+        return result
+
+    monkeypatch.setattr(fenced, "_materialize", commit_after_read)
+    with pytest.raises(WithdrawalConflict, match="source changed"):
+        await fenced.local_exact_read(
+            team.storage,
+            fenced.LocalExactRead("platform", ("unrelated",)),
+            team.authority,
+            team.initial,
+        )
+
+
+async def test_fenced_read_refuses_source_replacement_using_real_restore(
+    team: Fixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from morgan_brain import team_withdrawal_fence as fenced
+    from morgan_brain.memory import snapshot
+    from morgan_brain.memory.gate import EvidenceResult
+
+    copies = tmp_path / "copies"
+    copies.mkdir(mode=0o700)
+    taken = snapshot.take(str(team.path), into=copies, reason="fixture", clock=lambda: NOW)
+    await team.gate.store(note("later"))
+    team.conn.close()
+    before = team.path.stat().st_ino
+    original = fenced._materialize
+    did_restore = False
+
+    async def restore_after_read(
+        conn: sqlite3.Connection, request: fenced.LocalExactRead, selected: tuple[str, ...]
+    ) -> EvidenceResult:
+        nonlocal did_restore
+        result = await original(conn, request, selected)
+        previous_mask = os.umask(0o077)
+        try:
+            snapshot.restore(str(team.path), source=taken.path, into=copies, clock=lambda: NOW)
+        finally:
+            os.umask(previous_mask)
+        did_restore = True
+        return result
+
+    monkeypatch.setattr(fenced, "_materialize", restore_after_read)
+    with pytest.raises(WithdrawalConflict):
+        await fenced.local_exact_read(
+            team.storage,
+            fenced.LocalExactRead("platform", ("unrelated",)),
+            team.authority,
+            team.initial,
+        )
+    assert did_restore
+    assert team.path.stat().st_ino != before
+    assert team.authority.verify(expected=team.initial).record_ids == frozenset()
