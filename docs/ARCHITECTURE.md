@@ -63,7 +63,8 @@ that an answer is true or that all relevant evidence was retrieved.
 
 ## Recall
 
-1. The query is embedded. Vector search returns its top 2k over eligible records in the
+1. The query is embedded, behind the prefix `Settings.query_prefix` gives, if any. Stored
+   memories never carry it. Vector search returns its top 2k over eligible records in the
    project, or every project with `all_projects`. Explicit revision/effective-time eligibility
    applies inside ranked SQL before candidate limits; no entity-based pool narrows the scope.
 2. With `MORGAN_RECALL_FLOOR_MARGIN` set, the floor judges the vector hits alone
@@ -164,8 +165,9 @@ Preparation records the source/fact basis; application revalidates it under the 
 A correction, conflicting update or forget invalidates stale proposals. See the
 [preparation-basis contract](decisions/0012-consolidation-preparation-basis.md).
 
-The 50 most recently recorded eligible episodics, read without an embedding call, minus those
-current facts already cover → the model proposes
+50 eligible episodics, read without an embedding call: those no fact cites first, then the cited
+ones, each group most recently recorded first → at most 30 of them, explicit revisions before the
+rest, minus those current facts already cover → the model proposes
 fact operations as JSON validated against `FactOpBatch` → applied through the gate, in one
 write transaction that re-reads the current facts first, so two runs at once see each other's
 result. UPDATE closes the old interval and opens a new one (`valid_to`, `superseded_by`);

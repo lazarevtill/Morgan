@@ -49,13 +49,18 @@ The team pilot supports [exact evidence and structured capture, distill and hand
 This links source identities and verifies bounded lineage without granting execution authority.
 Independent protected audit and live ensemble integration remain unverified.
 
+The [December comparison](measurements/2026-12-retrieval-quality.md) measured three
+1,024-wide models on the same probes and on public English and Russian questions. The former
+default, `mxbai-embed-large`, misses this suite's own recall bar; `qwen3-embedding:0.6b` meets
+it and is the default now. It also records what was tried and not adopted.
+
 ## Current limitations
 
 | Area | Limit and practical consequence |
 | --- | --- |
 | Ranking | Fusion has no recency term; implicit corrections can leave stale answers ranked first. A bounded recency preference [cost more than it recovered](measurements/2026-12-23-recency-preference.md). |
 | Multi-hop | Recall returns records; it does not combine them into a supported answer. |
-| Consolidation | Reads the 50 most recently recorded eligible sources. An older source no run has covered is not reached while 50 newer ones exist. |
+| Consolidation | Reads 50 eligible sources a run, the most recently recorded no fact cites first. Sources that never yield a fact keep their place and can hide older ones. One unsupported operation refuses the whole run; `qwen2.5:7b` cited an unknown ID in [2 of 4 runs](measurements/2026-12-retrieval-quality.md#with-a-live-chat-model). |
 | Native answers | Citation and schema checks do not prove entailment. Strict mode is experimental and disabled by default. |
 | Embedding changes | A database retains its fingerprinted model/width until `morgan reembed` is run. Nothing re-embeds on its own. |
 | Import canary | Periodic checks can miss a transient wrong vector; replay does not repair suspect stored vectors. |

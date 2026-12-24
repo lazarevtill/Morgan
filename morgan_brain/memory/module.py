@@ -193,6 +193,7 @@ class MemoryModule:
         entities: EntityIndex,
         episodics: EpisodicStore,
         floor_margin: float | None = None,
+        query_prefix: str = "",
     ) -> None:
         # store() and forget() are each one transaction on the episodic store's connection. An
         # index on any other connection would commit on its own, outside that transaction, and
@@ -219,6 +220,7 @@ class MemoryModule:
         self._entities = entities
         self._episodics = episodics
         self._floor_margin = floor_margin
+        self._query_prefix = query_prefix
 
     @property
     def _conn(self) -> sqlite3.Connection:
@@ -578,7 +580,7 @@ class MemoryModule:
             raise RuntimeError("no embedding model is configured")
         started = time.monotonic()
         try:
-            return await self._embedder.embed(query.text)
+            return await self._embedder.embed(self._query_prefix + query.text)
         except Exception as exc:
             outcome: EmbedOutcome = "error"
             if isinstance(exc, ProviderRefused):
@@ -686,10 +688,14 @@ class MemoryModule:
         )
 
     def newest_consolidation_sources(self, *, user_id: str, project: str) -> list[str]:
-        """The newest ``MAX_SOURCE_INPUTS`` sources ``_source_basis`` accepts, newest first.
+        """Up to ``MAX_SOURCE_INPUTS`` sources ``_source_basis`` accepts: the newest no fact cites,
+        then the newest cited ones, so a run reaches what earlier runs left over.
 
-        Newest by when Morgan recorded them, an event without that time by its own. A conflicted
-        source is skipped after the read, so it takes no place from an eligible older one."""
+        Newest by when Morgan recorded them, an event without that time by its own. A closed
+        fact's source counts as cited: it stated what was since replaced. A conflicted source is
+        skipped after the read, so it takes no place from an eligible older one."""
+        # shortcut: a memory no fact was drawn from stays ahead of older ones, so 50 of them hide
+        # the backlog; record a per-project cursor if that is ever measured.
         with read_transaction(self._conn):
             resolver = RevisionResolver(self._episodics, conn=self._conn, at=self._clock())
             candidates = resolver.ranked_candidates(user_id=user_id, project=project)
@@ -702,9 +708,11 @@ class MemoryModule:
                 "morgan_effective_us(created_at) DESC, id DESC",
                 (json.dumps(ids),),
             )
+            cited = self._temporal.cited_event_ids(user_id=user_id, project=project)
+            ordered = sorted((row["id"] for row in rows), key=lambda source: source in cited)
             eligible = (
                 event.id
-                for event in (self._episodics.get(row["id"]) for row in rows)
+                for event in (self._episodics.get(source) for source in ordered)
                 if event is not None and not resolver.family(event).conflicted
             )
             return list(islice(eligible, MAX_SOURCE_INPUTS))

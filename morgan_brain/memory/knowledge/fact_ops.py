@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import builtins
 from enum import Enum
+from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class FactOpKind(str, Enum):
@@ -21,8 +22,15 @@ class FactOpKind(str, Enum):
     NOOP = "NOOP"
 
 
+def _require_supports(schema: dict[str, Any]) -> None:
+    """A small model omits an optional field, and an operation without supports is refused."""
+    schema["required"].append("support_event_ids")
+
+
 class FactOp(BaseModel):
     """A single fact operation proposed by the LLM."""
+
+    model_config = ConfigDict(json_schema_extra=_require_supports)
 
     op: FactOpKind
     subject: str

@@ -223,8 +223,10 @@ Python callers use the same arguments on `TeamMemoryClient` and
 
 The model is an OpenAI-compatible embedding server on loopback that the operator
 starts; `dimension` is its vector width. It receives every note and every
-authorized query, never a team token. Morgan adds no query or document prefix, so
-a model that requires them loses quality.
+authorized query, never a team token. Morgan puts the documented instruction before
+each query for Qwen3-Embedding 0.6B and 8B
+([measured](measurements/2026-12-retrieval-quality.md#the-query-instruction)) and adds
+no other query or document prefix, so another model that requires them loses quality.
 
 The measured choice is
 [`hotchpotch/bekko-embedding-v1-a8m`](https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/tree/c721113d59a1d91b447450324f51c4b3332c924a),

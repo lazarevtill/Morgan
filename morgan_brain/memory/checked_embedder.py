@@ -12,7 +12,8 @@ cold embedding host loads its model once, not twice.
 A space whose fingerprint is not recorded yet is not trusted for going first. The same request
 carries a sample of stored memories' texts, and the fingerprint is recorded only when their
 fresh vectors match the stored ones; a space with no stored rows records it directly, since
-there is nothing yet to be wrong about.
+there is nothing yet to be wrong about. A database with no space at all -- one waiting for
+``morgan migrate`` -- is held to the same sample, and records nothing.
 
 Once per process for a recorded fingerprint and tolerance at an endpoint/model, at module
 level: ``morgan-mcp`` builds a context per tool call, while the CLI checks once per command.
@@ -59,8 +60,12 @@ _ProofIdentity = tuple[str, str, int, int, bytes | None]
 _revoked_at: dict[_ProofIdentity, int] = {}
 _proof_stamps = count(1)
 
-#: The (endpoint, model) pairs this process has already reported as having no active space.
-_unregistered: set[tuple[str, str]] = set()
+#: The vec0 table of a database old enough to have no space recorded.
+_UNREGISTERED_TABLE = "vec_items"
+
+#: The (endpoint, model, database file)s with no active space whose stored sample this process
+#: has already checked, and reported.
+_unregistered: set[tuple[str, str, str]] = set()
 
 
 def _utcnow() -> datetime:
@@ -104,7 +109,7 @@ class CheckedEmbedder:
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:
         space = spaces.active(self._conn)
         if space is None:
-            if (self._url, self._model) in _unregistered:
+            if self._unregistered_key() in _unregistered:
                 return await self._inner.embed_batch(texts)
         elif self._check_key(space) in _checked:
             return await self._proven_call(space, texts)
@@ -187,6 +192,10 @@ class CheckedEmbedder:
             space.fingerprint,
         )
 
+    def _unregistered_key(self) -> tuple[str, str, str]:
+        _, _, file = self._conn.execute("PRAGMA database_list").fetchone()
+        return (self._url, self._model, file)
+
     def _check_key(self, space: spaces.EmbeddingSpace) -> _CheckKey:
         return (*self._proof_identity(space), self._tolerance)
 
@@ -230,7 +239,7 @@ class CheckedEmbedder:
     async def _checked_first_call(
         self, space: spaces.EmbeddingSpace | None, texts: list[str], started: int
     ) -> list[list[float]]:
-        rows = self._sample_of(space) if space is not None and space.fingerprint is None else []
+        rows = self._sample_of(space) if space is None or space.fingerprint is None else []
         inputs = [*texts, *(text for text, _ in rows), *fingerprint.STRINGS]
         answered = await self._inner.embed_batch(inputs)
         if len(answered) != len(inputs):
@@ -245,14 +254,25 @@ class CheckedEmbedder:
         if space is None:
             # Opening a writable database registers its space; one waiting for `morgan
             # migrate` has none until it runs. It is read-only until then, and recall must
-            # keep working on it, unchecked as before.
+            # keep working on it -- for the model that wrote its vectors.
+            cosines = self._row_cosines(rows, fresh_rows)
+            failed = len(cosines) - self._passing(cosines)
+            if failed:
+                raise EmbeddingSpaceMismatch.unregistered_rows(
+                    setting=self._setting,
+                    min_cosine=min(cosines),
+                    tolerance=self._tolerance,
+                    failed=failed,
+                    compared=len(cosines),
+                )
             log.warning(
                 "embedding-space.none-registered",
                 endpoint=self._url,
                 model=self._model,
-                hint="run `morgan migrate`; embeddings are unchecked until a space is registered",
+                sampled_rows=len(rows),
+                hint="run `morgan migrate`; only a sample is checked until a space is registered",
             )
-            _unregistered.add((self._url, self._model))
+            _unregistered.add(self._unregistered_key())
             return own
 
         self._require_answers(space, answered)
@@ -264,11 +284,10 @@ class CheckedEmbedder:
         self._cache_proof(initial, space, started)
         return own
 
-    def _sample_of(self, space: spaces.EmbeddingSpace) -> list[tuple[str, list[float]]]:
+    def _sample_of(self, space: spaces.EmbeddingSpace | None) -> list[tuple[str, list[float]]]:
         if self._sample is None:
-            return vectors.stored_sample(
-                self._conn, table_name=space.table_name, n=self._sample_rows
-            )
+            table = _UNREGISTERED_TABLE if space is None else space.table_name
+            return vectors.stored_sample(self._conn, table_name=table, n=self._sample_rows)
         return self._sample(self._sample_rows)[: self._sample_rows]
 
     def _require_answers(
@@ -336,6 +355,15 @@ class CheckedEmbedder:
                 compared=len(comparison.per_string),
             )
 
+    @staticmethod
+    def _row_cosines(
+        rows: list[tuple[str, list[float]]], fresh_rows: list[list[float]]
+    ) -> list[float]:
+        return [
+            fingerprint.cosine(fresh, stored)
+            for fresh, (_, stored) in zip(fresh_rows, rows, strict=True)
+        ]
+
     def _passing(self, cosines: list[float]) -> int:
         """How many reach the tolerance. Counted as passes, never as `c < tolerance` failures,
         so a cosine that is not a number counts as a failure."""
@@ -359,10 +387,7 @@ class CheckedEmbedder:
         awaited its model; compare with that winning fingerprint instead of replacing it.
         No lock is held across the await.
         """
-        cosines = [
-            fingerprint.cosine(fresh, stored)
-            for fresh, (_, stored) in zip(fresh_rows, rows, strict=True)
-        ]
+        cosines = self._row_cosines(rows, fresh_rows)
         min_cosine = min(cosines) if cosines else None
         failed = len(cosines) - self._passing(cosines)
         if failed:

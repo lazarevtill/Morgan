@@ -20,6 +20,17 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 DEFAULT_IMPORT_CANARY_EVERY = 50
 
 
+#: What a retrieval model's documentation puts before a question, and never before a stored text,
+#: by a part of the model's name with ":" read as "-". Only models measured to gain from theirs
+#: are listed: of the held-out LoCoMo answers, Qwen3-Embedding finds 0.72 in its first 8 with it
+#: and 0.69 without at 0.6B, 0.69 and 0.66 at 8B. mxbai-embed-large gains nothing, and the 4B
+#: is unmeasured (docs/measurements/2026-12-retrieval-quality.md).
+_QUERY_PREFIXES = dict.fromkeys(
+    ("qwen3-embedding-0.6b", "qwen3-embedding-8b"),
+    "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:",
+)
+
+
 def default_data_dir() -> str:
     """Where the one database lives when ``MORGAN_DATA_DIR`` is not set.
 
@@ -120,7 +131,9 @@ class Settings(BaseSettings):
             raise ValueError("Strict context budget must exceed output and safety reserves")
         return self
 
-    embedding_model: str = "mxbai-embed-large"
+    #: Finds English and Russian memories (``docs/measurements/2026-12-retrieval-quality.md``).
+    #: A database keeps the model that wrote it: another one is refused until `morgan reembed`.
+    embedding_model: str = "qwen3-embedding:0.6b"
     #: Where embeddings are requested. Empty means the chat endpoint above serves both,
     #: which is the common single-server case. Set it when the chat server has embeddings
     #: disabled: llama-server loads one model per process, so an embedding model is a
@@ -219,6 +232,10 @@ class Settings(BaseSettings):
     #: spread evenly across the active space's table. 180 is enough to notice a server that
     #: answered a handful of rows wrong without re-embedding the whole archive on every run.
     vector_audit_sample_rows: int = Field(default=180, gt=0)
+    #: What is put before a recall's question when it is embedded; stored memories are embedded
+    #: as written, so changing it re-embeds nothing. ``None`` leaves the choice to
+    #: ``query_prefix``, and an empty value sends the question alone.
+    embedding_query_prefix: str | None = None
     #: "provider" → call the configured embedding endpoint. "hash" → a deterministic sha256
     #: stub, whose vectors mean nothing: for tests. "none" → no model: memories are stored
     #: without a vector and found by their words, until ``morgan reembed`` adds the vectors.
@@ -258,6 +275,18 @@ class Settings(BaseSettings):
 
     #: Filled by settings_for(); private, so no MORGAN_ variable can set what doctor reports.
     _env_files_read: list[EnvFileRead] = PrivateAttr(default_factory=list)
+
+    @property
+    def query_prefix(self) -> str:
+        """The prefix in effect: the owner's, else the embedding model's from ``_QUERY_PREFIXES``.
+        The other backends ask no model and get none. Neither does a configured relevance floor:
+        it was fitted on questions sent without one, and a prefix moves the margins it judges."""
+        if self.embedding_query_prefix is not None:
+            return self.embedding_query_prefix
+        if self.embedding_backend != "provider" or self.recall_floor_margin is not None:
+            return ""
+        model = self.embedding_model.lower().replace(":", "-")
+        return next((prefix for name, prefix in _QUERY_PREFIXES.items() if name in model), "")
 
     @property
     def env_files_read(self) -> list[EnvFileRead]:
