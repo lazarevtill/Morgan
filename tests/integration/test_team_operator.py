@@ -218,3 +218,22 @@ def test_first_exact_read_of_offline_provisioned_space_is_empty(team: Deployment
         conn.execute("CREATE TABLE memories (id TEXT NOT NULL)")
         conn.commit()
     assert team.call("evidence", "sales", ids=["unknown"]) == REFUSED
+
+
+def test_only_the_operators_check_scans_the_whole_database(
+    team: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+    connect = sqlite3.connect
+
+    def traced(*args: Any, **options: Any) -> sqlite3.Connection:
+        conn = connect(*args, **options)
+        conn.set_trace_callback(ran.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    status, found = team.call("evidence", ids=["unknown"])
+    assert (status, found["missing_ids"]) == (200, ["unknown"])
+    assert ran and "PRAGMA quick_check" not in ran
+    team.operator("check")
+    assert "PRAGMA quick_check" in ran
