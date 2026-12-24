@@ -1,50 +1,95 @@
 # Static team-identity capacity, 24 December 2026
 
-Implementation basis: main `f47bb73b2281cdc2e5527f89d4f9427a12d9c1fe`
-plus the roster/config change in this PR. Disposable synthetic identities and
-SQLite storage only, local cloud AMD EPYC, Python 3.12. No private dataset,
+Implementation merge base: main
+`f47bb73b2281cdc2e5527f89d4f9427a12d9c1fe` (not a measured candidate).
+Disposable synthetic identities and SQLite storage only. No private dataset,
 external model, identity provider or shared account.
 
-## Historical measurements
+## Exact measured reproduction
+
+All three isolated timed tests were rerun against published #147 head
+[`f8c0ed92d60ff8a70292619fdc0d490ebdfa3dd8`](https://github.com/lazarevtill/Morgan/tree/f8c0ed92d60ff8a70292619fdc0d490ebdfa3dd8),
+tree `ccda8467b588ab13c924a5ef9dcb3ec6cc7a2458`. The local checkout was
+reconstructed from the preceding verified tree and two changed remote blobs;
+the computed full tree matched the published tree. The tested file was
+`tests/integration/test_team_enterprise_config.py`, blob
+`6a1babccb47b43710b18d564575e513f183bbcd4`. These are pre-documentation-change
+revisions, so recording the results does not imply executing an unrun later
+integrated tree.
 
 The integration test expands an already populated instance to 10,000 distinct
 static credentials, 2,048 configured spaces and 249,928 grant applications:
 9,997 members × 25 inherited grants, plus three direct grants. It verifies
 every inherited member's authorized catalog over ASGI HTTP (9,997 requests).
 The process is rebuilt over the same database after rotation and revocation.
+The separate CLI test starts a real local service; the reference lookup test
+checks identity/grant parity for 1,000 existing fixture credentials.
 
-| Measurement | Result |
+| Measurement | Exact rerun result |
 | --- | ---: |
-| Reload, large roster | 732 ms |
-| All 9,997 inherited catalog calls, elapsed | 1,376 ms |
-| Fresh configuration/service instance | 678 ms |
-| Whole single-test pytest process peak RSS | 220,900 KiB |
-| Actual CLI service subprocess startup, separate run | 1,047 ms |
-| Generated configuration file | 938,264 bytes |
-| Reference full credential scan, median / p95 | 515.70 / 599.64 µs |
-| Indexed principal lookup, median / p95 | 2.77 / 4.15 µs |
-
-The last two measurements used 1,000 existing fixture credentials against the
-same roster and checked identity/grant parity for every lookup. This is the
-original per-credential comparison loop versus the new lookup, not an HTTP
-load test. The integration suite includes the reference parity test.
+| Reload, large roster | 628.8 ms |
+| All 9,997 inherited catalog calls, elapsed | 1,544.3 ms |
+| Fresh configuration/service instance | 804.7 ms |
+| Whole single-test pytest process peak RSS | 222,124 KiB |
+| Actual CLI service subprocess startup, separate run | 1,039.3 ms |
+| Generated configuration file | 938,310 bytes |
+| Reference full credential scan, median / p95 | 520.56 / 648.02 µs |
+| Indexed principal lookup, median / p95 | 2.84 / 5.47 µs |
 
 The RSS is process high-water including test Python data, application and
-temporary database overhead; not per-agent allocation. These timings are
-single-run observations, not a throughput or tail-latency SLA. The table records
-the earlier measurement run, not a claim that rerunning on any host yields
-those exact values. The reproduction below now emits every corresponding metric.
+temporary database overhead; not per-agent allocation. Lookup timings compare
+the original per-credential loop against the indexed lookup, not HTTP load.
+The configuration size can vary with the temporary storage path. These are
+single-host observations, not throughput or tail-latency SLAs.
 
-### Reproduction check
+### Captured metric receipt
 
-A fresh Linux/Python 3.12 synthetic check of the same implementation with
-the measurement-output changes below passed all three timed tests. It produced
-reload 678.0 ms, catalog total 1,400.5 ms, fresh instance 580.1 ms,
-CLI startup 774.3 ms, configuration 938,310 bytes, process peak 231,256 KiB,
-reference scan median/p95 518.30/1,032.73 µs, and indexed lookup median/p95
-3.19/65.02 µs. Configuration bytes can vary with the temporary storage path.
-The higher p95s illustrate host/run variation; neither run establishes a
-production latency bound.
+The three commands in [Reproduce](#reproduce) ran in separate Python processes
+on Linux/x86_64, AMD EPYC 9V45, Python 3.12.16, pytest 9.2.0. The following is
+the retained metric-only output (exact metric lines; CPU metadata label
+normalized; unrelated diagnostics and transient fixture logs excluded),
+with exit statuses and revision metadata.
+Complete per-command stdout/stderr were retained locally, not committed.
+Metric receipt SHA-256: `e2cbdd0b7f84a06390ddbc3c603bddc74fdc99b91a89264723c64a4fbcc31075`.
+
+```text
+published_head=f8c0ed92d60ff8a70292619fdc0d490ebdfa3dd8
+local_reconstructed_tree=ccda8467b588ab13c924a5ef9dcb3ec6cc7a2458
+test_blob=6a1babccb47b43710b18d564575e513f183bbcd4
+python=3.12.16
+pytest=9.2.0
+platform=Linux/x86_64
+cpu_model=AMD EPYC 9V45 96-Core Processor
+roster_exit=0
+cli_exit=0
+lookup_exit=0
+roster=10000 spaces=2048 reload_ms=628.8 catalog_total_ms=1544.3 config_bytes=938310
+cold_open_ms=804.7
+1 passed in 4.51s
+peak_rss_kib=222124
+cli_start_ms=1039.3
+1 passed in 2.44s
+scan_median_us=520.56 scan_p95_us=648.02 indexed_median_us=2.84 indexed_p95_us=5.47
+1 passed in 1.87s
+```
+
+### Earlier observations (not current acceptance evidence)
+
+The earlier historical table in this report did not retain a revision-pinned
+raw measurement receipt, so its numbers are not presented as verified
+measurements. A later three-test reproduction with executable inputs
+equivalent to the published
+[`83ca4400c67022febd80601fde509221e6be2c91`](https://github.com/lazarevtill/Morgan/tree/83ca4400c67022febd80601fde509221e6be2c91)
+(tree `88adfbdf591408e4eaa5ceed2f41772f6a4fe794`, test blob
+`ac0254368d7e39f7db59738c63475a6cb36836d2`) was measured on the preceding
+local checkout plus that exact test-output change, before the final report
+text was committed. The recorded results were reload 678.0 ms, catalog total
+1,400.5 ms, fresh instance 580.1 ms, CLI startup 774.3 ms, configuration
+938,310 bytes, process peak 231,256 KiB, reference scan median/p95
+518.30/1,032.73 µs, indexed median/p95 3.19/65.02 µs. No standalone raw
+receipt of that run was retained; these are historical observations, not
+proof of an exact-tree execution. Timing variation between runs is not a
+production performance guarantee.
 
 ## Invariants exercised
 
@@ -100,10 +145,22 @@ agent/space pairs, with repeated applications still charged.
 A disposable CLI/HTTP run writes two revision-related notes using the original
 runtime, stops it, reads exact evidence JSON using the fixed runtime, stops
 it, and reads the same JSON using the original runtime again. The reader
-receives 128 spaces and is refused writes throughout. Measured process
-start-to-ready: original 422.5 ms, fixed 356.0 ms, original rollback
-356.0 ms (single warm-host run, synthetic data and keys, not a throughput
-or environment-portability guarantee). No migration or original data
+receives 128 spaces and is refused writes throughout. The historical local probe
+retained the following metric-only output, but did not emit the exact tree
+digest of its fixed checkout at measurement time. Treat its startup times as
+unanchored historical observations, not current measured acceptance:
+
+```text
+bytes=44470 agents=256 spaces=128 teams=8
+legacy startup_ms=422.5 exact_history=True
+repo startup_ms=356.0 exact_history=True
+legacy startup_ms=356.0 exact_history=True
+before-compat rejected fixture: True
+```
+
+The three-runtime probe below and the regression exercise the relevant
+compatibility behavior; neither establishes a throughput or
+environment-portability guarantee. No migration or original data
 replacement occurred. Earlier software cannot use a larger roster or an
 independent deny file and rollback must not revive revoked access.
 
