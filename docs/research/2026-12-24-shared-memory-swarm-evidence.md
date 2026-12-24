@@ -9,7 +9,8 @@ systems. The first acceptance scenarios are executed in the
 
 The [December swarm survey](https://awesome-agent-swarms.ai/) is a useful, selective
 review: 337 catalogue records from November, 329 distinct primary-source links,
-39 December sources (38 new and one revised work), and 122 coded comparison units in the December evidence matrix.
+39 December sources (38 new and one revised work), and 122 coded comparison units in the
+December evidence matrix.
 These are not independent studies or additive sample counts.
 The [method](https://github.com/ouroboros-agent/awesome-agent-swarms/blob/main/updates/2026-12-22/METHOD.md)
 and report explicitly distinguish matched controls, published reports and observations.
@@ -52,8 +53,8 @@ distinction between search candidates and exact current evidence.
 ## Next experiment (not executed)
 
 Use one approved workflow with independently scored, pre-frozen expected outputs and source
-identities. Keep the same eligible evidence set, task inputs, model version, aggregate per-task token/tool budgets across all agents,
-deadline, output format and scoring rule. Compare:
+identities. Keep the same eligible evidence set, task inputs, model version, aggregate per-task
+token/tool budgets across all agents, deadline, output format and scoring rule. Compare:
 
 | Agent count | Plain pinned Git/files and explicit handoff | Morgan scoped memory |
 | --- | --- | --- |
@@ -88,8 +89,9 @@ Do not interpret a wider shared retrieval result as authorization to expose anot
 
 The [measurement record](../measurements/2026-12-team-shared-memory-acceptance.md) also
 contains a reproducible metadata-only CoMemBench study on the pinned public annotations. It
-checks all 800 graph families and 8,975 corresponding context references and uses declared partition identifiers from 20 retrieval
-families in model-free Morgan scope checks. Notably, the v16-labeled standalone topology descriptors'
+checks all 800 graph families and 8,975 corresponding context references and uses declared
+partition identifiers from 20 retrieval families in model-free Morgan scope checks. Notably,
+the v16-labeled standalone topology descriptors'
 counts differ from the actual published workflow graph counts; the study uses the graph and
 context references, not the descriptors, as its source. The cause has not been established.
 
