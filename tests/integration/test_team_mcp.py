@@ -242,3 +242,21 @@ async def test_capture_distill_handoff_and_stale_lineage(
             other, "inspect_artifact", space="platform", memory_id=item["memory_id"]
         )
         assert "no such permission" in denied
+
+
+async def test_scoped_source_catalog_uses_real_mcp_transport(
+    team: tuple[str, dict[str, str]],
+) -> None:
+    origin, keys = team
+    async with connected(origin, MORGAN_TEAM_TOKEN=keys["local-demo"]) as session:
+        legacy = await call(session, "spaces")
+        assert "schema_version" not in legacy
+        catalog = await call(session, "spaces", include_sources=True)
+        assert catalog["schema_version"] == "morgan.team-catalog.v1"
+        assert catalog["spaces"] == [
+            {
+                **space,
+                "read_sources": ["notes"] if "read" in space["permissions"] else [],
+            }
+            for space in legacy["spaces"]
+        ]

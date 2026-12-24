@@ -147,6 +147,10 @@ class TeamMemoryClient:
             f"/{_space_id(space)}/decisions", {} if limit is None else {"limit": limit}
         )
 
+    def catalog(self) -> dict[str, object]:
+        """Discover authorized source classes without loading any source content."""
+        return self._request("/catalog", None)
+
     def spaces(self) -> dict[str, object]:
         """List the spaces this agent may use and what it may do in each."""
         return self._request("", None)
