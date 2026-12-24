@@ -171,7 +171,6 @@ Related contracts: [Team component boundary](team-memory-component-boundary.md),
 [Import preview](import-preview.md). This design does not modify any existing
 memory behavior or introduce destructive operations.
 
-
 ## Internal foundation (staged; no disclosure claim)
 
 `morgan_brain/team_withdrawal.py` is an isolated operator-private SQLite
@@ -202,3 +201,34 @@ is not wired to the CLI, HTTP, model, storage or retrieval. The dependency
 backfill, pre-ranking gate, fact/lineage suppression, operator orchestration,
 independent anchor persistence, write/read fencing and restore interlocks remain
 mandatory, unimplemented release gates. No deletion or erasure occurs.
+
+
+### Declared dependency foundation (staged)
+
+`morgan_brain/team_withdrawal_graph.py` implements a pure bounded preview over
+an explicitly supplied complete scoped inventory of existing raw `Memory`
+events and `TemporalFact` rows. It uses the existing typed artifact schema to
+read source IDs, explicit event revision parents/roots, and persisted fact
+support and supersession links. For each withdrawal root, it conservatively
+includes the complete revision family, linked fact versions and declared
+transitive dependants, recursively including each affected family's members.
+It rejects ambiguous identities, inconsistent family roots, missing or wrong
+kind references, cycles, malformed typed declarations, projected/truncated
+event metadata, unsupported facts without known intrinsic attribution, foreign
+scope, mismatched counts and inventory bounds (50,000 rows / 300,000 links).
+It never scans untyped prose for copied information or reconstructs history.
+
+The deterministic preview hash binds the sorted declared graph, deployment,
+immutable space incarnation, project, and exact requested/affected IDs.
+It is a private declaration digest, not a full content digest or an assertion
+that the inventory is complete or current. A future trusted storage adapter
+must provide the raw inventory and independent counts from a coherent
+operator-verified snapshot; the recorded identity and generation must be
+fenced against concurrent writes/restores. Episodic support fields that are
+not actually persisted are not silently treated as trustworthy lineage.
+The helper cannot infer unknown edges from missing inventory rows; its caller
+must establish completeness. Tests run against a synthetic persisted SQLite
+history and fact, a bounded large synthetic declaration graph and invalid
+inputs; no source bytes, indexes, records or ordinary recall are modified.
+There is no migration/backfill, authorization or disclosure policy integration
+yet. The complete serving and restore gates above remain open.

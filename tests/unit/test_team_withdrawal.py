@@ -73,9 +73,10 @@ def test_old_snapshot_and_missing_authority_refused_without_modifying_content(
     path = tmp_path / "authority.db"
     # Use a wholly independent synthetic content SQLite file; never open it through authority.
     content = tmp_path / "notes.db"
-    with closing(sqlite3.connect(content)) as conn, conn:
+    with closing(sqlite3.connect(content)) as conn:
         conn.execute("CREATE TABLE notes (id TEXT, text TEXT)")
         conn.execute("INSERT INTO notes VALUES (?,?)", ("record-a", "ordinary fictional notes"))
+        conn.commit()
     original = content.read_bytes()
     with closing(WithdrawalAuthority.enroll(path, initial=START)) as journal:
         first = journal.append(decision("one"), expected=START).next_anchor
@@ -121,8 +122,9 @@ def test_malformed_decision_content_is_not_exposed(tmp_path: Path) -> None:
     path = tmp_path / "authority.db"
     with closing(WithdrawalAuthority.enroll(path, initial=START)) as journal:
         retained = journal.append(decision("one"), expected=START).next_anchor
-    with closing(sqlite3.connect(path)) as conn, conn:
+    with closing(sqlite3.connect(path)) as conn:
         conn.execute("UPDATE decisions SET entry=?", ("malformed fixture",))
+        conn.commit()
     with closing(WithdrawalAuthority(path, SCOPE)) as journal:
         with pytest.raises(WithdrawalConflict, match="authority invalid") as error:
             journal.verify(expected=retained)
@@ -133,8 +135,9 @@ def test_malformed_decision_content_is_not_exposed(tmp_path: Path) -> None:
 
 def test_foreign_database_is_never_initialized(tmp_path: Path) -> None:
     path = tmp_path / "foreign.db"
-    with closing(sqlite3.connect(path)) as conn, conn:
+    with closing(sqlite3.connect(path)) as conn:
         conn.execute("CREATE TABLE unrelated(value TEXT)")
+        conn.commit()
     path.chmod(0o600)
     before = path.read_bytes()
     with pytest.raises(WithdrawalConflict):
