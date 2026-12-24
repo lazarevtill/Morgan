@@ -80,8 +80,9 @@ ingestion clock is a historical interval, not a replacement of today's fact. The
 requires a positive interval that does not overlap any effective fact for the same
 owner/project, subject and predicate; half-open adjacent boundaries are allowed. A
 disjoint interval is appended without changing existing validity or supersession links.
-Overlapping or empty intervals are refused transactionally with
-`HistoricalIntervalConflict`, and existing source-protection refusals still take precedence.
+Overlapping or empty intervals, and an end in the past without a start, are refused
+transactionally with `HistoricalIntervalConflict`, and existing source-protection refusals still
+take precedence.
 This does not reconcile previously overlapping historical rows, change open-ended backdated
 writes, or partition current facts by author/scope.
 

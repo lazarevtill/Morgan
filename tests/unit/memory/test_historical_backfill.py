@@ -6,6 +6,7 @@ import pytest
 
 from morgan_brain.composition import build_memory_module
 from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.errors import HistoricalIntervalConflict
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.models import MemorySource, TemporalFact
@@ -72,6 +73,16 @@ async def test_overlapping_or_empty_history_is_refused_atomically(stack, days):
         await gate.upsert_fact(
             source("ambiguous", start=NOW + days[0] * DAY, end=NOW + days[1] * DAY)
         )
+    assert conn.serialize() == before
+    assert await fact_ids(gate, NOW) == ["current"]
+
+
+async def test_an_ended_fact_without_a_start_cannot_close_the_current_one(stack):
+    conn, gate = stack
+    await gate.upsert_fact(source("current", start=NOW - 2 * DAY))
+    before = conn.serialize()
+    with pytest.raises(HistoricalIntervalConflict):
+        await gate.upsert_fact(source("ended", start=None, end=NOW - 3 * DAY))
     assert conn.serialize() == before
     assert await fact_ids(gate, NOW) == ["current"]
 

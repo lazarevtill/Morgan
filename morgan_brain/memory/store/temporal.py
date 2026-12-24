@@ -294,17 +294,14 @@ class SqliteTemporalStore:
                         raise SourceProtectionError(
                             "Unattributed or inferred fact cannot replace a user statement"
                         )
-            if (
-                fact.valid_from is not None
-                and fact.valid_to is not None
-                and _instant(fact.valid_to) <= _instant(now)
-            ):
+            if fact.valid_to is not None and _instant(fact.valid_to) <= _instant(now):
                 # This observation has already ended. Appending a disjoint historical
                 # interval is not a replacement for a currently effective assertion.
                 # Preserve the source-protection checks above, then refuse overlap rather
                 # than inventing historical precedence or rewriting any existing row.
+                # Without a start it would default to now, after its own end: refused too.
                 self._require_disjoint_history(
-                    fact, start=_instant(fact.valid_from), end=_instant(fact.valid_to)
+                    fact, start=_instant(fact.valid_from or now), end=_instant(fact.valid_to)
                 )
                 existing_rows = []
             fact = fact.model_copy(deep=True)
