@@ -334,7 +334,6 @@ No serving configuration is exposed; the release remains blocked by the full
 matrix above and the independent enrollment/retention, migration/backfill,
 performance and complete cross-surface acceptance gates.
 
-
 ### Private authenticated exact-only ASGI experiment
 
 The separate internal `surfaces.team_private_exact.build_private_exact_app` is
