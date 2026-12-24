@@ -21,13 +21,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from morgan_brain.config import DEFAULT_IMPORT_CANARY_EVERY
-from morgan_brain.memory.credentials import refuse_credentials
+from morgan_brain.memory.credentials import CredentialRefused, refuse_credentials
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.store.episodic import EventIdentityConflict
 from morgan_brain.memory.store.erasure import StoreInterruptedByForget
@@ -78,6 +78,20 @@ class ImportReport:
     #: imported unchanged.
     skipped_turns: int = 0
     #: Accepted user-role turns (including replays) without verified human authorship.
+    unresolved_user_turns: int = 0
+
+
+#: Preview reads a bounded file in memory; the write path retains its existing behavior.
+MAX_PREVIEW_BYTES = 256 * 1024 * 1024
+
+
+@dataclass
+class _PreviewCounts:
+    conversations: int = 0
+    eligible_turns: int = 0
+    filtered_turns: int = 0
+    candidate_chunks: int = 0
+    credential_refused_turns: int = 0
     unresolved_user_turns: int = 0
 
 
@@ -268,6 +282,50 @@ def _messages(conversation: dict[str, Any]) -> list[dict[str, Any]]:
     return sorted(messages, key=lambda m: m.get("create_time") or 0)
 
 
+def _eligible_turn(message: dict[str, Any]) -> tuple[str, MemorySource, str] | None:
+    role = _visible_role(message)
+    if role is None or not (text := _turn_text(message)):
+        return None
+    return role, _SOURCE_BY_ROLE[role], text
+
+
+def _preview_conversation(conversation: dict[str, Any], counts: _PreviewCounts) -> None:
+    counts.conversations += 1
+    for message in _messages(conversation):
+        turn = _eligible_turn(message)
+        if turn is None:
+            counts.filtered_turns += 1
+            continue
+        role, _, text = turn
+        try:
+            refuse_credentials(text)
+        except CredentialRefused:
+            counts.credential_refused_turns += 1
+            continue
+        _created_at(message)
+        counts.eligible_turns += 1
+        counts.unresolved_user_turns += role == "user"
+        counts.candidate_chunks += len(split_for_embedding(text))
+
+
+def preview_chatgpt(path: Path) -> dict[str, Any]:
+    """Count potential fresh imports without consulting any database or model."""
+    with path.open("rb") as source:
+        raw = source.read(MAX_PREVIEW_BYTES + 1)
+    if len(raw) > MAX_PREVIEW_BYTES:
+        raise ValueError("Export exceeds the preview size limit")
+    counts = {ARCHIVE_PROJECT: _PreviewCounts(), HOLDOUT_PROJECT: _PreviewCounts()}
+    for conversation in _read_export(raw.decode("utf-8")):
+        identity = str(conversation.get("conversation_id") or conversation.get("id"))
+        project = HOLDOUT_PROJECT if is_held_out(identity) else ARCHIVE_PROJECT
+        _preview_conversation(conversation, counts[project])
+    return {
+        "schema_version": "morgan.import-preview.v1",
+        "preview_only": True,
+        "projects": {project: asdict(summary) for project, summary in counts.items()},
+    }
+
+
 async def import_chatgpt(
     path: Path,
     *,
@@ -322,12 +380,11 @@ async def import_chatgpt(
         session_id = f"chatgpt:{conversation_id}"
         wrote_any = False
         for message in _messages(conversation):
-            role = _visible_role(message)
-            source = _SOURCE_BY_ROLE.get(role or "")
-            text = _turn_text(message) if role is not None else ""
-            if source is None or not text:
+            turn = _eligible_turn(message)
+            if turn is None:
                 skipped += 1
                 continue
+            role, source, text = turn
             # Account ownership is access control, not evidence of who typed a turn.
             # Shared exports cannot establish the human author from role alone.
             author_id = "" if role == "user" else f"chatgpt:{role}"
