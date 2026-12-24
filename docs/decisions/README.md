@@ -33,6 +33,8 @@ For setup, start with [wiring](../WIRING.md). For results, use the
 
 ## Trusted tasks and local delivery
 
+- [Optional runtime extraction and compatibility contract](optional-runtime-extraction.md)
+
 - [Explicit single-attempt task execution](explicit-task-execution.md)
 - [Bounded task batches and exact execution permits](bounded-task-batches.md)
 - [Receipt reconciliation without replaying uncertain effects](task-receipt-reconciliation.md)
