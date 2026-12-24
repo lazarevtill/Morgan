@@ -30,7 +30,7 @@ def test_derived_requires_evidence_and_handoff_requires_details() -> None:
 def test_lineage_is_bounded_and_cycles_are_not_current() -> None:
     from typing import cast
 
-    from morgan_brain.team_artifacts import resolve_artifact
+    from morgan_brain.team_artifacts import export_artifact_bundle, resolve_artifact
     from morgan_brain.team_client import TeamMemoryClient
 
     class EvidenceFixture:
@@ -38,7 +38,9 @@ def test_lineage_is_bounded_and_cycles_are_not_current() -> None:
             self.notes: dict[str, str] = {}
             self.calls: list[list[str]] = []
 
-        def evidence(self, space: str, ids: list[str]) -> dict[str, object]:
+        def evidence(
+            self, space: str, ids: list[str], *, portable_namespace: bool = False
+        ) -> dict[str, object]:
             assert space == "platform"
             assert len(ids) <= 32
             self.calls.append(ids)
@@ -69,12 +71,16 @@ def test_lineage_is_bounded_and_cycles_are_not_current() -> None:
     assert bounded["lineage"]["truncated"] is True
     assert bounded["lineage"]["current"] is False
     assert len(bounded["lineage"]["revision_status"]) == 32
+    with pytest.raises(ValueError, match="Incomplete"):
+        export_artifact_bundle(cast(TeamMemoryClient, fixture), "platform", "n0")
     fixture.notes["n1"] = TeamArtifact(
         kind="distill", title="Summary", text="Synthetic", origin="fixture", source_ids=["n0"]
     ).encode()
     cyclic = resolve_artifact(cast(TeamMemoryClient, fixture), "platform", "n0")
     assert cyclic["lineage"]["complete"] is False
     assert cyclic["execution_authorized"] is False
+    with pytest.raises(ValueError, match="Incomplete"):
+        export_artifact_bundle(cast(TeamMemoryClient, fixture), "platform", "n0")
 
 
 def test_publication_refuses_synthetic_credential_shaped_text() -> None:

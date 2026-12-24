@@ -13,6 +13,7 @@ import sqlite3
 import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -83,7 +84,7 @@ def _identity(conn: sqlite3.Connection, space: str) -> Identity | None:
         if tables:
             raise SpaceRefused("Refusing an unrecognized team database")
         return None
-    if conn.execute("SELECT space FROM morgan_team_space").fetchall() != [(space,)]:
+    if [tuple(row) for row in conn.execute("SELECT space FROM morgan_team_space")] != [(space,)]:
         raise SpaceRefused("Team database belongs to another space")
     if "morgan_team_identity" not in tables:
         return None
@@ -250,6 +251,19 @@ class TeamStorage:
         if ledger is not None and (entry is not None or identity is not None):
             self.require(ledger, space, identity)
         return path
+
+    def evidence_namespace(self, conn: sqlite3.Connection, space: str) -> str:
+        """Return an opaque namespace from the same open evidence snapshot, not caller IDs."""
+        ledger = self.ledger()
+        entry = ledger.spaces.get(space)
+        if entry is None or entry.state != "active":
+            raise SpaceRefused("Space identity unavailable")
+        identity = _identity(conn, space)
+        self.require(ledger, space, identity)
+        if identity is None:
+            raise SpaceRefused("Space identity unavailable")
+        namespace = f"morgan.evidence.namespace.v1:{identity.deployment}:{identity.space_id}"
+        return sha256(namespace.encode("ascii")).hexdigest()
 
     def inspect(self, space: str) -> str:
         """``ready`` or ``new``, or the refusal its first request would meet. Changes nothing."""

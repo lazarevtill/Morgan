@@ -80,6 +80,107 @@ entailment or proof of a human origin. Plain notes are leaves. There is no claim
 that every source external to Morgan was captured. Inspect individual IDs for
 the exact original text. No source is silently replaced with a newer one.
 
+## Internal full evidence observations (not selective sharing)
+
+A trusted reader can explicitly retain a complete bounded artifact observation for internal
+evidence retention. The existing compact inspection does not contain all indirect source text.
+The optional Python SDK **full** export preserves the exact raw evidence rows underlying its
+observation digest, including every reachable source ID, original text (Unicode and whitespace),
+writer labels, recorded/effective timestamps, revision metadata and derivation edges.
+
+```python
+from morgan_brain.team_artifacts import export_full_artifact_observation, verify_artifact_bundle
+
+bundle = export_full_artifact_observation(client, "platform", handoff["memory_id"])
+# Retain the FULL digest separately in trusted storage, then serialize the bundle.
+anchor = bundle["bundle_sha256"]
+# After obtaining the JSON bundle and separately retained anchor:
+verify_artifact_bundle(bundle, expected_sha256=anchor)
+```
+
+The `morgan.artifact-full-observation.v2` response includes `source.namespace`,
+`source.observed_at`, `observation`, `observation_sha256`, `bundle_sha256`,
+`current_at_export`, `untrusted: true` and `execution_authorized: false`.
+The portable reference is **(source.namespace, memory_id)**, not the local ID alone:
+independent deployments can produce identical local note IDs. The opaque namespace is a
+domain-separated SHA-256 of the server's existing deployment and space IDs, verified against
+the active ledger and the same database snapshot as the final scoped evidence read.
+A backup preserving that identity deliberately retains the namespace. A new deployment or
+recreated space has a different namespace. No path, credentials or other space IDs are exposed.
+An older server without the opt-in evidence namespace is refused. Existing bare evidence and
+compact artifact inspection retain their prior wire shape and observation digest.
+
+`observed_at` is the server UTC effective-time cutoff chosen in that read snapshot, not
+a proof of external event time or freshness outside that snapshot. `current_at_export`
+describes revision states at that cutoff. Later correction, grant withdrawal, restore or external
+change may invalidate it. The full bundle digest covers the server namespace, cutoff, observation
+and metadata in addition to the original observation digest. It is not a signature; it is
+verified against a separately trusted anchor, not its own checksum.
+
+Export **refuses** incomplete, cyclic, malformed, or over-limit graphs instead of silently
+substituting another version. Historical sources remain exact; after correction, a complete
+export may have `current_at_export: false`. Verification checks both digests, record digests,
+closed reachable graph, supported version and currentness metadata, not live authority.
+The 4 MiB canonical bundle limit is an additional integrity check on already parsed data,
+not an untrusted wire parser: callers must bound incoming bytes and reject duplicate JSON
+object keys before parsing.
+
+Completeness means only the referenced derivation graph, not full workspace history, all
+revision siblings/ancestors (only their metadata is included), external files or every relevant fact.
+The deprecated-in-design compatibility name `export_artifact_bundle` invokes the same explicit
+full observation workflow; it is not a selective share operation.
+
+### Selective context preview for human review
+
+The separate `morgan.context-preview.v1` contract is a **private preview**. A fresh
+preview obtains the same complete, authorized observation and selects only the root's exact
+stored text by default. Additional source IDs must be explicitly selected, present in the
+validated graph, distinct, and different from the root. Unselected rows become minimal
+namespaced references with revision status and `disclosure: "withheld"`; no raw source text,
+author labels, timestamps or content digests from withheld rows are copied into the preview.
+
+```python
+from morgan_brain.team_context import (
+    preview_artifact_context, project_artifact_context, verify_context_preview,
+)
+
+preview = preview_artifact_context(client, "platform", handoff["memory_id"])
+selected = preview_artifact_context(
+    client, "platform", handoff["memory_id"], selected_ids=[original["memory_id"]]
+)
+# Or use an independently anchored full observation already retained in private storage.
+selected = project_artifact_context(
+    bundle, expected_sha256=anchor, expected_namespace=trusted_namespace,
+    selected_ids=[original["memory_id"]],
+)
+# Anchor the preview digest separately as well.
+verify_context_preview(selected, expected_sha256=trusted_preview_sha256,
+                       expected_namespace=trusted_namespace)
+```
+
+Trust the namespace and full/preview anchor from an authenticated source read and separately
+retained integrity record, not a candidate's self-asserted origin or checksum. The projection
+has an independent SHA-256, preserves the source namespace, exact IDs and UTC cutoff,
+records the full bundle digest, and marks currentness as of the observation. Selected raw
+text and content digests are copied exactly, including historical source versions.
+Unknown or duplicate selection IDs and incomplete full graphs are refused. A withheld
+reference is not missing evidence, and the preview cannot reconstruct its bytes. As with full
+observations, callers must bound JSON input before parsing and reject duplicate object keys.
+
+**Actual human transfer remains a separate authorization boundary.** Even the root's
+text can contain sensitive derived content or private references, and minimal reference
+IDs or lifecycle states may themselves be sensitive. Do not send this preview to a
+recipient before an authorized human has reviewed every included byte and reference,
+confirmed source disclosure permission and destination consent/retention policy. Neither
+the preview nor the full observation proves such approval: `transfer_authorized: false`
+and `execution_authorized: false` are explicit. No real transfer or import is implemented.
+
+Within a shared authorized space, publish a separate derived artifact with exact source IDs to
+extend the handoff; corrections are separate revisions. Across spaces or organizations there is
+no automatic import, identity remapping, permission transfer, or fork write. Only transfer data
+if the humans with authority over it have expressly approved the recipient and storage. Grant
+revocation prevents fresh authorized reads but cannot recall already retained copies.
+
 ## Control and audit boundary
 
 The December 2026 [METR control assessment](https://metr.org/blog/2026-12-22-anthropic-control-assessment/)

@@ -42,6 +42,7 @@ from morgan_brain.memory.recall.fusion import reciprocal_rank_fusion
 from morgan_brain.memory.revisions import RevisionError
 from morgan_brain.memory.store import spaces as embedding_spaces
 from morgan_brain.memory.store.episodic import EventIdentityConflict
+from morgan_brain.memory.store.transactions import read_transaction
 from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind, Scope
 from morgan_brain.providers.rerank import LocalReranker
 from morgan_brain.providers.wire import (
@@ -175,6 +176,7 @@ class _Evidence(Strict):
         min_length=1, max_length=32
     )
     as_of: str | None = Field(default=None, max_length=64)
+    portable_namespace: bool = False
 
     def cutoff(self) -> datetime | None:
         return _instant(self.as_of)
@@ -436,18 +438,32 @@ class TeamMemory:
         return response
 
     async def evidence(
-        self, space: str, ids: list[str], *, as_of: datetime | None = None
+        self,
+        space: str,
+        ids: list[str],
+        *,
+        as_of: datetime | None = None,
+        portable_namespace: bool = False,
     ) -> dict[str, Any]:
         """Read exact source IDs, even inactive revisions, without a model or index."""
         database = self.storage.evidence_database(space)
         if database is None:
+            if portable_namespace:
+                raise SpaceRefused("Space identity unavailable")
             return {"space": space, "records": [], "missing_ids": ids}
         ctx = open_evidence_context(database, busy_timeout_ms=100)
         try:
-            result = await ctx.gate.evidence(
-                user_id="team", project=space, evidence_ids=ids, effective_at=as_of
-            )
+            with read_transaction(ctx.conn):
+                portable: dict[str, str] = {}
+                if portable_namespace:
+                    namespace = self.storage.evidence_namespace(ctx.conn, space)
+                    as_of = datetime.now(UTC)
+                    portable = {"namespace": namespace, "observed_at": as_of.isoformat()}
+                result = await ctx.gate.evidence(
+                    user_id="team", project=space, evidence_ids=ids, effective_at=as_of
+                )
             return {
+                **portable,
                 "space": space,
                 "records": [
                     _note(row)
@@ -614,7 +630,12 @@ async def _perform(service: TeamMemory, space: str, agent: str, body: _Body) -> 
         found = await service.recall(space, body.query, limit=body.limit, as_of=body.cutoff())
         return _reply(200, found)
     if isinstance(body, _Evidence):
-        return _reply(200, await service.evidence(space, body.ids, as_of=body.cutoff()))
+        return _reply(
+            200,
+            await service.evidence(
+                space, body.ids, as_of=body.cutoff(), portable_namespace=body.portable_namespace
+            ),
+        )
     listed = service.decisions(space, body.limit)
     return _reply(404, {"error": "no_handbook"}) if listed is None else _reply(200, listed)
 
@@ -667,6 +688,8 @@ def _read_body(data: Any) -> _Recall:
 def _evidence_body(data: Any) -> _Evidence:
     read = _Evidence.model_validate(data)
     read.cutoff()
+    if read.portable_namespace and read.as_of is not None:
+        raise ValueError("Portable evidence requires a current observation")
     if len(set(read.ids)) != len(read.ids):
         raise ValueError("Duplicate evidence ID")
     return read
