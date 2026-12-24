@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from itertools import pairwise
 from typing import Any
 
-from morgan_brain.memory.errors import SourceProtectionError
+from morgan_brain.memory.errors import HistoricalIntervalConflict, SourceProtectionError
 from morgan_brain.memory.store.db import write_transaction
 from morgan_brain.memory.store.tables import Erasure
 from morgan_brain.models import PERSONAL_PROJECT, MemorySource, TemporalFact
@@ -173,6 +173,32 @@ class SqliteTemporalStore:
             **provenance,
         )
 
+    def _require_disjoint_history(
+        self, fact: TemporalFact, *, start: datetime, end: datetime
+    ) -> None:
+        """Validate the explicit backfill against all intervals under the same write lock."""
+        if start >= end:
+            raise HistoricalIntervalConflict(
+                "Historical fact requires a positive validity interval"
+            )
+        rows = self._conn.execute(
+            "SELECT valid_from,valid_to FROM facts WHERE user_id=? AND project=? "
+            "AND subject=? AND predicate=?",
+            (fact.user_id, fact.project, fact.subject, fact.predicate),
+        )
+        for row in rows:
+            first, last = _dt(row["valid_from"]), _dt(row["valid_to"])
+            first = _instant(first) if first is not None else None
+            last = _instant(last) if last is not None else None
+            if first is not None and last is not None and first >= last:
+                # Existing cancelled zero-length (or invalid negative-length legacy)
+                # intervals are never effective and therefore cannot overlap a backfill.
+                continue
+            if (first is None or first < end) and (last is None or start < last):
+                raise HistoricalIntervalConflict(
+                    "Historical fact overlaps an existing validity interval"
+                )
+
     async def upsert_fact(self, fact: TemporalFact, *, now: datetime) -> str:
         # The current facts are looked up inside the write transaction, which holds the lock
         # from its first statement. Two processes can share this database file -- two
@@ -257,6 +283,19 @@ class SqliteTemporalStore:
                         raise SourceProtectionError(
                             "Unattributed or inferred fact cannot replace a user statement"
                         )
+            if (
+                fact.valid_from is not None
+                and fact.valid_to is not None
+                and _instant(fact.valid_to) <= _instant(now)
+            ):
+                # This observation has already ended. Appending a disjoint historical
+                # interval is not a replacement for a currently effective assertion.
+                # Preserve the source-protection checks above, then refuse overlap rather
+                # than inventing historical precedence or rewriting any existing row.
+                self._require_disjoint_history(
+                    fact, start=_instant(fact.valid_from), end=_instant(fact.valid_to)
+                )
+                existing_rows = []
             fact = fact.model_copy(deep=True)
             implicit_start = fact.valid_from is None
             if fact.valid_from is None:

@@ -5,6 +5,10 @@ class SourceProtectionError(ValueError):
     """An unattributed or inferred operation would replace a user statement."""
 
 
+class HistoricalIntervalConflict(ValueError):
+    """A closed historical import is invalid or overlaps an existing effective interval."""
+
+
 class DatabaseSchemaTooNew(ValueError):
     """The recorded schema belongs to a newer build; initialization must not write."""
 
