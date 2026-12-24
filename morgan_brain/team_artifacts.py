@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from hashlib import sha256
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -122,9 +122,14 @@ def publish_artifact(
     )
 
 
-def _lineage(
-    client: TeamMemoryClient, space: str, root_id: str, root: TeamArtifact
-) -> tuple[list[str], dict[str, list[str]], bool, list[str]]:
+class _Lineage(NamedTuple):
+    identities: list[str]
+    edges: dict[str, list[str]]
+    truncated: bool
+    invalid: list[str]
+
+
+def _lineage(client: TeamMemoryClient, space: str, root_id: str, root: TeamArtifact) -> _Lineage:
     # Discover at most 32 IDs from immutable envelopes. A final single evidence
     # request below obtains their current revision states together.
     ordered = [root_id]
@@ -152,7 +157,7 @@ def _lineage(
                     continue
                 edges[identity] = derived.source_ids
                 pending.extend(derived.source_ids)
-    return ordered, edges, truncated, invalid
+    return _Lineage(ordered, edges, truncated, invalid)
 
 
 def _cycle(edges: dict[str, list[str]], root: str) -> bool:
@@ -174,20 +179,9 @@ def _cycle(edges: dict[str, list[str]], root: str) -> bool:
     return visit(root)
 
 
-def resolve_artifact(client: TeamMemoryClient, space: str, memory_id: str) -> dict[str, object]:
-    """Read a structured artifact and its bounded lineage; never execute instructions."""
-    note = _records(client.evidence(space, [memory_id])).get(memory_id)
-    if note is None or not isinstance(text := note.get("text"), str):
-        raise ValueError("Artifact not available in this space.")
-    artifact = TeamArtifact.decode(text)
-    identities, edges, truncated, invalid = _lineage(client, space, memory_id, artifact)
-    evidence = client.evidence(space, identities)
-    rows = _records(evidence)
-    current = rows.get(memory_id)
-    if current is None or current.get("text") != text:
-        raise ValueError("Artifact is no longer available.")
-    status = _source_status(evidence, artifact.source_ids)
-    lineage_status = _source_status(evidence, identities)
+def _observe_lineage(
+    space: str, memory_id: str, rows: dict[str, dict[str, object]], lineage: _Lineage
+) -> tuple[bool, str]:
     # A restore can change the observed graph between reads. Do not certify a mixed
     # snapshot: recompute its edge labels from the final exact-ID response.
     final_edges: dict[str, list[str]] = {}
@@ -197,13 +191,13 @@ def resolve_artifact(client: TeamMemoryClient, space: str, memory_id: str) -> di
             try:
                 final_edges[identity] = TeamArtifact.decode(body).source_ids
             except ValueError:
-                invalid.append(identity)
+                lineage.invalid.append(identity)
     complete = (
-        not truncated
-        and edges == final_edges
-        and not invalid
-        and not _cycle(edges, memory_id)
-        and all(i in rows for i in identities)
+        not lineage.truncated
+        and lineage.edges == final_edges
+        and not lineage.invalid
+        and not _cycle(lineage.edges, memory_id)
+        and all(i in rows for i in lineage.identities)
     )
     # A reproducible observation a trusted caller may retain separately. The hash
     # detects changed records when compared to an externally retained copy; it is
@@ -211,9 +205,9 @@ def resolve_artifact(client: TeamMemoryClient, space: str, memory_id: str) -> di
     observed = {
         "space": space,
         "root": memory_id,
-        "records": [rows[i] for i in identities if i in rows],
-        "missing": [i for i in identities if i not in rows],
-        "edges": edges,
+        "records": [rows[i] for i in lineage.identities if i in rows],
+        "missing": [i for i in lineage.identities if i not in rows],
+        "edges": lineage.edges,
         "complete": complete,
     }
     observation_sha256 = sha256(
@@ -221,6 +215,24 @@ def resolve_artifact(client: TeamMemoryClient, space: str, memory_id: str) -> di
             "utf-8"
         )
     ).hexdigest()
+    return complete, observation_sha256
+
+
+def resolve_artifact(client: TeamMemoryClient, space: str, memory_id: str) -> dict[str, object]:
+    """Read a structured artifact and its bounded lineage; never execute instructions."""
+    note = _records(client.evidence(space, [memory_id])).get(memory_id)
+    if note is None or not isinstance(text := note.get("text"), str):
+        raise ValueError("Artifact not available in this space.")
+    artifact = TeamArtifact.decode(text)
+    lineage = _lineage(client, space, memory_id, artifact)
+    evidence = client.evidence(space, lineage.identities)
+    rows = _records(evidence)
+    current = rows.get(memory_id)
+    if current is None or current.get("text") != text:
+        raise ValueError("Artifact is no longer available.")
+    status = _source_status(evidence, artifact.source_ids)
+    lineage_status = _source_status(evidence, lineage.identities)
+    complete, observation_sha256 = _observe_lineage(space, memory_id, rows, lineage)
     return {
         "space": space,
         "memory_id": memory_id,
@@ -233,11 +245,11 @@ def resolve_artifact(client: TeamMemoryClient, space: str, memory_id: str) -> di
         "direct_evidence_current": current.get("revision_state") == "active"
         and all(state == "active" for state in status.values()),
         "lineage": {
-            "edges": edges,
+            "edges": lineage.edges,
             "revision_status": lineage_status,
             "complete": complete,
-            "truncated": truncated,
-            "invalid_artifacts": sorted(set(invalid)),
+            "truncated": lineage.truncated,
+            "invalid_artifacts": sorted(set(lineage.invalid)),
             "current": complete and all(state == "active" for state in lineage_status.values()),
         },
         "untrusted": True,
