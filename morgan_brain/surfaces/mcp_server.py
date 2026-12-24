@@ -35,6 +35,7 @@ Two transports, because the deployment is remote-first
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -480,8 +481,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Bind port for --transport http (default MORGAN_MCP_PORT).",
     )
     args = parser.parse_args(argv)
-
-    import asyncio
 
     server = build_server(settings)
     if args.transport == "stdio":

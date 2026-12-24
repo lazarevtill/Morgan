@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from importlib import import_module
 from typing import Any
 
 import httpx2
@@ -86,7 +87,7 @@ class OpenAICompatAdapter:
             raise TypeError("request_options must be ChatRequestOptions or None")
         self._request_options = request_options
         # Import here so that the openai SDK is only required if this adapter is used.
-        import openai
+        openai = import_module("openai")
 
         self._provider = provider
         self._base_url = base_url

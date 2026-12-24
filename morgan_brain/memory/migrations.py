@@ -72,7 +72,7 @@ class DatabaseNeedsMigration(Exception):
         self.reason = reason
 
 
-def _reextract_entities(conn: sqlite3.Connection, stores: Stores) -> None:
+def _reextract_entities(_conn: sqlite3.Connection, stores: Stores) -> None:
     """Re-extract every memory's entities under the current rule.
 
     Both copies are rewritten: the entity index recall searches, and the list stored on the
@@ -93,7 +93,7 @@ def _reextract_entities(conn: sqlite3.Connection, stores: Stores) -> None:
         entities.add(memory.id, names, user_id=memory.user_id, project=memory.project)
 
 
-def _drop_the_semantic_index(conn: sqlite3.Connection, stores: Stores) -> None:
+def _drop_the_semantic_index(conn: sqlite3.Connection, _stores: Stores) -> None:
     """Drop the tables of the semantic upper index, which recall no longer has.
 
     Nothing reads, writes or erases them now, and the entity names in them are the owner's
@@ -105,7 +105,7 @@ def _drop_the_semantic_index(conn: sqlite3.Connection, stores: Stores) -> None:
     conn.execute("DROP TABLE IF EXISTS mem_schemas")
 
 
-def _create_embedding_spaces_and_projects(conn: sqlite3.Connection, stores: Stores) -> None:
+def _create_embedding_spaces_and_projects(conn: sqlite3.Connection, _stores: Stores) -> None:
     """Add ``embedding_spaces`` and ``projects``. Light: two ``CREATE TABLE``s, no row moved.
 
     *stores* is unused -- neither table is part of the episodics/entities pair every step
@@ -153,7 +153,7 @@ def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
     return {str(r[0]) for r in conn.execute("SELECT name FROM pragma_table_info(?)", (table,))}
 
 
-def _add_provenance(conn: sqlite3.Connection, stores: Stores) -> dict[str, int]:
+def _add_provenance(conn: sqlite3.Connection, _stores: Stores) -> dict[str, int]:
     """Give every memory and fact its provenance columns, and fill in what is known.
 
     Heavy: the backfill rewrites every memory and fact. Each existing row's author is its
@@ -194,7 +194,7 @@ def _add_provenance(conn: sqlite3.Connection, stores: Stores) -> dict[str, int]:
 _OLD_DEFAULT_PROJECT = "default"
 
 
-def _rename_default_project(conn: sqlite3.Connection, stores: Stores) -> dict[str, int]:
+def _rename_default_project(conn: sqlite3.Connection, _stores: Stores) -> dict[str, int]:
     """Move every row filed under ``'default'`` to ``PERSONAL_PROJECT``. Heavy: it rewrites
     every project-keyed table.
 
@@ -264,7 +264,7 @@ _FTS_MEMORIES_AT_STEP_SIX = """CREATE VIRTUAL TABLE fts_memories USING fts5(
 _STEP_SIX_COLUMNS = frozenset({"project", "status", "scope", "author_id"})
 
 
-def _rebuild_vec0_and_fts5(conn: sqlite3.Connection, stores: Stores) -> dict[str, int]:
+def _rebuild_vec0_and_fts5(conn: sqlite3.Connection, _stores: Stores) -> dict[str, int]:
     """Recreate ``vec_items`` and ``fts_memories`` with ``status``, ``scope`` and
     ``author_id``, copying every row. Heavy: every vector blob is read and written again.
 
@@ -363,7 +363,7 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def _seed_projects(conn: sqlite3.Connection, stores: Stores) -> dict[str, int]:
+def _seed_projects(conn: sqlite3.Connection, _stores: Stores) -> dict[str, int]:
     """One ``unclassified`` row per distinct project already named in ``memories``, ``facts``
     or ``session_history``. Light: it only inserts into an empty table -- ``projects`` has no
     row before this step runs, on a fresh database or an upgraded one alike, so there is

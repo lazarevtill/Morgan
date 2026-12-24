@@ -36,7 +36,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from morgan_brain.memory.revisions import EventCandidates
-from morgan_brain.memory.store.tables import Deleter, Erasure, ProjectColumn, table_columns
+from morgan_brain.memory.store.tables import (
+    Deleter,
+    Erasure,
+    ProjectColumn,
+    table_columns,
+    validated_table_name,
+)
 from morgan_brain.memory.store.transactions import write_transaction
 from morgan_brain.models import PERSONAL_PROJECT, MemoryStatus, Scope
 
@@ -247,17 +253,6 @@ def insert_staged(conn: sqlite3.Connection, *, staged: str) -> int:
     ).rowcount
 
 
-#: A vec0 table name is interpolated into SQL, so it must be a plain identifier. It comes from
-#: ``embedding_spaces.table_name``, which Morgan writes itself; this keeps it that way.
-_TABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-
-
-def _vector_table(table_name: str) -> str:
-    if not _TABLE_NAME.fullmatch(table_name):
-        raise ValueError(f"not a vector table name: {table_name!r}")
-    return table_name
-
-
 def _exists(conn: sqlite3.Connection, table_name: str) -> bool:
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table_name,)
@@ -293,9 +288,9 @@ def _delete_vectors(
     every row whose own ``user_id`` and ``project`` columns are *user_id* and *project*.
     Called with rowids alone, *user_id* and *project* are ``None``, and ``user_id = NULL`` is
     true of no row, so exactly those rowids' rows go."""
-    table = _vector_table(table_name)
+    table = validated_table_name(table_name)
     # `table` is `vec_items` or a name from `embedding_spaces.table_name`, which Morgan writes
-    # itself, checked to be a plain identifier by `_vector_table`; never caller input.
+    # itself, checked to be a plain identifier by `validated_table_name`; never caller input.
     sql = (
         f"DELETE FROM {table} WHERE rowid IN (SELECT value FROM json_each(?)) "  # noqa: S608 # nosec B608
         "OR (user_id = ? AND project = ?)"
@@ -347,7 +342,7 @@ def space_deleter(conn: sqlite3.Connection, table_name: str) -> Deleter | None:
     at ``vec_meta``'s rowids, and it writes ``vec_items``. A row at the same rowid in another
     space's table may belong to another project, or another owner.
     """
-    table = _vector_table(table_name)
+    table = validated_table_name(table_name)
     columns = {r["name"] for r in conn.execute("SELECT name FROM pragma_table_info(?)", (table,))}
     if not columns >= _SPACE_KEY:
         return None
@@ -394,7 +389,7 @@ def stored_sample(
     table does not exist yet, as in a file ``morgan migrate`` registered a space on before any
     store created the table.
     """
-    table = _vector_table(table_name)
+    table = validated_table_name(table_name)
     if n <= 0 or not _exists(conn, table):
         return []
     # Ids only in the shuffle: the texts are read for the memories actually taken.
@@ -425,7 +420,7 @@ def newest_stored(conn: sqlite3.Connection, *, table_name: str) -> tuple[str, li
         "ORDER BY m.rowid DESC"
     ):
         found = _text_and_vector(
-            conn, table=_vector_table(table_name), rowid=row["rowid"], memory_id=row["id"]
+            conn, table=validated_table_name(table_name), rowid=row["rowid"], memory_id=row["id"]
         )
         if found is not None:
             return found
@@ -457,7 +452,7 @@ def audit_sample(
     is skipped rather than replaced by a neighbour, so fewer than *n* rows come back only when
     fewer than *n* memories in scope have both -- as with ``stored_sample``, never an error.
     """
-    table = _vector_table(table_name)
+    table = validated_table_name(table_name)
     if n <= 0 or not _exists(conn, table):
         return []
     sql = (
@@ -504,7 +499,7 @@ def declared_width(conn: sqlite3.Connection, *, table_name: str) -> int | None:
     """
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-        (_vector_table(table_name),),
+        (validated_table_name(table_name),),
     ).fetchone()
     if row is None:
         return None
@@ -518,7 +513,7 @@ def holds_vectors(conn: sqlite3.Connection, *, table_name: str) -> bool:
     """Whether *table_name* stores any vector at all; ``False`` when it does not exist yet. A
     vec0 scan that reads no vector column stops at the first row: under a millisecond on a
     3,000-row, 4,096-wide table."""
-    table = _vector_table(table_name)
+    table = validated_table_name(table_name)
     if not _exists(conn, table):
         return False
     row = conn.execute(f"SELECT EXISTS (SELECT 1 FROM {table})").fetchone()  # noqa: S608 # nosec B608

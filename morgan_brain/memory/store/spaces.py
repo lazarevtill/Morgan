@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from morgan_brain.memory import fingerprint
+from morgan_brain.memory.store.tables import validated_table_name
 from morgan_brain.memory.store.transactions import write_transaction
 
 #: Individual statements, run with plain ``execute`` rather than ``executescript`` -- the
@@ -122,6 +123,7 @@ def register(
 ) -> EmbeddingSpace:
     """Record a new embedding space. Registering a second ``active`` one fails on the partial
     unique index -- retiring the first is the caller's explicit act, not this function's."""
+    table_name = validated_table_name(table_name)
     created_at = clock().isoformat()
     with write_transaction(conn):
         cursor = conn.execute(

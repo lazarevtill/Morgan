@@ -46,7 +46,7 @@ def open_db(path: str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
     # ":memory:" has no journal to switch; WAL is meaningless and PRAGMA returns "memory".
     if path != ":memory:":
         conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
+    conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.commit()
     return conn

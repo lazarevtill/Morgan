@@ -155,19 +155,21 @@ def _missing_provenance(conn: sqlite3.Connection, *, user_id: str) -> tuple[int 
         )
     # Every checked table exists and has its column -- `missing` above already ruled out the
     # only two ways this count could be meaningless.
-    total = 0
-    for table, column in _PROVENANCE_CHECKS:
-        empty = "IS NULL" if table == "vec_items" else "= ''"
-        if table == "memories" and "recorded_at" in _column_names(conn, table):
-            empty += " AND recorded_at IS NULL"
-        if table == "facts" and "source" in _column_names(conn, table):
-            empty += " AND source != 'unknown'"
-        # `table` and `column` come only from `_PROVENANCE_CHECKS` above, never from a caller.
-        row = conn.execute(
-            f"SELECT COUNT(*) FROM {table} WHERE user_id = ? AND {column} {empty}",  # noqa: S608 # nosec B608
-            (user_id,),
-        ).fetchone()
-        total += int(row[0])
+    memory_query = (
+        "SELECT COUNT(*) FROM memories WHERE user_id = ? AND author_id = '' AND recorded_at IS NULL"
+        if "recorded_at" in _column_names(conn, "memories")
+        else "SELECT COUNT(*) FROM memories WHERE user_id = ? AND author_id = ''"
+    )
+    fact_query = (
+        "SELECT COUNT(*) FROM facts WHERE user_id = ? AND author_id = '' AND source != 'unknown'"
+        if "source" in _column_names(conn, "facts")
+        else "SELECT COUNT(*) FROM facts WHERE user_id = ? AND author_id = ''"
+    )
+    vector_query = "SELECT COUNT(*) FROM vec_items WHERE user_id = ? AND status IS NULL"
+    total = sum(
+        int(conn.execute(query, (user_id,)).fetchone()[0])
+        for query in (memory_query, fact_query, vector_query)
+    )
     return total, None
 
 
@@ -702,14 +704,22 @@ async def _compare_sample(
             "note": _OLLAMA_NOTE,
         }
     print(_SENDS_TEXT_NOTICE, file=sys.stderr)
-    ids = [row_id for row_id, _, _ in sample]
     texts = [text for _, text, _ in sample]
-    stored = {row_id: vector for row_id, _, vector in sample}
     tolerance = settings.embedding_fingerprint_tolerance
     labels = [f"client-{n}" for n in range(1, clients + 1)]
 
     results = await asyncio.gather(*(_client_pass(settings, texts, label) for label in labels))
 
+    return _summarize_sample(sample, labels, results, tolerance)
+
+
+def _summarize_sample(
+    sample: list[tuple[str, str, list[float]]],
+    labels: list[str],
+    results: list[tuple[list[list[float]] | None, float, str | None]],
+    tolerance: float,
+) -> dict[str, Any]:
+    ids = [row_id for row_id, _, _ in sample]
     per_client: dict[str, Any] = {}
     fresh_by_client: dict[str, list[list[float]]] = {}
     pooled: list[float] = []
@@ -725,21 +735,9 @@ async def _compare_sample(
             }
             continue
         fresh_by_client[label] = fresh
-        # min/median are computed over every row this client's cosine could be computed for --
-        # a failing (below-tolerance) row's cosine is a real, comparable number and belongs in
-        # both populations, the same way the pooled ones already include it. Only a `None`
-        # (zero or non-finite vector) has nothing to contribute.
-        cosines: list[float] = []
-        below: list[str] = []
-        for row_id, vector in zip(ids, fresh, strict=True):
-            cosine = _safe_cosine(vector, stored[row_id])
-            if cosine is not None:
-                cosines.append(cosine)
-                pooled.append(cosine)
-            if _fails(cosine, tolerance):
-                below.append(row_id)
-                if row_id not in pooled_below:
-                    pooled_below.append(row_id)
+        cosines, below = _compare_client_rows(sample, fresh, tolerance)
+        pooled.extend(cosines)
+        pooled_below.extend(row_id for row_id in below if row_id not in pooled_below)
         per_client[label] = {
             "min": min(cosines) if cosines else None,
             "median": statistics.median(cosines) if cosines else None,
@@ -747,23 +745,44 @@ async def _compare_sample(
             "wall_seconds": round(wall_seconds, 3),
         }
 
-    disagreements: list[str] = []
-    ok_labels = list(fresh_by_client)
-    if len(ok_labels) >= 2:
-        for idx, row_id in enumerate(ids):
-            at_row = [fresh_by_client[label][idx] for label in ok_labels]
-            if _any_pair_disagrees(at_row, tolerance):
-                disagreements.append(row_id)
-
     return {
         "sampled": len(sample),
         "min": min(pooled) if pooled else None,
         "median": statistics.median(pooled) if pooled else None,
         "below_tolerance": pooled_below,
         "per_client": per_client,
-        "disagreements": disagreements,
+        "disagreements": _compare_clients(ids, fresh_by_client, tolerance),
         "note": _OLLAMA_NOTE,
     }
+
+
+def _compare_client_rows(
+    sample: list[tuple[str, str, list[float]]],
+    fresh: list[list[float]],
+    tolerance: float,
+) -> tuple[list[float], list[str]]:
+    # Below-tolerance cosines are comparable; only unavailable cosines are omitted.
+    cosines: list[float] = []
+    below: list[str] = []
+    for (row_id, _, stored), vector in zip(sample, fresh, strict=True):
+        cosine = _safe_cosine(vector, stored)
+        if cosine is not None:
+            cosines.append(cosine)
+        if _fails(cosine, tolerance):
+            below.append(row_id)
+    return cosines, below
+
+
+def _compare_clients(
+    ids: list[str], fresh_by_client: dict[str, list[list[float]]], tolerance: float
+) -> list[str]:
+    if len(fresh_by_client) < 2:
+        return []
+    return [
+        row_id
+        for idx, row_id in enumerate(ids)
+        if _any_pair_disagrees([fresh[idx] for fresh in fresh_by_client.values()], tolerance)
+    ]
 
 
 async def _run_vector_audit(

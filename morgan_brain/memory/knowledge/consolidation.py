@@ -92,6 +92,10 @@ class MemoryConsolidator:
         existing_facts: list[TemporalFact],
     ) -> FactOpBatch:
         """Ask the model to propose fact operations from episodics + existing facts."""
+        if any(record.user_id != user_id for record in episodics) or any(
+            fact.user_id != user_id for fact in existing_facts
+        ):
+            raise ValueError("Consolidation inputs must match the requested owner")
         episodic_text = json.dumps(
             [
                 {
@@ -356,11 +360,7 @@ class MemoryConsolidator:
                 continue
 
             # Ensure both datetimes are comparable (both tz-aware or both naive).
-            ref_ts = _ensure_comparable(reference, now)
-            now_ts = now
-
-            age_seconds = (now_ts - ref_ts).total_seconds()
-            age_days = age_seconds / 86400.0
+            age_days = (now - _ensure_comparable(reference, now)).total_seconds() / 86400.0
 
             decayed = fact.confidence * (0.5 ** (age_days / half_life_days))
             # Clamp to [0, 1].

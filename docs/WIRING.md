@@ -269,6 +269,14 @@ The Compose service publishes port 8090 and mounts `./data` at `/app/data`. Crea
 `.env` beside the Compose file with reachable model endpoints, matching model IDs/dimension
 and a real `MORGAN_API_KEY`. Container localhost is not the host's model server.
 
+The image runs as UID/GID 10001:10001, not root, and prepares its own writable data
+directory. A bind mount replaces that directory: before the first Compose start,
+prepare the host's `./data` directory so this mapped UID/GID can read, write and
+traverse it, including any SQLite sidecar and snapshot directories. The image does not
+recursively change host ownership. Under rootless Docker or user-namespace remapping,
+consult the host UID/GID mapping rather than assuming the numeric ID is identical.
+Do not make the data directory world-writable or set the service back to root.
+
 ```bash
 docker compose build && docker compose up -d
 ```
@@ -290,6 +298,9 @@ Compose/configuration files privately for rollback:
   docker compose stop morgan-mcp
   docker compose run --rm --no-deps morgan-mcp morgan snapshot
   docker compose build
+  # Confirm the bind-mounted data is readable/writable as the replacement's
+  # unprivileged user. If not, stop and migrate host permissions deliberately.
+  docker compose run --rm --no-deps morgan-mcp sh -c 'test -r /app/data && test -w /app/data'
   docker compose run --rm --no-deps morgan-mcp morgan migrate --dry-run
 )
 ```

@@ -338,5 +338,5 @@ def settings_for(surface: Surface) -> Settings:
     """
     files = env_files_for(surface)
     settings = Settings(_env_file=files)
-    settings._env_files_read = [{"path": str(f), "present": f.is_file()} for f in files]
+    settings.env_files_read.extend({"path": str(f), "present": f.is_file()} for f in files)
     return settings

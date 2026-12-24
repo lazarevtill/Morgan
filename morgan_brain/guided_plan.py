@@ -354,13 +354,13 @@ async def _plan(workspace: NoteWorkspace, session: Session) -> PlanView:
     return PlanView(items, constraints)
 
 
-def _interact(workspace: NoteWorkspace, session: Session) -> None:
-    """Keep explicit review separate from completion; resume interrupted captures idempotently."""
+def _resume_review(workspace: NoteWorkspace, session: Session) -> bool:
+    """Perform only the pending reviewed captures before the planning menu."""
     note, proposal = _read_inputs(workspace, session)
     if not session.captured and not session.captures:
         selection = _select(note, proposal, session)
         if selection is None:
-            return
+            return False
         for capture in selection:
             refuse_credentials(capture.commitment.model_dump_json())
         session.captures = selection
@@ -371,7 +371,7 @@ def _interact(workspace: NoteWorkspace, session: Session) -> None:
             if not (workspace.path / "memory/morgan.db").exists():
                 session.captures = []
                 _save(workspace, session)
-            return
+            return False
         if not session.captures:
             context = build_memory_context(_settings(workspace, session))
             context.conn.close()
@@ -382,20 +382,27 @@ def _interact(workspace: NoteWorkspace, session: Session) -> None:
     if session.pending_done is not None:
         print("Незавершённая запись выполнения / Pending completion:")
         if not _confirm(session, [session.pending_done]):
-            return
+            return False
         asyncio.run(_capture(workspace, session, session.pending_done))
         session.pending_done = None
         _save(workspace, session)
     if session.pending_availability is not None:
         print("Незавершённая запись недоступности / Pending availability update:")
         if not _confirm_availability(session, session.pending_availability):
-            return
+            return False
         asyncio.run(_apply_availability(workspace, session))
     if session.pending_renewal is not None:
         print("Незавершённый перенос / Pending renewal:")
         if not _confirm_renewal(session, session.pending_renewal):
-            return
+            return False
         asyncio.run(_apply_renewal(workspace, session))
+    return True
+
+
+def _interact(workspace: NoteWorkspace, session: Session) -> None:
+    """Keep explicit review separate from completion; resume interrupted captures idempotently."""
+    if not _resume_review(workspace, session):
+        return
     for _ in range(20):
         view = asyncio.run(_plan(workspace, session))
         command, index = _ask(

@@ -229,6 +229,10 @@ def _render_doctor_line(key: str, value: Any, data: dict[str, Any]) -> list[str]
     if key in ("provider", "embedding_provider"):
         probe_key = "provider_probe" if key == "provider" else "embedding_probe"
         return [_render_probe(key, value, data.get(probe_key))]
+    return _render_doctor_detail(key, value, data)
+
+
+def _render_doctor_detail(key: str, value: Any, data: dict[str, Any]) -> list[str]:
     if key == "embedding_space":
         if value is None:
             return [f"embedding_space: none ({data.get('embedding_space_reason')})"]

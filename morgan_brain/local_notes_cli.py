@@ -48,8 +48,8 @@ async def _run_with_stop_signal(
         loop.remove_signal_handler(signal.SIGTERM)
 
 
-def main() -> None:
-    """Explicitly approve/enqueue notes and operate the finite local worker lifecycle."""
+def _parser() -> argparse.ArgumentParser:
+    """Build the local worker command parser."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspace", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -102,52 +102,66 @@ def main() -> None:
     diagnosis = commands.add_parser("diagnose")
     diagnosis.add_argument("--user", required=True)
     diagnosis.add_argument("--project", required=True)
+    return parser
+
+
+def _approve_note(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, workspace: NoteWorkspace
+) -> None:
+    with args.note.open("rb") as source:
+        text = source.read(16385).decode("utf-8")
+    request = TaskRequest(TaskKey(args.user, args.project, args.task), ACTION, text)
+    occurrences: tuple[Occurrence, ...] = ()
+    preview: dict[str, object] = {"request": asdict(request)}
+    if args.command == "repeat":
+        occurrences = repeat_plan(
+            request,
+            start=args.start,
+            limits=RepeatLimits(args.interval, args.count, args.window),
+            now=datetime.now(UTC),
+        )
+        preview["occurrences"] = [item.document() for item in occurrences]
+    else:
+        preview["ttl_seconds"] = args.ttl
+    if args.command == "approve" and args.not_before is not None:
+        preview["not_before"] = args.not_before.isoformat()
+    print(json.dumps(preview, ensure_ascii=False), file=sys.stderr)
+    if not args.yes:
+        print("Approve this exact note? Type APPROVE: ", end="", file=sys.stderr)
+        if input() != "APPROVE":
+            parser.exit(1, "Not approved.\n")
+    if args.command == "repeat":
+        approve_occurrences(workspace, occurrences)
+    elif args.command == "enqueue":
+        enqueue(workspace, request, ttl_seconds=args.ttl)
+    else:
+        approve(workspace, [request], ttl_seconds=args.ttl, not_before=args.not_before)
+    print(json.dumps({"approved": True}))
+
+
+def _run_worker(args: argparse.Namespace, workspace: NoteWorkspace) -> None:
+    limits = RunLimits(args.actions, args.cycles, args.seconds, args.poll)
+    supervisor = (
+        SupervisorLimits(args.starts, args.supervisor_seconds, args.stop_grace, args.restart_delay)
+        if args.command == "supervise"
+        else None
+    )
+    result = asyncio.run(_run_with_stop_signal(workspace, limits, supervisor))
+    print(json.dumps(asdict(result)))
+    if result.reason not in ("cycle_limit", "action_limit", "complete"):
+        raise SystemExit(2)
+
+
+def main() -> None:
+    """Explicitly approve/enqueue notes and operate the finite local worker lifecycle."""
+    parser = _parser()
     args = parser.parse_args()
     workspace = NoteWorkspace(args.workspace)
     try:
         if args.command in ("approve", "enqueue", "repeat"):
-            with args.note.open("rb") as source:
-                text = source.read(16385).decode("utf-8")
-            request = TaskRequest(TaskKey(args.user, args.project, args.task), ACTION, text)
-            occurrences: tuple[Occurrence, ...] = ()
-            preview: dict[str, object] = {"request": asdict(request)}
-            if args.command == "repeat":
-                occurrences = repeat_plan(
-                    request,
-                    start=args.start,
-                    limits=RepeatLimits(args.interval, args.count, args.window),
-                    now=datetime.now(UTC),
-                )
-                preview["occurrences"] = [item.document() for item in occurrences]
-            else:
-                preview["ttl_seconds"] = args.ttl
-            if args.command == "approve" and args.not_before is not None:
-                preview["not_before"] = args.not_before.isoformat()
-            print(json.dumps(preview, ensure_ascii=False), file=sys.stderr)
-            if not args.yes:
-                print("Approve this exact note? Type APPROVE: ", end="", file=sys.stderr)
-                if input() != "APPROVE":
-                    parser.exit(1, "Not approved.\n")
-            if args.command == "repeat":
-                approve_occurrences(workspace, occurrences)
-            elif args.command == "enqueue":
-                enqueue(workspace, request, ttl_seconds=args.ttl)
-            else:
-                approve(workspace, [request], ttl_seconds=args.ttl, not_before=args.not_before)
-            print(json.dumps({"approved": True}))
+            _approve_note(parser, args, workspace)
         elif args.command in ("run", "supervise"):
-            limits = RunLimits(args.actions, args.cycles, args.seconds, args.poll)
-            supervisor = (
-                SupervisorLimits(
-                    args.starts, args.supervisor_seconds, args.stop_grace, args.restart_delay
-                )
-                if args.command == "supervise"
-                else None
-            )
-            result = asyncio.run(_run_with_stop_signal(workspace, limits, supervisor))
-            print(json.dumps(asdict(result)))
-            if result.reason not in ("cycle_limit", "action_limit", "complete"):
-                raise SystemExit(2)
+            _run_worker(args, workspace)
         elif args.command == "stop":
             workspace.stop()
             print(json.dumps({"stopped": True}))

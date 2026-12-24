@@ -28,19 +28,9 @@ class StructuredError(Exception):
     """Raised when every attempt (the first plus the re-asks) failed to produce a valid parse."""
 
 
-async def generate_structured[M: BaseModel](
-    client: ChatClient,
-    messages: list[ChatMessage],
-    *,
-    model: str,
-    schema: type[M],
-    json_mode: JsonMode = "json_schema",
-    max_reask: int = 2,
-    request_byte_limit: int | None = None,
-) -> M:
-    # Disabled by default. Explicit ceilings apply to each request, including re-asks;
-    # refusal does not undo an earlier generation or silently truncate its inputs.
-    validate_request_byte_limit(request_byte_limit)
+def _schema_prompt[M: BaseModel](
+    messages: list[ChatMessage], schema: type[M], json_mode: JsonMode
+) -> tuple[list[ChatMessage], dict[str, Any] | None]:
     working: list[ChatMessage] = list(messages)
     response_format: dict[str, Any] | None = None
     schema_json = json.dumps(schema.model_json_schema(), indent=2)
@@ -70,6 +60,24 @@ async def generate_structured[M: BaseModel](
                 ),
             ),
         ]
+
+    return working, response_format
+
+
+async def generate_structured[M: BaseModel](
+    client: ChatClient,
+    messages: list[ChatMessage],
+    *,
+    model: str,
+    schema: type[M],
+    json_mode: JsonMode = "json_schema",
+    max_reask: int = 2,
+    request_byte_limit: int | None = None,
+) -> M:
+    # Disabled by default. Explicit ceilings apply to each request, including re-asks;
+    # refusal does not undo an earlier generation or silently truncate its inputs.
+    validate_request_byte_limit(request_byte_limit)
+    working, response_format = _schema_prompt(messages, schema, json_mode)
 
     last_error = ""
     attempts = 1 + max_reask
