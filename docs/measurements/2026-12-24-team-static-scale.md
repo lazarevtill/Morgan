@@ -59,6 +59,20 @@ successful update and confirms fixture credentials are absent from the logs.
 These expose the previous-policy behavior explicitly rather than attempting
 partial permission updates.
 
+A further real process test exercises the optional independent deny file.
+An identity with read/write access creates two revision-related notes. The
+operator denies it while an unrelated roster addition cannot validate; the
+roster stays unchanged but the identity is denied on every HTTP route.
+Exact evidence JSON for both notes is preserved, including after a process
+restart with the retained deny file, and a changed key on the same revoked
+slug remains denied. A newly reviewed slug with its own key can receive
+explicit grants. During malformed/missing/reduced revocation state the service
+refuses all new authentication and recovers only with the acknowledged
+tombstones retained. A separate startup test covers missing, malformed
+version/entries, duplicate keys and unknown schema keys without creating
+storage. This supports local operator revocation, not fresh-policy proof
+against restart rollback or an IdP-backed enterprise identity lifecycle.
+
 These tests do not provision databases for every configured space; database
 creation remains lazy. No destructive migration or external identity integration
 is implied. A real enterprise rollout still requires a workload/load profile,

@@ -18,6 +18,7 @@ from statistics import median
 from time import perf_counter
 
 import httpx
+import pytest
 from structlog.testing import capture_logs
 
 from morgan_brain.surfaces.team_config import (
@@ -28,7 +29,7 @@ from morgan_brain.surfaces.team_config import (
     agents_of,
     read_config,
 )
-from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app
+from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app, main
 
 PLATFORM = "/v1/spaces/platform"
 CATALOG = "/v1/spaces/catalog"
@@ -217,7 +218,9 @@ async def test_enterprise_roster_reload_preserves_authorization_and_evidence(
 
 
 @contextmanager
-def _serve(cfg: Path, env: dict[str, str]) -> Iterator[tuple[str, subprocess.Popen[bytes]]]:
+def _serve(
+    cfg: Path, env: dict[str, str], *, revocations: Path | None = None
+) -> Iterator[tuple[str, subprocess.Popen[bytes]]]:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
@@ -231,6 +234,8 @@ def _serve(cfg: Path, env: dict[str, str]) -> Iterator[tuple[str, subprocess.Pop
         "--port",
         str(port),
     ]
+    if revocations is not None:
+        command.extend(["--revocations", str(revocations)])
     with log.open("wb") as output:
         process = subprocess.Popen(
             command,
@@ -370,3 +375,146 @@ async def test_reload_acknowledges_generation_without_credentials(tmp_path: Path
         ("team-memory.reloaded", 2, 2),
     ]
     assert all(token not in repr(logs) for token in env.values())
+
+
+def _deny_file(root: Path) -> Path:
+    directory = root / "operator"
+    directory.mkdir(mode=0o700)
+    return directory / "revocations.json"
+
+
+def _deny(path: Path, names: list[str]) -> None:
+    _write(path, {"version": 1, "revoked_agents": names})
+    path.chmod(0o600)
+
+
+def _ledger_notes(api: httpx.Client, env: dict[str, str], revoked: str) -> list[str]:
+    ids = []
+    for text in ("Release is Tuesday", "Release is Wednesday"):
+        body = {"text": text, "revises": ids.copy()}
+        reply = api.post(PLATFORM + "/remember", headers=_headers(env, revoked), json=body)
+        assert reply.status_code == 201
+        ids.append(reply.json()["memory_id"])
+    return ids
+
+
+def _observe(api: httpx.Client, env: dict[str, str], ids: list[str]) -> dict:
+    reply = api.post(PLATFORM + "/evidence", headers=_headers(env, "reader"), json={"ids": ids})
+    assert reply.status_code == 200
+    return reply.json()
+
+
+def _denied(api: httpx.Client, env: dict[str, str], name: str) -> None:
+    headers = _headers(env, name)
+    for route in ("/v1/spaces", CATALOG):
+        assert api.get(route, headers=headers).status_code == 401
+    for route, data in (
+        ("/remember", {"text": "Not admitted"}),
+        ("/recall", {"query": "Release"}),
+        ("/evidence", {"ids": ["marker"]}),
+        ("/decisions", {}),
+    ):
+        assert api.post(PLATFORM + route, headers=headers, json=data).status_code == 401
+
+
+def test_cli_independent_revocation_keeps_evidence_on_mixed_reload_and_restart(
+    tmp_path: Path,
+) -> None:
+    cfg, env, revocations = tmp_path / "team.json", _credentials(), _deny_file(tmp_path)
+    configuration = _baseline(tmp_path)
+    configuration["agents"]["writer"]["grants"]["platform"] = ["read", "write"]
+    _write(cfg, configuration)
+    _deny(revocations, [])
+    log = cfg.parent / "server.log"
+    with (
+        _serve(cfg, env, revocations=revocations) as (origin, process),
+        httpx.Client(base_url=origin, trust_env=False) as api,
+    ):
+        ids = _ledger_notes(api, env, "writer")
+        before = _observe(api, env, ids)
+        _deny(revocations, ["writer"])
+        configuration["agents"]["joiner"] = {
+            "token_env": _key("joiner"),
+            "grants": {"platform": ["read"]},
+        }
+        _write(cfg, configuration)
+        _reload(process, log, "team-memory.reload-refused")
+        assert "team-memory.revocations-loaded" in log.read_text(encoding="utf-8")
+        _denied(api, env, "writer")
+        assert _observe(api, env, ids) == before
+        # Recovery must retain the previous tombstone even if the roster was unchanged.
+        _deny(revocations, [])
+        _reload(process, log, "team-memory.revocations-refused")
+        _denied(api, env, "reader")
+        _deny(revocations, ["writer"])
+        del configuration["agents"]["joiner"]
+        _write(cfg, configuration)
+        _reload(process, log, "team-memory.reloaded")
+        assert _observe(api, env, ids) == before
+    # Even a different credential on the same slug cannot make that identity live.
+    env[_key("writer")] = secrets.token_urlsafe(32)
+    env[_key("replacement")] = secrets.token_urlsafe(32)
+    configuration["agents"]["replacement"] = {
+        "token_env": _key("replacement"),
+        "grants": {"platform": ["read"]},
+    }
+    _write(cfg, configuration)
+    with (
+        _serve(cfg, env, revocations=revocations) as (origin, process),
+        httpx.Client(base_url=origin, trust_env=False) as api,
+    ):
+        _denied(api, env, "writer")
+        assert _observe(api, env, ids) == before
+        assert api.get(CATALOG, headers=_headers(env, "replacement")).status_code == 200
+        for invalid in ('{"version":2,"revoked_agents":[]}', None):
+            if invalid is None:
+                revocations.unlink()
+            else:
+                revocations.write_text(invalid, encoding="utf-8")
+            _reload(process, log, "team-memory.revocations-refused")
+            _denied(api, env, "reader")
+            _denied(api, env, "writer")
+            _deny(revocations, ["writer"])
+            _reload(process, log, "team-memory.reloaded")
+            assert _observe(api, env, ids) == before
+        assert all(value not in log.read_text(encoding="utf-8") for value in env.values())
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        '{"version":true,"revoked_agents":[]}',
+        '{"version":1,"revoked_agents":["writer","writer"]}',
+        '{"version":1,"revoked_agents":[],"extra":1}',
+        '{"version":1,"revoked_agents":["INVALID"]}',
+        '{"version":1,"revoked_agents":[],"revoked_agents":[]}',
+    ],
+)
+def test_invalid_revocation_source_refuses_start_without_storage(
+    tmp_path: Path, payload: str | None
+) -> None:
+    cfg, revocations = tmp_path / "team.json", _deny_file(tmp_path)
+    _write(cfg, _baseline(tmp_path))
+    if payload is not None:
+        revocations.write_text(payload, encoding="utf-8")
+        revocations.chmod(0o600)
+    assert main(["--config", str(cfg), "--revocations", str(revocations)]) == 2
+    assert not (tmp_path / "store").exists()
+
+
+def test_revocation_file_rejects_links_and_nonregular_files(tmp_path: Path) -> None:
+    cfg, path = tmp_path / "team.json", _deny_file(tmp_path)
+    _write(cfg, _baseline(tmp_path))
+    source = path.with_name("source.json")
+    _deny(source, [])
+    args = ["--config", str(cfg), "--revocations", str(path)]
+    path.symlink_to(source)
+    assert main(args) == 2
+    path.unlink()
+    os.link(source, path)
+    assert main(args) == 2
+    path.unlink()
+    os.mkfifo(path, mode=0o600)
+    assert main(args) == 2
+    assert not (tmp_path / "store").exists()

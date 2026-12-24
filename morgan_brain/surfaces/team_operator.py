@@ -51,7 +51,9 @@ def add_commands(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     if args.action == "check":
-        report = check(args.config, args.slack_routes, args.slack_agent)
+        report = check(
+            args.config, args.slack_routes, args.slack_agent, revocations=args.revocations
+        )
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
     try:

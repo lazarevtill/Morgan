@@ -161,3 +161,26 @@ def test_check_finds_a_missing_database_and_a_changed_model(
 def test_check_reports_an_unreadable_configuration(tmp_path: Path, check: Any) -> None:
     config = tmp_path / "missing.json"
     assert main(["--config", str(config), "check"]) == 1
+
+
+def test_check_reports_effective_grants_with_operator_revocations(
+    tmp_path: Path, body: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = tmp_path / "team.json"
+    cfg.write_text(json.dumps(body), encoding="utf-8")
+    private = tmp_path / "operator"
+    private.mkdir(mode=0o700)
+    deny = private / "deny.json"
+    deny.write_text('{"version":1,"revoked_agents":["bot","retired"]}', encoding="utf-8")
+    deny.chmod(0o600)
+    args = ["--config", str(cfg), "--revocations", str(deny), "check"]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert "bot" not in report["agents"]
+    assert "bot" not in report["spaces"]["sales"]["read"]
+    assert not (tmp_path / "data").exists()
+    deny.chmod(0o644)
+    assert main(args) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert not report["ok"] and not report["agents"]
+    assert not (tmp_path / "data").exists()

@@ -373,8 +373,8 @@ kill -HUP "$(systemctl show --property MainPID --value morgan-team)"
 
 The service reads the whole file, the approved Git commits and the data directory
 again and swaps them in together. Requests already running finish under the
-configuration they started with. If anything is invalid it logs
-`team-memory.reload-refused` with the reason and goes on unchanged; otherwise it logs
+configuration they started with. If the roster is invalid it logs
+`team-memory.reload-refused` with the reason and keeps that roster unchanged; otherwise it logs
 `team-memory.reloaded`. Each acknowledgement carries a process-local
 `reload_attempt` (starting at 1) and the active `generation` (starting at
 1 on startup; increments only after successful reload). These are diagnostic
@@ -389,7 +389,7 @@ the environment in advance under its own name, such as
 working at the reload. Otherwise restart the service. The agent keeps its name, so
 its retried writes are still recognised.
 
-**Urgent revocation is not a failed mixed update.** An invalid replacement
+**Urgent revocation without a configured deny source is not a failed mixed update.** An invalid replacement
 keeps the entire previous policy active, even when the replacement also removed
 a credential. For example, combining a removal with a new agent whose
 credential is missing refuses the whole reload. The removed identity can still
@@ -407,15 +407,64 @@ principal; do not reuse it to represent another human or runtime. The name
 participates in write attribution and receipt identity. Replacing a person
 requires distinct application identity and a reviewed operator policy.
 
-An independently applied revocation authority (e.g. a durable deny decision
-that remains effective during an unrelated roster validation failure), stable
-subject namespaces, and authenticated IdP-based lifecycle integration are
-separate design work, not a feature of this static pilot. A production design
-must define how revocations are authenticated, persisted, audited, synchronized
-and recovered, and how already-started requests are treated. Acceptance must
-include refusal of an invalid mixed update without restoring revoked access,
-process restart, concurrent requests, subject reassignment and credential
-rotation. Do not claim these properties for the current process-local counters.
+### Independent operator revocations (opt-in)
+
+Start the service with a **separate** private deny file, using an absolute path:
+
+```json
+{"version":1,"revoked_agents":[]}
+```
+
+```sh
+morgan-team --config /private/team.json --revocations /private/operator/deny.json check
+morgan-team --config /private/team.json --revocations /private/operator/deny.json
+```
+
+Create the existing owner-only directory (0700) and regular file (0600) under
+the service account; keep the deny file outside roster, space database and
+backup/restore material. Links, nonregular files, unknown schema versions,
+extra fields, non-slug or duplicate entries, missing and oversized files are
+refused. This is bounded at 50,000 distinct tombstones and 4 MiB. A retired
+name need not be present in the roster: keeping it in the file prevents
+accidental reassignment of that name. The file never grants access, and there
+is no HTTP endpoint for changing it.
+
+The operator atomically replaces the file (same private directory and owner,
+complete new JSON, retaining all old entries) and sends SIGHUP. The service
+validates this file **first**, temporarily refusing new authentication until it
+has a valid deny state. It logs `team-memory.revocations-loaded` with the
+reload attempt before validating the roster. The denial stays active even if
+the subsequent roster reload fails. All new HTTP requests with a revoked
+identity receive the same 401 as missing authentication; other identities
+retain the last valid roster. A malformed, unreadable, missing or reduced
+deny list causes `team-memory.revocations-refused` and all new authentication
+is refused, rather than silently reverting to an earlier deny policy. A correct
+file retaining acknowledged tombstones recovers service after SIGHUP. An
+already-authenticated request may finish; this is not cancellation of in-flight
+operations. The independent deny acknowledgement is not a roster acknowledgement.
+Verify denial and authorized readback before treating operator action as complete.
+
+At startup a configured source must validate. Preserve the authoritative deny
+file separately through every restart, including when restoring an older
+roster or database. The running process rejects deletion of acknowledged
+tombstones; it cannot detect an operator supplying a **different valid but
+older file after restart** or intentionally removing the CLI option. Protect
+the launch arguments and the authoritative file from rollback, unauthorized
+replacement and memory backup restoration; maintain an independently reviewed
+operator audit/backup process with the latest tombstones. Do not remove
+tombstones to restore an application identity, even after restart; provision a
+new identity with a fresh credential and reviewed grants, retaining the old
+tombstone. Disabling this opt-in feature returns to the original static
+roster-only behavior and requires operator review. `check` with the same
+option reports only effective unrevoked grants, or refusal for an invalid
+source. It does not certify freshness against a past running process.
+
+This is one locally controlled service's deny-only static policy; it is not
+a distributed revocation service, rollback-resistant authority, IdP integration
+or stable human subject namespace. Production still needs authenticated,
+durably audited and synchronized revocation decisions, verified subject
+identity, lifecycle provisioning and an in-flight authorization policy across
+all serving instances.
 
 ## Create, back up, restore and retire a space
 
