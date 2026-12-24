@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 import socket
 import subprocess
 import sys
+from hashlib import sha256
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -187,11 +189,26 @@ def _team_notes(
     evidence = reader.evidence("platform", [old, current])
     assert [row["revision_state"] for row in evidence["records"]] == ["inactive", "active"]
     preview = preview_artifact_context(reader, "platform", root, selected_ids=[current])
+    # Capture the original fresh service response separately. This is not an external
+    # trust anchor or permission proof; it tests later integrity relative to that response.
+    original_digest = preview["preview_sha256"]
+    original_namespace = preview["source"]["namespace"]
     verify_context_preview(
-        preview,
-        expected_sha256=preview["preview_sha256"],
-        expected_namespace=preview["source"]["namespace"],
+        preview, expected_sha256=original_digest, expected_namespace=original_namespace
     )
+    changed = copy.deepcopy(preview)
+    changed["included"][1]["text"] = "Synthetic amended copy"
+    changed["included"][1]["content_sha256"] = sha256(b"Synthetic amended copy").hexdigest()
+    changed_body = {key: value for key, value in changed.items() if key != "preview_sha256"}
+    changed["preview_sha256"] = sha256(
+        json.dumps(
+            changed_body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        ).encode("utf-8")
+    ).hexdigest()
+    with pytest.raises(ValueError, match="preview digest mismatch"):
+        verify_context_preview(
+            changed, expected_sha256=original_digest, expected_namespace=original_namespace
+        )
     assert [row["memory_id"] for row in preview["included"]] == [root, current]
     assert "restricted-for-preview" not in json.dumps(preview)
     assert preview["transfer_authorized"] is False
@@ -212,7 +229,46 @@ def _team_notes(
         assert shared["mode"] == "hybrid"
 
 
+def _validated_endpoint(endpoint: str | None) -> str | None:
+    """Only an explicitly configured literal loopback embedding URL for this demo."""
+    if endpoint is None:
+        return None
+    match = re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\]):([0-9]{1,5})/v1", endpoint)
+    if match is None or not 1 <= int(match.group(1)) <= 65535:
+        raise ValueError("Peer demo requires literal loopback HTTP with explicit port and /v1")
+    return endpoint
+
+
+@pytest.mark.parametrize("endpoint", [None, "http://127.0.0.1:8000/v1", "http://[::1]:65535/v1"])
+def test_peer_demo_accepts_literal_loopback(endpoint: str | None) -> None:
+    assert _validated_endpoint(endpoint) == endpoint
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "",
+        "http://localhost:8000/v1",
+        "https://127.0.0.1:8000/v1",
+        "http://192.0.2.1:8000/v1",
+        "http://127.0.0.1/v1",
+        "http://127.0.0.1:0/v1",
+        "http://127.0.0.1:65536/v1",
+        "http://127.0.0.1:8000/v1/",
+        "http://127.0.0.1:8000/v1?x=1",
+        "http://127.0.0.1:8000/v1#x",
+        "http://name@127.0.0.1:8000/v1",
+        "http://127.0.0.1:8000/v1\n",
+        "http://127.0.0.2:8000/v1",
+    ],
+)
+def test_peer_demo_rejects_noncanonical_endpoint(endpoint: str) -> None:
+    with pytest.raises(ValueError, match="literal loopback"):
+        _validated_endpoint(endpoint)
+
+
 def test_public_handbook_team_and_personal_memory(tmp_path: Path) -> None:
+    endpoint = _validated_endpoint(os.environ.get("PEER_DEMO_EMBEDDING_ENDPOINT"))
     handbook, revision = _handbook(tmp_path / "handbook")
     _personal_check(tmp_path / "personal")
     cfg, env = tmp_path / "team.json", _credentials()
@@ -224,7 +280,6 @@ def test_public_handbook_team_and_personal_memory(tmp_path: Path) -> None:
         ]
     }
     # Optional explicitly chosen local embedding server; default binds but does not listen.
-    endpoint = os.environ.get("PEER_DEMO_EMBEDDING_ENDPOINT")
     mode = "hybrid" if endpoint else "lexical_only"
     with socket.socket() as unavailable:
         unavailable.bind(("127.0.0.1", 0))

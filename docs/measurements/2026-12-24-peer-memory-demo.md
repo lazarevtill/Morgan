@@ -29,8 +29,13 @@ context preview code all execute; identities are randomized ephemeral fixtures.
 | Shared vs personal | Shared note found via team HTTP; private phrase absent from team results, shared phrase absent from personal results |
 | Identity and scope | 3/3 forbidden operations return 403: reader write, other-group recall, other-group exact evidence |
 | Correction | Prior ID inactive, corrected ID active; current note retrieved and superseded note excluded |
-| Selective context preview | 2/3 graph nodes included (root + selected); appendix text absent; exact digest verifies; transfer not authorized |
+| Selective context preview | 2/3 graph nodes included (root + selected); appendix text absent; original-response integrity verifies; transfer not authorized |
 | Git update | Working-tree edit invisible; unpinned commit invisible; reload with explicit new revision reveals marker with exact revision; other space receives no handbook |
+
+The preview digest and namespace are captured from the fresh service response; verification
+here demonstrates consistency with that response, not an independently authenticated
+external anchor, current permission or provenance proof. A copied preview with modified
+selected text and recomputed hashes must fail against the separately retained original digest.
 
 The selectively withheld source is visible to a full authorized reader; the
 preview controls projection, not item-level access. This verifies neither
@@ -125,6 +130,10 @@ Stop the reference server when done. The test requires genuine hybrid results
 in this explicit lane; falling back is a test failure, not silently counted as
 semantic success. Other approved 384-dimensional OpenAI-compatible loopback
 embedding models may run the same test, but their metrics are different runs.
+The demo rejects non-literal/non-loopback endpoints before starting its service. Only
+`http://127.0.0.1:PORT/v1` or `http://[::1]:PORT/v1` with a valid explicit port are accepted
+(no credentials, query or fragment). Choose a trusted local embedding process: this URL
+check does not establish the process's identity or govern its own network behavior.
 The reference server is a benchmark adapter, not a production deployment.
 
 On the same exact integrated source tree, the following existing functional
