@@ -337,6 +337,45 @@ the agent whose key the Slack worker holds and reports channels it has no grant 
 The exit status is 0 only when the service would start and every space would open.
 Credentials are never printed. No model is asked.
 
+### Static roster capacity
+
+The operator configuration accepts up to 10,000 agent identities, 2,048 named
+spaces and 2,048 grant-sharing teams. A team may list up to 10,000 members.
+A file is limited to 16 MiB, 100,000 team memberships, and normally 250,000 grant
+applications (direct grants plus each team's member count times its space-grant
+count, even if multiple teams confer the same permission). These separate bounds
+prevent a compact inherited-grant configuration from expanding without limit.
+They do not allocate storage or authorize new users. The HTTP request-body limit
+is still 64 KiB. Each agent needs its own valid, distinct credential and explicit
+permissions, either direct or inherited. No wildcard or global read is added.
+
+A compatibility exception preserves files within **all previous shape and
+size limits** (64 KiB, 256 agents, 128 spaces, 128 teams, and the former per-team
+and per-agent caps). Such a file can represent more than 250,000 repeated
+grant applications even though it has only 32,768 distinct agent/space pairs.
+The exception caps applications at 983,040, a conservative bound from the
+minimum serialized bytes for memberships and grants (15 applications per
+input byte). Expanded rosters keep the 250,000 limit; the exception does not
+relax credential, permission, storage or HTTP rules. Keep an original
+configuration and authoritative revocation file during upgrades. Downgrading
+software is supported only with an old-compatible roster and independently
+validated access policy; the optional revocation feature is not supported
+by earlier versions. Do not downgrade if that would re-enable denied identities.
+
+Credential lookup uses a per-service private keyed digest index and checks the
+candidate against the selected credential. A reload creates a new index with
+the replacement configuration; requests that already held the old service
+finish using their original configuration. The old notes and evidence are not
+rewritten or migrated. An invalid replacement is refused without swapping the
+running service.
+
+This is static agent-identity capacity, not a built-in IdP or directory service.
+Environment-variable limits at process start depend on the OS and deployment;
+a larger roster also needs operator-managed credential provisioning and rotation.
+The ASGI/SQLite store, model service, disk and per-space database capacity still
+bound concurrent throughput. The static roster and membership limits are not
+concurrency guarantees. See [measured capacity](measurements/2026-12-24-team-static-scale.md).
+
 ## Change access or the handbook without a restart
 
 Edit `team.json`, run `check`, then send the service SIGHUP:
@@ -347,10 +386,14 @@ kill -HUP "$(systemctl show --property MainPID --value morgan-team)"
 
 The service reads the whole file, the approved Git commits and the data directory
 again and swaps them in together. Requests already running finish under the
-configuration they started with. If anything is invalid it logs
-`team-memory.reload-refused` with the reason and goes on unchanged; otherwise it logs
-`team-memory.reloaded`. A handbook whose text and models did not change keeps its
-index. A changed one answers by keywords until its index is built.
+configuration they started with. If the roster is invalid it logs
+`team-memory.reload-refused` with the reason and keeps that roster unchanged; otherwise it logs
+`team-memory.reloaded`. Each acknowledgement carries a process-local
+`reload_attempt` (starting at 1) and the active `generation` (starting at
+1 on startup; increments only after successful reload). These are diagnostic
+counters, not durable policy version identifiers, and reset on restart. They
+contain no credentials or roster membership. A handbook whose text and models
+did not change keeps its index. A changed one answers by keywords until its index is built.
 
 A running process does not see new environment variables. Removing an agent or a grant
 needs only a reload. To replace a credential without a restart, put the next one into
@@ -358,6 +401,85 @@ the environment in advance under its own name, such as
 `MORGAN_TEAM_KEY_LOCAL_PLATFORM_B`, and point `token_env` to it; the old one stops
 working at the reload. Otherwise restart the service. The agent keeps its name, so
 its retried writes are still recognised.
+
+**Urgent revocation without a configured deny source is not a failed mixed update.** An invalid replacement
+keeps the entire previous policy active, even when the replacement also removed
+a credential. For example, combining a removal with a new agent whose
+credential is missing refuses the whole reload. The removed identity can still
+authenticate under the old generation. Do not count an edit or SIGHUP delivery
+as revocation: validate and apply the removal alone, check the successful
+acknowledgement and confirm denial with an authorized verification procedure.
+If that cannot be established, stop serving the affected deployment through
+the operator's existing service controls until access is verified. Do not
+partially apply an invalid roster. Already-started requests retain their original
+configuration, including after successful removal.
+
+Names of static agents are application identities and audit labels, not
+verified human subjects. Keep a name for credential rotation by the same
+principal; do not reuse it to represent another human or runtime. The name
+participates in write attribution and receipt identity. Replacing a person
+requires distinct application identity and a reviewed operator policy.
+
+### Independent operator revocations (opt-in)
+
+Start the service with a **separate** private deny file, using an absolute path:
+
+```json
+{"version":1,"revoked_agents":[]}
+```
+
+```sh
+morgan-team --config /private/team.json --revocations /private/operator/deny.json check
+morgan-team --config /private/team.json --revocations /private/operator/deny.json
+```
+
+Create the existing owner-only directory (0700) and regular file (0600) under
+the service account; keep the deny file outside roster, space database and
+backup/restore material. Links, nonregular files, unknown schema versions,
+extra fields, non-slug or duplicate entries, missing and oversized files are
+refused. This is bounded at 50,000 distinct tombstones and 4 MiB. A retired
+name need not be present in the roster: keeping it in the file prevents
+accidental reassignment of that name. The file never grants access, and there
+is no HTTP endpoint for changing it.
+
+The operator atomically replaces the file (same private directory and owner,
+complete new JSON, retaining all old entries) and sends SIGHUP. The service
+validates this file **first**, temporarily refusing new authentication until it
+has a valid deny state. It logs `team-memory.revocations-loaded` with the
+reload attempt before validating the roster. The denial stays active even if
+the subsequent roster reload fails. All new HTTP requests with a revoked
+identity receive the same 401 as missing authentication; other identities
+retain the last valid roster. On SIGHUP, a malformed, unreadable, missing or
+reduced deny list causes `team-memory.revocations-refused` and all new
+authentication is refused, rather than silently reverting to an earlier deny
+policy. Startup also validates the file. The service does not read it on every
+request; operators need separate monitoring to detect changes between reloads. A correct
+file retaining acknowledged tombstones recovers service after SIGHUP. An
+already-authenticated request may finish; this is not cancellation of in-flight
+operations. The independent deny acknowledgement is not a roster acknowledgement.
+Verify denial and authorized readback before treating operator action as complete.
+
+At startup a configured source must validate. Preserve the authoritative deny
+file separately through every restart, including when restoring an older
+roster or database. The running process rejects deletion of acknowledged
+tombstones; it cannot detect an operator supplying a **different valid but
+older file after restart** or intentionally removing the CLI option. Protect
+the launch arguments and the authoritative file from rollback, unauthorized
+replacement and memory backup restoration; maintain an independently reviewed
+operator audit/backup process with the latest tombstones. Do not remove
+tombstones to restore an application identity, even after restart; provision a
+new identity with a fresh credential and reviewed grants, retaining the old
+tombstone. Disabling this opt-in feature returns to the original static
+roster-only behavior and requires operator review. `check` with the same
+option reports only effective unrevoked grants, or refusal for an invalid
+source. It does not certify freshness against a past running process.
+
+This is one locally controlled service's deny-only static policy; it is not
+a distributed revocation service, rollback-resistant authority, IdP integration
+or stable human subject namespace. Production still needs authenticated,
+durably audited and synchronized revocation decisions, verified subject
+identity, lifecycle provisioning and an in-flight authorization policy across
+all serving instances.
 
 ## Create, back up, restore and retire a space
 
@@ -438,7 +560,7 @@ with a model name that matches its API. The app does not start the model server.
   There is no clone, fetch, hook, link following, or repo modification.
   Symlinks, LFS pointers, missing files and invalid UTF-8 are rejected.
   Limit: 256 explicitly listed files, 64 KiB each, and 4,096 sections, in total
-  over all spaces. The configuration file itself may be at most 64 KiB. At the
+  over all spaces. The operator configuration may be at most 16 MiB. At the
   section limit a 384-wide model takes about 100 MB of RAM and 30 ms of ranking
   per question; vector memory grows with the model's width.
   To refresh or remove content, update the file list or commit and
