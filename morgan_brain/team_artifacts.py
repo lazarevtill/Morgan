@@ -299,8 +299,21 @@ def export_artifact_bundle(
     return bundle
 
 
-def _verified_edges(rows: dict[str, dict[str, object]]) -> dict[str, list[str]]:
-    """The links the record texts declare, once every record's own fields hold."""
+def _validated_rows(observed: dict[str, object]) -> dict[str, dict[str, object]]:
+    try:
+        rows = _records(observed)
+    except TypeError as exc:
+        raise ValueError("Invalid bundle record") from exc
+    raw_rows = observed.get("records")
+    if not isinstance(raw_rows, list) or not 1 <= len(raw_rows) == len(rows) <= 32:
+        raise ValueError("Invalid bundle record count")
+    if any(not identity for identity in rows):
+        raise ValueError("Invalid bundle record ID")
+    return rows
+
+
+def _validated_edges(rows: dict[str, dict[str, object]]) -> dict[str, list[str]]:
+    """Rebuild the graph only from exact, integrity-checked artifact bodies."""
     expected_edges: dict[str, list[str]] = {}
     for identity, row in rows.items():
         text = row.get("text")
@@ -316,75 +329,62 @@ def _verified_edges(rows: dict[str, dict[str, object]]) -> dict[str, list[str]]:
     return expected_edges
 
 
-def _verify_rows(observed: dict[str, object]) -> bool:
-    try:
-        rows = _records(observed)
-    except TypeError as exc:
-        raise ValueError("Invalid bundle record") from exc
-    root = observed.get("root")
-    edges = observed.get("edges")
-    if not isinstance(root, str) or root not in rows or not isinstance(edges, dict):
-        raise ValueError("Invalid bundle lineage")
-    raw_rows = observed.get("records")
-    if not isinstance(raw_rows, list) or not 1 <= len(raw_rows) == len(rows) <= 32:
-        raise ValueError("Invalid bundle record count")
-    if any(not identity for identity in rows):
-        raise ValueError("Invalid bundle record ID")
-    expected_edges = _verified_edges(rows)
-    if root not in expected_edges or edges != expected_edges or _cycle(expected_edges, root):
-        raise ValueError("Invalid bundle lineage")
+def _verify_reachable(
+    root: str, identities: set[str], expected_edges: dict[str, list[str]]
+) -> None:
     reachable = {root}
     pending = [root]
     while pending:
         identity = pending.pop()
         for child in expected_edges.get(identity, ()):
-            if child not in rows:
+            if child not in identities:
                 raise ValueError("Incomplete artifact bundle")
             if child not in reachable:
                 reachable.add(child)
                 pending.append(child)
-    if reachable != set(rows):
+    if reachable != identities:
         raise ValueError("Invalid bundle lineage")
+
+
+def _verify_rows(observed: dict[str, object]) -> bool:
+    rows = _validated_rows(observed)
+    root = observed.get("root")
+    edges = observed.get("edges")
+    if not isinstance(root, str) or root not in rows or not isinstance(edges, dict):
+        raise ValueError("Invalid bundle lineage")
+    expected_edges = _validated_edges(rows)
+    if root not in expected_edges or edges != expected_edges or _cycle(expected_edges, root):
+        raise ValueError("Invalid bundle lineage")
+    _verify_reachable(root, set(rows), expected_edges)
     return all(row.get("revision_state") == "active" for row in rows.values())
 
 
-_BUNDLE_KEYS = {
-    "version",
-    "observation",
-    "observation_sha256",
-    "untrusted",
-    "execution_authorized",
-    "current",
-}
-_OBSERVATION_KEYS = {"space", "root", "records", "missing", "edges", "complete"}
-
-
-def _complete(observed: dict[str, object]) -> bool:
-    records = observed["records"]
-    return (
-        isinstance(observed["space"], str)
-        and observed["complete"] is True
-        and observed["missing"] == []
-        and isinstance(records, list)
-        and 1 <= len(records) <= 32
-    )
-
-
 def _bundle_observation(bundle: dict[str, object]) -> dict[str, object]:
-    """The observation of a bundle whose envelope is exactly this version's."""
     observed = bundle.get("observation")
-    marked = (
-        set(bundle) == _BUNDLE_KEYS
-        and bundle["version"] == BUNDLE_VERSION
-        and bundle["untrusted"] is True
-        and bundle["execution_authorized"] is False
-    )
     if (
-        not marked
-        or not isinstance(observed, dict)
-        or set(observed) != _OBSERVATION_KEYS
-        or not _complete(observed)
+        set(bundle)
+        != {
+            "version",
+            "observation",
+            "observation_sha256",
+            "untrusted",
+            "execution_authorized",
+            "current",
+        }
+        or bundle["version"] != BUNDLE_VERSION
+        or bundle["untrusted"] is not True
+        or bundle["execution_authorized"] is not False
     ):
+        raise ValueError("Incomplete or invalid artifact bundle")
+    if (
+        not isinstance(observed, dict)
+        or set(observed) != {"space", "root", "records", "missing", "edges", "complete"}
+        or not isinstance(observed["space"], str)
+        or observed["complete"] is not True
+        or observed["missing"] != []
+    ):
+        raise ValueError("Incomplete or invalid artifact bundle")
+    if not isinstance(observed["records"], list) or not 1 <= len(observed["records"]) <= 32:
         raise ValueError("Incomplete or invalid artifact bundle")
     return observed
 
