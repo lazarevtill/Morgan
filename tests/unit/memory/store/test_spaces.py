@@ -176,7 +176,7 @@ def test_a_later_failing_step_rolls_step_threes_ddl_back_too(tmp_path):
 def test_table_registry_rejects_names_outside_plain_identifier_contract(tmp_path):
     conn = build_memory_module(str(tmp_path / "m.db"))._conn
     try:
-        with pytest.raises(ValueError, match="Invalid registered table name"):
+        with pytest.raises(ValueError, match="Invalid registered table name: 'invalid-name'"):
             spaces.register(conn, model="m", dims=4, table_name="invalid-name", clock=_clock)
         assert spaces.active(conn) is None
 
@@ -186,7 +186,7 @@ def test_table_registry_rejects_names_outside_plain_identifier_contract(tmp_path
             "VALUES (?, ?, ?, ?, ?)",
             ("m", 4, "active", "invalid-name", _clock().isoformat()),
         )
-        with pytest.raises(ValueError, match="Invalid registered table name"):
+        with pytest.raises(ValueError, match="Invalid registered table name: 'invalid-name'"):
             project_tables(conn)
     finally:
         conn.close()

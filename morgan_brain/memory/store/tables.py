@@ -101,7 +101,7 @@ _TABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 def validated_table_name(name: str) -> str:
     if not _TABLE_NAME.fullmatch(name):
-        raise ValueError("Invalid registered table name")
+        raise ValueError(f"Invalid registered table name: {name!r}")
     return name
 
 
