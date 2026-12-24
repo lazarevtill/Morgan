@@ -65,8 +65,10 @@ IDs for a new note, so replaying the same committed request works after a source
 is revised. The typed SDK marks the request explicitly; an older server that
 does not support it refuses it rather than accepting unvalidated data. The
 server also reserves the structured-envelope prefix on the ordinary note path.
-Direct references must be active and unconflicted when admitted, but a source
-may change after that read; inspection checks them again. Credential-shaped
+Direct references must be active and unconflicted when admitted. The server
+checks them before embedding and again in the write transaction, so a source
+corrected in between refuses the note. A source may still change after the note
+is stored; inspection checks them again. Credential-shaped
 text admission is applied to the unescaped artifact fields as well as the
 stored envelope, not just its serialized form.
 

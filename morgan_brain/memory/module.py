@@ -321,8 +321,17 @@ class MemoryModule:
             project=memory.project,
         )
 
-    async def store(self, memory: Memory, *, expected_generation: int | None = None) -> str:
-        """Prepare outside the lock, then atomically persist every index."""
+    async def store(
+        self,
+        memory: Memory,
+        *,
+        expected_generation: int | None = None,
+        evidence_basis: list[Memory] | None = None,
+    ) -> str:
+        """Prepare outside the lock, then atomically persist every index.
+
+        ``EvidenceChanged`` when a record of *evidence_basis* changed before the write.
+        """
         if expected_generation is not None and (
             not isinstance(expected_generation, int)
             or isinstance(expected_generation, bool)
@@ -336,6 +345,10 @@ class MemoryModule:
             return original.id
         with write_transaction(self._conn):
             erasure_store.require_generation(self._conn, generation)
+            if evidence_basis:
+                await self._check_evidence_basis(
+                    evidence_basis, owner=original.user_id, project=original.project
+                )
             await self._persist_prepared_event(original, prepared, allow_replay=True)
         return original.id
 
@@ -405,7 +418,7 @@ class MemoryModule:
         with write_transaction(self._conn):
             erasure_store.require_generation(self._conn, expected_generation)
             if evidence_basis:
-                await self._check_turn_evidence(evidence_basis, owner=scope[0], project=scope[1])
+                await self._check_evidence_basis(evidence_basis, owner=scope[0], project=scope[1])
             for original, event, _generation in prepared:
                 if event is None:
                     raise ValueError("Atomic turn preparation requires new events")
@@ -413,12 +426,12 @@ class MemoryModule:
             for key, context, message in history_entries:
                 history.append(key, message, project=context)
 
-    async def _check_turn_evidence(
+    async def _check_evidence_basis(
         self, evidence_basis: list[Memory], *, owner: str, project: str
     ) -> None:
-        """SQL-only validation inside the turn transaction; no provider I/O."""
+        """SQL-only validation inside the write transaction; no provider I/O."""
         if not self._conn.in_transaction:
-            raise ValueError("Turn evidence validation requires an active transaction")
+            raise ValueError("Evidence validation requires an active transaction")
         basis_at = self._clock()
         resolved = await self.evidence(
             user_id=owner,

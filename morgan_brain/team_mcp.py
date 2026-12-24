@@ -36,7 +36,7 @@ _MEANING = {
     400: "the server rejected the input: check its size, times and any credential-like text",
     401: "the configured credential is not valid",
     403: "this agent has no such permission in that space",
-    404: "the space has no handbook",
+    404: "the space has no handbook, or the server is older than this tool",
     409: "nothing was stored: the request_id belongs to another note, artifact sources are not "
     "active, unconflicted notes, or a note in revises cannot be corrected",
     413: "the text is too large",

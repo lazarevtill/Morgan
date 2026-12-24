@@ -36,6 +36,7 @@ from morgan_brain.composition import MemoryContext, build_memory_context, open_e
 from morgan_brain.config import Settings
 from morgan_brain.logging_setup import configure_logging
 from morgan_brain.memory.credentials import CredentialRefused
+from morgan_brain.memory.errors import EvidenceChanged
 from morgan_brain.memory.recall.fusion import reciprocal_rank_fusion
 from morgan_brain.memory.revisions import RevisionError
 from morgan_brain.memory.store import spaces as embedding_spaces
@@ -359,6 +360,7 @@ class TeamMemory:
                 return {"space": space, "memory_id": identity}
             # Only a new delivery needs current direct sources. A lost response to a
             # committed note can still be reconciled when its sources have changed.
+            sources: list[Memory] = []
             if artifact is not None and artifact.source_ids:
                 evidence = await ctx.gate.evidence(
                     user_id="team", project=space, evidence_ids=artifact.source_ids
@@ -367,6 +369,7 @@ class TeamMemory:
                     row.revision_state != "active" for row in evidence.records
                 ):
                     raise _ArtifactSourcesUnavailable
+                sources = evidence.records
             _limit_database(ctx.conn, self._page_budget)
             await self._note_model.prove(space, ctx)
             await ctx.gate.store(
@@ -383,11 +386,16 @@ class TeamMemory:
                     scope=Scope.SHARED,
                     instruction_like=text.lstrip().casefold().startswith(INSTRUCTION_PREFIXES),
                     id=identity,
-                )
+                ),
+                evidence_basis=sources,
             )
         except EventIdentityConflict:
             # The same delivery may have been stored while this one was being embedded.
             await _delivered(ctx, identity, text, revises, effective_at)
+        except EvidenceChanged:
+            # A source changed during embedding, unless a retry was stored before it did.
+            if not await _delivered(ctx, identity, text, revises, effective_at):
+                raise _ArtifactSourcesUnavailable from None
         except _NOTE_MODEL_FAILURES as exc:
             self._note_model.failed(space, exc)
             raise
