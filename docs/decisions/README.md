@@ -19,6 +19,7 @@ For setup, start with [wiring](../WIRING.md). For results, use the
 - [Explicit conversation export memory](explicit-conversation-export.md)
 - [Optional resumable checkpoints](optional-checkpoints.md)
 - [Default chat stops at unresolved revision forks](default-chat-conflict-guard.md)
+- [Team memory: component boundary and implementation audit](team-memory-component-boundary.md)
 
 ## Model and reader contracts
 
