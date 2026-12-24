@@ -22,6 +22,7 @@ from morgan_brain.surfaces.team_config import (
     reason,
 )
 from morgan_brain.surfaces.team_models import handbook_indexes, require_embedding_mode
+from morgan_brain.surfaces.team_revocations import read_revocations
 from morgan_brain.surfaces.team_storage import TeamStorage
 
 
@@ -34,9 +35,16 @@ class _Problems(list[str]):
             return None
 
 
-def check(path: Path, routes: Path | None, slack_agent: str | None) -> dict[str, Any]:
+def check(
+    path: Path, routes: Path | None, slack_agent: str | None, *, revocations: Path | None = None
+) -> dict[str, Any]:
     problems = _Problems()
     report: dict[str, Any] = {}
+    revoked = (
+        problems.attempt("revocations", lambda: read_revocations(revocations))
+        if revocations is not None
+        else frozenset()
+    )
     config = problems.attempt("configuration", lambda: read_config(path))
     if config is not None:
         grants = effective_grants(config)
@@ -44,6 +52,7 @@ def check(path: Path, routes: Path | None, slack_agent: str | None) -> dict[str,
         report["agents"] = {
             agent: {space: sorted(allowed) for space, allowed in sorted(spaces.items())}
             for agent, spaces in sorted(grants.items())
+            if revoked is not None and agent not in revoked
         }
         report["spaces"] = _spaces(config, report["agents"], problems)
         report["handbooks"] = _handbooks(config, problems)

@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, ValidationError
 
 from morgan_brain.team_handbook import HandbookEmbedding, HandbookSource
 
@@ -20,7 +20,24 @@ PageBudget = Literal[2048, 4096, 8192, 16384, 32768, 65536]
 SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}")
 TOKEN_ENV = re.compile(r"MORGAN_TEAM_KEY_[A-Z][A-Z0-9_]{0,70}")
+# HTTP callers stay bounded independently of the operator-owned configuration.
 MAX_BODY = 65536
+MAX_CONFIG_BYTES = 16 * 1024 * 1024
+MAX_AGENTS = 10_000
+MAX_SPACES = 2_048
+MAX_TEAMS = 2_048
+# Charge inheritance by memberships and grant applications, including duplicates.
+MAX_MEMBERSHIPS = 100_000
+MAX_GRANT_APPLICATIONS = 250_000
+# Preserve every formerly admissible file. These are separate from the HTTP cap,
+# even though the previous operator input limit used the same numeric value.
+LEGACY_CONFIG_BYTES = 65_536
+LEGACY_AGENTS = 256
+LEGACY_SPACES = 128
+LEGACY_TEAMS = 128
+# Every team member occupies >=3 JSON bytes and every grant >=12.
+# With m<=256 and g<=128, m*g <=15*(3*m+12*g).
+LEGACY_GRANT_APPLICATIONS = 15 * LEGACY_CONFIG_BYTES
 
 
 def reason(error: Exception) -> str:
@@ -36,14 +53,14 @@ class Strict(BaseModel):
 
 class AgentConfig(Strict):
     token_env: str
-    grants: dict[str, list[Permission]] = Field(default_factory=dict, max_length=128)
+    grants: dict[str, list[Permission]] = Field(default_factory=dict, max_length=MAX_SPACES)
 
 
 class TeamConfig(Strict):
     """A named set of agents that share grants, in addition to each agent's own."""
 
-    members: list[str] = Field(min_length=1, max_length=256)
-    grants: dict[str, list[Permission]] = Field(min_length=1, max_length=128)
+    members: list[str] = Field(min_length=1, max_length=MAX_AGENTS)
+    grants: dict[str, list[Permission]] = Field(min_length=1, max_length=MAX_SPACES)
 
 
 class NoteEmbedding(HandbookEmbedding):
@@ -51,12 +68,13 @@ class NoteEmbedding(HandbookEmbedding):
 
 
 class Config(Strict):
+    _legacy_admission: bool = PrivateAttr(default=False)
     version: Literal[1]
     data_dir: str
     max_db_pages_per_space: PageBudget = 16_384
-    spaces: list[str] = Field(min_length=1, max_length=128)
-    agents: dict[str, AgentConfig] = Field(min_length=1, max_length=256)
-    teams: dict[str, TeamConfig] = Field(default_factory=dict, max_length=128)
+    spaces: list[str] = Field(min_length=1, max_length=MAX_SPACES)
+    agents: dict[str, AgentConfig] = Field(min_length=1, max_length=MAX_AGENTS)
+    teams: dict[str, TeamConfig] = Field(default_factory=dict, max_length=MAX_TEAMS)
     handbooks: dict[str, list[HandbookSource]] = Field(default_factory=dict, max_length=16)
     handbook_embedding: HandbookEmbedding | None = None
     handbook_reranker: HandbookEmbedding | None = None
@@ -64,6 +82,38 @@ class Config(Strict):
     note_reranker: HandbookEmbedding | None = None
     # The client gives up after ten seconds.
     recall_deadline_seconds: float = Field(default=4.0, ge=1, le=9)
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> Config:
+        if len(data) > MAX_CONFIG_BYTES:
+            raise ValueError("Team configuration is too large")
+        decoded = decode(data)
+        version = decoded.get("version") if isinstance(decoded, dict) else None
+        if not isinstance(version, int) or isinstance(version, bool):
+            raise TypeError("Invalid team configuration version")
+        config = cls.model_validate(decoded)
+        cls._mark_file_admission(config, len(data))
+        return config
+
+    def _mark_file_admission(self, size: int) -> None:
+        self._legacy_admission = size <= LEGACY_CONFIG_BYTES and self._legacy_shape()
+
+    def _legacy_shape(self) -> bool:
+        return (
+            len(self.agents) <= LEGACY_AGENTS
+            and len(self.spaces) <= LEGACY_SPACES
+            and len(self.teams) <= LEGACY_TEAMS
+            and all(len(agent.grants) <= LEGACY_SPACES for agent in self.agents.values())
+            and all(
+                len(team.members) <= LEGACY_AGENTS and len(team.grants) <= LEGACY_SPACES
+                for team in self.teams.values()
+            )
+        )
+
+    def grant_application_limit(self) -> int:
+        if self._legacy_admission and self._legacy_shape():
+            return LEGACY_GRANT_APPLICATIONS
+        return MAX_GRANT_APPLICATIONS
 
 
 @dataclass(frozen=True)
@@ -92,22 +142,14 @@ def decode(data: bytes) -> Any:
     )
 
 
-def _validated(data: bytes) -> Config:
-    decoded = decode(data)
-    version = decoded.get("version") if isinstance(decoded, dict) else None
-    if not isinstance(version, int) or isinstance(version, bool):
-        raise TypeError("Invalid team configuration version")
-    return Config.model_validate(decoded)
-
-
 def read_config(path: Path) -> Config:
     """The configuration with every name in it resolved. No secret or storage is touched."""
     with path.open("rb") as source:
-        data = source.read(MAX_BODY + 1)
-    if len(data) > MAX_BODY:
+        data = source.read(MAX_CONFIG_BYTES + 1)
+    if len(data) > MAX_CONFIG_BYTES:
         raise ValueError("Team configuration is too large")
     try:
-        config = _validated(data)
+        config = Config.from_bytes(data)
     except (TypeError, ValueError, RecursionError):
         raise ValueError("Invalid team configuration") from None
     root = Path(config.data_dir)
@@ -126,9 +168,9 @@ def read_config(path: Path) -> Config:
 
 
 def _checked_grants(
-    grants: Mapping[str, list[Permission]], spaces: Iterable[str]
+    grants: Mapping[str, list[Permission]], spaces: frozenset[str]
 ) -> dict[str, frozenset[Permission]]:
-    if not grants.keys() <= set(spaces) or any(
+    if not grants.keys() <= spaces or any(
         not permissions or len(set(permissions)) != len(permissions)
         for permissions in grants.values()
     ):
@@ -136,11 +178,19 @@ def _checked_grants(
     return {space: frozenset(permissions) for space, permissions in grants.items()}
 
 
+def _require_grant_budget(config: Config) -> None:
+    memberships = sum(len(team.members) for team in config.teams.values())
+    direct = sum(len(agent.grants) for agent in config.agents.values())
+    inherited = sum(len(team.members) * len(team.grants) for team in config.teams.values())
+    if memberships > MAX_MEMBERSHIPS or direct + inherited > config.grant_application_limit():
+        raise ValueError("Team membership or grant expansion budget exceeded")
+
+
 def effective_grants(config: Config) -> dict[str, dict[str, frozenset[Permission]]]:
     """What each agent may do: its own grants and those of every team it is a member of."""
-    result = {
-        name: _checked_grants(agent.grants, config.spaces) for name, agent in config.agents.items()
-    }
+    _require_grant_budget(config)
+    spaces = frozenset(config.spaces)
+    result = {name: _checked_grants(agent.grants, spaces) for name, agent in config.agents.items()}
     for name, team in config.teams.items():
         if (
             not SLUG.fullmatch(name)
@@ -148,7 +198,7 @@ def effective_grants(config: Config) -> dict[str, dict[str, frozenset[Permission
             or not result.keys() >= set(team.members)
         ):
             raise ValueError("A team needs a lowercase slug and distinct, configured agents")
-        grants = _checked_grants(team.grants, config.spaces)
+        grants = _checked_grants(team.grants, spaces)
         for member in team.members:
             for space, permissions in grants.items():
                 result[member][space] = result[member].get(space, frozenset()) | permissions

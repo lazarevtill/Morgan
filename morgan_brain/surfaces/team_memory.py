@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hmac
 import os
 import secrets
 import signal
@@ -41,6 +42,7 @@ from morgan_brain.memory.recall.fusion import reciprocal_rank_fusion
 from morgan_brain.memory.revisions import RevisionError
 from morgan_brain.memory.store import spaces as embedding_spaces
 from morgan_brain.memory.store.episodic import EventIdentityConflict
+from morgan_brain.memory.store.transactions import read_transaction
 from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind, Scope
 from morgan_brain.providers.rerank import LocalReranker
 from morgan_brain.providers.wire import (
@@ -71,6 +73,7 @@ from morgan_brain.surfaces.team_models import (
 )
 from morgan_brain.surfaces.team_operator import add_commands
 from morgan_brain.surfaces.team_operator import run as run_operator
+from morgan_brain.surfaces.team_revocations import read_revocations
 from morgan_brain.surfaces.team_storage import SpaceRefused, TeamStorage
 from morgan_brain.team_artifacts import PREFIX, TeamArtifact
 from morgan_brain.team_handbook import (
@@ -173,6 +176,7 @@ class _Evidence(Strict):
         min_length=1, max_length=32
     )
     as_of: str | None = Field(default=None, max_length=64)
+    portable_namespace: bool = False
 
     def cutoff(self) -> datetime | None:
         return _instant(self.as_of)
@@ -265,7 +269,15 @@ class TeamMemory:
     ) -> None:
         self.storage = storage
         self.spaces = spaces
-        self._agents = agents
+        # Credentials are high-entropy and unique; use a fresh private keyed index
+        # rather than comparing the entire roster on each request.
+        self._credential_index_key = secrets.token_bytes(32)
+        self._agents_by_digest = {
+            self._credential_digest(agent.token.get_secret_value()): agent for agent in agents
+        }
+        if len(self._agents_by_digest) != len(agents):
+            raise ValueError("Credential index collision")
+        self._credential_dummy = secrets.token_urlsafe(32)
         self._page_budget = options.page_budget
         self.handbooks = dict(options.handbooks or {})
         self._note_embedding = options.note_embedding
@@ -302,16 +314,16 @@ class TeamMemory:
             if space in self.handbooks and self.handbooks[space].chunks == index.chunks:
                 self.handbooks[space] = index
 
+    def _credential_digest(self, token: str) -> bytes:
+        return hmac.digest(self._credential_index_key, token.encode("ascii"), "sha256")
+
     def principal(self, header: str) -> Agent | None:
         scheme, separator, candidate = header.partition(" ")
         if not separator or scheme.lower() != "bearer" or not TOKEN.fullmatch(candidate):
             return None
-        found = None
-        # Compare every credential using the library's timing-safe equality routine.
-        for agent in self._agents:
-            if secrets.compare_digest(candidate, agent.token.get_secret_value()):
-                found = agent
-        return found
+        agent = self._agents_by_digest.get(self._credential_digest(candidate))
+        expected = agent.token.get_secret_value() if agent is not None else self._credential_dummy
+        return agent if secrets.compare_digest(candidate, expected) else None
 
     def _store_settings(self, space: str, *, reading: bool) -> Settings:
         if space not in self.spaces:
@@ -426,18 +438,32 @@ class TeamMemory:
         return response
 
     async def evidence(
-        self, space: str, ids: list[str], *, as_of: datetime | None = None
+        self,
+        space: str,
+        ids: list[str],
+        *,
+        as_of: datetime | None = None,
+        portable_namespace: bool = False,
     ) -> dict[str, Any]:
         """Read exact source IDs, even inactive revisions, without a model or index."""
         database = self.storage.evidence_database(space)
         if database is None:
+            if portable_namespace:
+                raise SpaceRefused("Space identity unavailable")
             return {"space": space, "records": [], "missing_ids": ids}
         ctx = open_evidence_context(database, busy_timeout_ms=100)
         try:
-            result = await ctx.gate.evidence(
-                user_id="team", project=space, evidence_ids=ids, effective_at=as_of
-            )
+            with read_transaction(ctx.conn):
+                portable: dict[str, str] = {}
+                if portable_namespace:
+                    namespace = self.storage.evidence_namespace(ctx.conn, space)
+                    as_of = datetime.now(UTC)
+                    portable = {"namespace": namespace, "observed_at": as_of.isoformat()}
+                result = await ctx.gate.evidence(
+                    user_id="team", project=space, evidence_ids=ids, effective_at=as_of
+                )
             return {
+                **portable,
                 "space": space,
                 "records": [
                     _note(row)
@@ -604,7 +630,12 @@ async def _perform(service: TeamMemory, space: str, agent: str, body: _Body) -> 
         found = await service.recall(space, body.query, limit=body.limit, as_of=body.cutoff())
         return _reply(200, found)
     if isinstance(body, _Evidence):
-        return _reply(200, await service.evidence(space, body.ids, as_of=body.cutoff()))
+        return _reply(
+            200,
+            await service.evidence(
+                space, body.ids, as_of=body.cutoff(), portable_namespace=body.portable_namespace
+            ),
+        )
     listed = service.decisions(space, body.limit)
     return _reply(404, {"error": "no_handbook"}) if listed is None else _reply(200, listed)
 
@@ -657,6 +688,8 @@ def _read_body(data: Any) -> _Recall:
 def _evidence_body(data: Any) -> _Evidence:
     read = _Evidence.model_validate(data)
     read.cutoff()
+    if read.portable_namespace and read.as_of is not None:
+        raise ValueError("Portable evidence requires a current observation")
     if len(set(read.ids)) != len(read.ids):
         raise ValueError("Duplicate evidence ID")
     return read
@@ -668,25 +701,78 @@ def _agent(service: TeamMemory, request: Request) -> Agent | None:
 
 
 class _TeamRoutes:
-    def __init__(self, service: TeamMemory) -> None:
+    def __init__(self, service: TeamMemory, revocations: Path | None) -> None:
         self._service = service
+        self._revocation_path = revocations
+        self._revoked = read_revocations(revocations) if revocations is not None else frozenset()
+        self._revocation_ready = True
         self._reloading = asyncio.Lock()
+        self._generation = 1
+        self._reload_attempt = 0
+
+    def _authorized(self, service: TeamMemory, request: Request) -> Agent | None:
+        if not self._revocation_ready:
+            return None
+        agent = _agent(service, request)
+        return agent if agent is not None and agent.name not in self._revoked else None
+
+    def _checked_revocations(self, path: Path) -> frozenset[str]:
+        revoked = read_revocations(path)
+        if not self._revoked <= revoked:
+            raise ValueError("Previously acknowledged tombstones must be retained")
+        return revoked
+
+    async def _reload_revocations(self) -> bool:
+        path = self._revocation_path
+        if path is None:
+            return True
+        # Until a configured deny state has been validated, admit no new requests.
+        self._revocation_ready = False
+        try:
+            revoked = await asyncio.to_thread(self._checked_revocations, path)
+        except (ValueError, OSError) as exc:
+            log.warning(
+                "team-memory.revocations-refused",
+                reason=reason(exc),
+                reload_attempt=self._reload_attempt,
+            )
+            return False
+        self._revoked = revoked
+        self._revocation_ready = True
+        log.info(
+            "team-memory.revocations-loaded",
+            reload_attempt=self._reload_attempt,
+        )
+        return True
 
     async def reload(self, path: Path, env: Mapping[str, str]) -> bool:
         """Swap in the whole configuration as it is now, or keep the running one."""
         async with self._reloading:
+            self._reload_attempt += 1
+            if not await self._reload_revocations():
+                return False
             try:
                 fresh = await asyncio.to_thread(TeamMemory.from_file, path, env)
             except (ValueError, OSError) as exc:
-                log.warning("team-memory.reload-refused", reason=reason(exc))
+                log.warning(
+                    "team-memory.reload-refused",
+                    reason=reason(exc),
+                    generation=self._generation,
+                    reload_attempt=self._reload_attempt,
+                )
                 return False
             fresh.keep_indexes_of(self._service)
             self._service = fresh
-        log.info("team-memory.reloaded")
+            self._generation += 1
+            log.info(
+                "team-memory.reloaded",
+                generation=self._generation,
+                reload_attempt=self._reload_attempt,
+            )
         return True
 
     async def spaces(self, request: Request) -> JSONResponse:
-        agent = _agent(self._service, request)
+        agent = self._authorized(self._service, request)
         if agent is None:
             return _reply(401, {"error": "authentication_required"})
         granted = [
@@ -699,7 +785,7 @@ class _TeamRoutes:
         # The catalog is a discovery snapshot of the same authorization configuration
         # as an ordinary request, never a reusable capability or a storage probe.
         service = self._service
-        agent = _agent(service, request)
+        agent = self._authorized(service, request)
         if agent is None:
             return _reply(401, {"error": "authentication_required"})
         entries = []
@@ -719,7 +805,7 @@ class _TeamRoutes:
         self, request: Request, permission: Permission, validated: Callable[[Any], _Body]
     ) -> JSONResponse:
         service = self._service  # One configuration for the whole request.
-        agent = _agent(service, request)
+        agent = self._authorized(service, request)
         if agent is None:
             return _reply(401, {"error": "authentication_required"})
         space = str(request.path_params["space"])
@@ -760,8 +846,8 @@ class _TeamRoutes:
         return await self.handle(request, "read", _Decisions.model_validate)
 
 
-def build_team_app(service: TeamMemory) -> Starlette:
-    routes = _TeamRoutes(service)
+def build_team_app(service: TeamMemory, *, revocations: Path | None = None) -> Starlette:
+    routes = _TeamRoutes(service, revocations)
 
     app = Starlette(
         routes=[
@@ -793,6 +879,7 @@ async def _serve(server: uvicorn.Server, reload: Callable[[], Coroutine[Any, Any
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--revocations", type=Path, help="private operator-owned deny file")
     parser.add_argument("--port", type=int, default=8092)
     add_commands(parser)
     args = parser.parse_args(argv)
@@ -803,15 +890,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.action is not None:
         return run_operator(args)
     try:
+        if args.revocations is not None:
+            read_revocations(args.revocations)
         service = TeamMemory.from_file(args.config, os.environ)
+        app = build_team_app(service, revocations=args.revocations)
     except (ValueError, OSError):
         print(
-            "Cannot open team configuration, credentials or private data directory. "
-            "`morgan-team --config FILE check` names the problem.",
+            "Cannot open team configuration, credentials, revocations or private data directory. "
+            "`morgan-team --config FILE [--revocations FILE] check` names the problem.",
             file=sys.stderr,
         )
         return 2
-    app = build_team_app(service)
     server = uvicorn.Server(
         uvicorn.Config(
             app,
