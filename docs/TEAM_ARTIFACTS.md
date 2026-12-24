@@ -80,6 +80,14 @@ entailment or proof of a human origin. Plain notes are leaves. There is no claim
 that every source external to Morgan was captured. Inspect individual IDs for
 the exact original text. No source is silently replaced with a newer one.
 
+A recall hit is a candidate, not a verified handoff. An artifact can have an active
+revision and current direct references while one of its transitive sources has
+been corrected. Inspect the full bounded lineage before using a derived claim;
+if it is incomplete or not current, retain the historical record and review the
+current source instead of treating the summary as current. Distinct declared roots
+are not proof of independent corroboration. See the
+[shared-memory acceptance panel](measurements/2026-12-team-shared-memory-acceptance.md).
+
 ## Internal full evidence observations (not selective sharing)
 
 A trusted reader can explicitly retain a complete bounded artifact observation for internal

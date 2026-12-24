@@ -24,6 +24,7 @@ make those private artifacts available to a fresh clone.
 | [Git handbook retrieval comparison](2026-12-team-handbook-retrieval.md) | Synthetic BM25 and hybrid comparison with two pinned local models; includes per-query misses and false returns. |
 | [Public ArguAna handbook ranking](2026-12-team-handbook-public-arguana.md) | Controlled comparison on 96 real labelled queries and 496 candidates; not a leaderboard or production holdout. |
 | [Full public handbook retrieval corpora](2026-12-team-handbook-full-corpora.md) | Full public ArguAna and FiQA corpora; offline ranking, not a service-cap expansion. |
+| [Team shared-memory acceptance](2026-12-team-shared-memory-acceptance.md) | Scoped context switches, declared lineage, concurrent replay and corrections after restart. |
 | [Morgan end-to-end scale checks](2026-12-morgan-end-to-end-scale.md) | Team HTTP at 512 Git chunks plus 1,025 notes; core CLI/MCP lifecycle at 10,000 seeded notes. |
 | [Handbook retrieval tuning](2026-12-22-handbook-retrieval-tuning.md) | Fusion constant, embedding models and an optional reranker on four public test sets; records deviations and post-hoc runs. |
 | [Recency preference](2026-12-23-recency-preference.md) | Two bounded recency rules on the frozen probes and 72 conversations with two local models; not adopted. |
