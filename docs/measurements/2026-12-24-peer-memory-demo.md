@@ -46,7 +46,7 @@ preview controls projection, not item-level access. This verifies neither
 withdrawal of previously exported copies nor import, cross-space sharing,
 delegation, a merged team-plus-personal identity, or execution authority.
 
-## Retrieval comparison (24 December, cloud CPU, Python 3.12)
+## Historical retrieval comparison (24 December, cloud CPU, Python 3.12)
 
 Eight frozen, manually written English queries and target evidence substrings
 over the same 15 chunks are specified directly in the test. Unique word-overlap
@@ -61,9 +61,12 @@ contains the target substring; no answer generation or entailment scoring.
 | Actual Morgan lexical fallback | 7/8 | 8/8 | 3.08 ms | 427.49 ms |
 | Actual Morgan hybrid (MiniLM-L3) | 7/8 | 8/8 | 17.01 ms | 137.74 ms |
 
-Each mode passed the complete scenario (one pytest test; 3.43 s lexical and
-3.25 s hybrid). The HTTP measurements are eight sequential full requests,
-including team note recall and cold handbook preparation/provider attempt,
+This table records the original measured implementation basis above, not the
+later peer-demo revision. Each mode passed the complete scenario (one pytest
+test at that time; 3.43 s lexical and 3.25 s hybrid). An independent raw
+stdout file for those historical timings is not attached here. The HTTP
+measurements are eight sequential full requests, including team note recall
+and cold handbook preparation/provider attempt,
 not pure embedding latency, p95, sustained throughput or a model-quality
 claim. Lexical-only handbook fallback currently needs a configured loopback
 embedding endpoint; the default test binds a socket without listening to
@@ -81,6 +84,47 @@ note model, the team reader uses words instead. For larger measured retrieval,
 see [handbook tuning](2026-12-22-handbook-retrieval-tuning.md) and
 [bilingual team notes](2026-12-23-team-notes-bilingual.md).
 No claim is made that the independent reader/citation/answer quality gates pass.
+
+## Later exact-revision verification and receipt
+
+Following the fixture-isolation and canonical endpoint corrections, both
+lanes were rerun on the local candidate before publication as
+[`9d63ab8`](https://github.com/lazarevtill/Morgan/tree/9d63ab8cada2a57d516e5d74cabfd1adccedab09)
+with matching complete tree `e6bb9b80a373e645188f3454b10fabd00e47c743`
+and test blob `9c81d37a46cae63f6b811346b1eec9dcf30d5bbb`. Each run passed
+**20 tests: 19 defensive guard cases and one actual integrated scenario**.
+The commands below were used with `PYTHONPATH=.` and `--tb=short` added
+to pytest. The hybrid lane reused the exact cached model and tokenizer
+identified below; no additional model was downloaded. This later
+documentation-only receipt does not claim to have executed its own tree.
+The related six functional suites also passed 77/77 (65.63 s) on the
+immediately preceding code-identical tree
+`0f46e634d4cdd0482d6db2f724a800988bcd1356`; only a Markdown line wrap changed
+before the final 20/20 reruns.
+
+Both modes again found the target at rank 1 for 7/8 queries and within the
+first three for 8/8. The historical timing table remains unchanged;
+observed later HTTP median/max were 3.42/430.08 ms (lexical) and
+20.99/228.86 ms (hybrid), illustrating variation rather than a speed claim.
+
+The compact receipt below preserves the actual JSON and pytest summary
+stdout lines including the progress prefix; exit and revision metadata
+are labeled separately. Full local stdout/stderr were retained for this
+run, not committed; filesystem paths and unrelated diagnostics are
+excluded. Its SHA-256 (UTF-8, including final newline) is
+`30abfb16efdfee66e83fd9e219cb27d5ec60d0bfeccb47de835715531df57a5b`.
+
+```text
+measured_published_head=9d63ab8cada2a57d516e5d74cabfd1adccedab09
+measured_tree=e6bb9b80a373e645188f3454b10fabd00e47c743
+test_blob=9c81d37a46cae63f6b811346b1eec9dcf30d5bbb
+lexical_exit=0
+...................{"handbook_mode": "lexical_only", "handbook_chunks": 15, "queries": 8, "morgan_target_hit_at_3": 8, "plain_overlap_hit_at_3": 8, "morgan_cases": [true, true, true, true, true, true, true, true], "plain_overlap_cases": [true, true, true, true, true, true, true, true], "morgan_target_hit_at_1": 7, "plain_overlap_hit_at_1": 7, "http_recall_median_ms": 3.42, "http_recall_max_ms": 430.08}
+20 passed in 3.82s
+hybrid_exit=0
+...................{"handbook_mode": "hybrid", "handbook_chunks": 15, "queries": 8, "morgan_target_hit_at_3": 8, "plain_overlap_hit_at_3": 8, "morgan_cases": [true, true, true, true, true, true, true, true], "plain_overlap_cases": [true, true, true, true, true, true, true, true], "morgan_target_hit_at_1": 7, "plain_overlap_hit_at_1": 7, "http_recall_median_ms": 20.99, "http_recall_max_ms": 228.86}
+20 passed in 3.48s
+```
 
 ## Reproduce without a model
 
