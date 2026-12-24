@@ -550,7 +550,9 @@ def test_legacy_dense_roster_keeps_original_grants_but_not_expanded_admission(
     config, env = tmp_path / "team.json", _credentials()
     configuration = _legacy_dense_config(tmp_path, env)
     _write(config, configuration)
-    assert config.stat().st_size <= MAX_BODY
+    # Pin the old file admission boundary, not only a smaller dense roster.
+    config.write_bytes(config.read_bytes().ljust(65_535, b" "))
+    assert config.stat().st_size == 65_535
     validated = read_config(config)
     grants = effective_grants(validated)
     assert len(grants) == 256
