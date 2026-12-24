@@ -53,7 +53,8 @@ short notes; overlapping client requests do not establish parallel SQLite writer
 The full eligible source set and expected results are built by the tests before each lookup.
 There is no competing memory baseline, semantic-retrieval quality claim, model answer score,
 claim of verified independent evidence, crash-in-the-middle test or production load inference.
-The next matched workflow comparison is proposed in the [research review](../research/2026-12-24-shared-memory-swarm-evidence.md).
+The next matched workflow comparison is proposed in the
+[research review](../research/2026-12-24-shared-memory-swarm-evidence.md).
 
 ## Source-grounded metadata projection (CoMemBench v1)
 
@@ -115,4 +116,44 @@ The full local test run was not green: the first attempt inherited a host proxy 
 its optional SOCKS dependency; a clean-environment retry reached failures involving
 the local model guardian. At least one model-cycle failure was reproduced on the
 unchanged base tree in the same isolated wheel environment. The full local attempt
-was stopped; this is not a claim of full-suite success. CI on the candidate is required.
+was stopped; this is not a claim of full-suite success. A direct run of the trusted model
+fixture identified the local restriction: creating a Unix socket returned
+`PermissionError: [Errno 1] Operation not permitted`. No model weights or provider were involved.
+The unchanged base and the candidate's first two revisions passed the ordinary full GitHub
+test workflow, without disabling tests:
+[base run](https://github.com/lazarevtill/Morgan/actions/runs/51616729713),
+[first candidate](https://github.com/lazarevtill/Morgan/actions/runs/51672319074), and
+[prose-wrap revision](https://github.com/lazarevtill/Morgan/actions/runs/51674856221).
+The local optional metadata test remains separate from normal CI.
+
+## Measurement receipts
+
+The original run outputs are retained in the private local measurement `receipts/` archive
+at the time of this report, not distributed with the public repository. The following
+filenames are relative to that archive; hashes identify the unmodified files, which may
+include local environment paths. The commands, pinned inputs and public observations above
+allow an independent rerun without that archive.
+
+| Receipt file | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `focused-and-timing.log` | 1291 | `1ecb437b5784c7e0a84117746824818ee871ed79a8823a952600fb40ea7d1ea1` |
+| `comembench-final.log` | 1059 | `c783fce383333b79352c765bf56f2489a0ebd8c8163e6a9cd3cac8c17076c001` |
+| `team-regression.log` | 181730 | `ac86fca13e9f4c46fe8f71796c80ceb6d7e62819a94b3f1067ff72cc439f6331` |
+| `initial-suite-interrupted-proxy.log` | 989 | `8f0c4eb62e97bf1f77c269ce4c7248589e1877213e886b2f424b40b66d4cbea0` |
+| `clean-env-suite-interrupted.log` | 8367 | `d832c711c21a5d7034e0794c8f6d95363e4a95e8233ddfdcef5cb0fb58b217f4` |
+| `baseline-model-cycle.log` | 1919 | `de31344f62a498a9bbb2311c048ae0ea8a689bd6d6d4488255848670efb5962a` |
+
+Selected output from the first two receipts is reproduced below verbatim except for pytest
+progress characters and the runner-path warning, neither of which affects the values.
+
+```text
+{"fixture": "Concurrent writers, one retry per record", "writers": 8, "items_per_writer": 8, "unique_records": 64, "replayed_deliveries": 64, "exact_and_recall_after_restart": 64, "batch_wall_ms_including_retries": 369.6, "first_write_p50_ms": 20.7, "first_write_p95_ms": 43.9}
+{"fixture": "Concurrent writers, one retry per record", "writers": 32, "items_per_writer": 4, "unique_records": 128, "replayed_deliveries": 128, "exact_and_recall_after_restart": 128, "batch_wall_ms_including_retries": 716.5, "first_write_p50_ms": 85.2, "first_write_p95_ms": 112.5}
+5 passed in 8.09s
+{"descriptor_edge_count_differs_from_graph": 760, "descriptor_node_count_differs_from_graph": 764, "families": 800, "graph_edges": 16453, "graph_nodes_and_context_refs": 8975, "official_comembench_score": null, "post_restart_scoped_recall_and_exact_reads": 60, "sampled_retrieval_families": 20, "scope_records": 40}
+1 passed in 3.29s
+```
+
+The separately retained relevant-suite output ends with `221 passed, 10 subtests passed
+in 113.40s (0:01:53)`. The interrupted local full attempts are retained as failures, not
+counted as completed runs. No raw public annotation files or private runner logs are committed.
