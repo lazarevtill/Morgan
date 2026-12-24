@@ -13,7 +13,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from statistics import median
+from statistics import median, quantiles
 from time import perf_counter
 
 import httpx
@@ -24,6 +24,7 @@ from morgan_brain.surfaces.team_config import (
     MAX_CONFIG_BYTES,
     MAX_SPACES,
     agents_of,
+    effective_grants,
     read_config,
 )
 from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app
@@ -67,8 +68,8 @@ def _expand(config: dict, env: dict[str, str]) -> list[str]:
         env[variable] = secrets.token_urlsafe(32)
         config["agents"][member] = {"token_env": variable, "grants": {}}
         members.append(member)
-    # 9,997 × 25 inherited grants plus the three direct identities is close
-    # to the expansion budget without making every space visible.
+    # 9,997 × 25 inherited grants plus the three direct ones, without making
+    # every space visible.
     grants = {"platform": ["read"]} | {space: ["read"] for space in config["spaces"][2:26]}
     config["teams"] = {"cohort": {"members": members, "grants": grants}}
     return members
@@ -119,7 +120,7 @@ async def _invalid_reloads(app, path: Path, configuration: dict, env: dict[str, 
     assert not await app.state.reload(path, duplicates)
     cohort = configuration["teams"]["cohort"]
     original_grants = cohort["grants"]
-    cohort["grants"] = {space: ["read"] for space in configuration["spaces"][:30]}
+    cohort["grants"] = {space: ["read"] for space in configuration["spaces"][:61]}
     _write(path, configuration)
     assert not await app.state.reload(path, env)
     await asyncio.to_thread(path.write_bytes, b" " * (MAX_CONFIG_BYTES + 1))
@@ -214,6 +215,23 @@ async def test_enterprise_roster_reload_preserves_authorization_and_evidence(
         assert (await api.get(CATALOG, headers=previous_reader)).status_code == 401
 
 
+def test_repeated_grants_that_fitted_the_old_file_limit_are_still_accepted(tmp_path: Path) -> None:
+    configuration = _baseline(tmp_path)
+    agents = [f"a{index}" for index in range(256)]
+    spaces = [f"s{index}" for index in range(128)]
+    configuration["spaces"] = spaces
+    configuration["agents"] = {
+        name: {"token_env": f"MORGAN_TEAM_KEY_A{index}"} for index, name in enumerate(agents)
+    }
+    team = {"members": agents, "grants": {space: ["read"] for space in spaces}}
+    configuration["teams"] = {f"t{index}": team for index in range(14)}
+    cfg = tmp_path / "team.json"
+    cfg.write_text(json.dumps(configuration, separators=(",", ":")), encoding="utf-8")
+    assert cfg.stat().st_size <= MAX_BODY
+    granted = effective_grants(read_config(cfg))
+    assert sum(map(len, granted.values())) == 256 * 128
+
+
 @contextmanager
 def _serve(cfg: Path, env: dict[str, str]) -> Iterator[str]:
     with socket.socket() as free:
@@ -293,5 +311,8 @@ def test_index_matches_reference_scan_at_large_roster(tmp_path: Path) -> None:
         actual = service.principal(f"Bearer {candidate}")
         indexed.append((perf_counter() - started) * 1e6)
         assert actual == expected
-    print(f"scan_median_us={median(scans):.2f} indexed_median_us={median(indexed):.2f}")
+    for name, times in (("scan", scans), ("indexed", indexed)):
+        p95 = quantiles(times, n=20)[-1]
+        print(f"{name}_median_us={median(times):.2f} {name}_p95_us={p95:.2f}")
+    print(f"config_bytes={cfg.stat().st_size}")
     assert service.principal(f"Bearer {secrets.token_urlsafe(32)}") is None

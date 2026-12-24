@@ -341,10 +341,13 @@ Credentials are never printed. No model is asked.
 
 The operator configuration accepts up to 10,000 agent identities, 2,048 named
 spaces and 2,048 grant-sharing teams. A team may list up to 10,000 members.
-A file is limited to 16 MiB, 100,000 team memberships, and 250,000 grant
+A file is limited to 16 MiB, 100,000 team memberships, and 600,000 grant
 applications (direct grants plus each team's member count times its space-grant
 count, even if multiple teams confer the same permission). These separate bounds
 prevent a compact inherited-grant configuration from expanding without limit.
+Every file that was valid under the earlier limits (64 KiB, 256 agents, 128 spaces)
+stays within them. The reverse does not hold: an earlier version refuses a file above
+those limits, so keep a smaller file if you may need to roll the program back.
 They do not allocate storage or authorize new users. The HTTP request-body limit
 is still 64 KiB. Each agent needs its own valid, distinct credential and explicit
 permissions, either direct or inherited. No wildcard or global read is added.

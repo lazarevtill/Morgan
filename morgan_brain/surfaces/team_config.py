@@ -27,8 +27,9 @@ MAX_AGENTS = 10_000
 MAX_SPACES = 2_048
 MAX_TEAMS = 2_048
 # Charge inheritance by memberships and grant applications, including duplicates.
+# No file within the earlier limits (64 KiB, 256 agents, 128 spaces) reaches either.
 MAX_MEMBERSHIPS = 100_000
-MAX_GRANT_APPLICATIONS = 250_000
+MAX_GRANT_APPLICATIONS = 600_000
 
 
 def reason(error: Exception) -> str:

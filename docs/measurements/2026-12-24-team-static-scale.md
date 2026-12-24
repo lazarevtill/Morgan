@@ -59,6 +59,18 @@ From the repository root in Morgan's development environment:
 
 ```sh
 python -m pytest -q -s tests/integration/test_team_enterprise_config.py
+/usr/bin/time -v python -m pytest -q \
+  tests/integration/test_team_enterprise_config.py \
+  -k test_enterprise_roster_reload_preserves_authorization_and_evidence
 python -m pytest -q tests/unit/memory/test_snapshot.py \
   tests/integration/test_forget_snapshots_first.py
 ```
+
+The first command prints every figure in the table except peak RSS, which the second
+reports as "Maximum resident set size" (GNU time). The exact commands behind the original
+RSS, p95 and file-size figures were not recorded; the test has printed the last two
+since the pull requests were combined.
+
+The grant budget was 250,000 applications when this was measured. It was then raised to
+600,000, because files valid under the earlier 64 KiB limit could exceed it by repeating
+the same grants in several teams. The timings above were not repeated at that size.
