@@ -148,6 +148,9 @@ class MemoryGate:
     ) -> str:
         self.require_writable()
         self._require_scope(memory.user_id)
+        # A plain store also works with an adapter that predates both options.
+        if expected_generation is None and not evidence_basis:
+            return await self._store.store(memory)
         return await self._store.store(
             memory, expected_generation=expected_generation, evidence_basis=evidence_basis
         )
