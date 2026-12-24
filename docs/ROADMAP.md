@@ -47,7 +47,8 @@ either threshold. Keep dated comparisons in their original reports.
 
 The team pilot supports [exact evidence and structured capture, distill and handoff records](TEAM_ARTIFACTS.md).
 This links source identities and verifies bounded lineage without granting execution authority.
-Independent protected audit and live ensemble integration remain unverified.
+An operator can keep those observations in a [separate audit journal](TEAM_AUDIT.md); storing its
+head somewhere protected is left to the operator. Live ensemble integration remains unverified.
 
 The [December comparison](measurements/2026-12-retrieval-quality.md) measured three
 1,024-wide models on the same probes and on public English and Russian questions. The former

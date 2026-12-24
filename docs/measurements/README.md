@@ -10,6 +10,7 @@ Synthetic storage checks, live-model quality and deployed-user acceptance are se
 | --- | --- | --- |
 | [November reliability recheck](2026-11-reliability-recheck.md) | Reproduced defects, regression fixes, full CI and synthetic/live-provider checks for PR #129. | No independent consumer acceptance, physical delivery or production deployment. |
 | [November dependency audit](2026-11-dependency-audit.md) | Compatible dependency/tool updates, tested graphs and scan applicability. | Residual OS/tooling findings remain; results are dated. |
+| [Codacy backlog audit](2026-12-codacy-backlog-audit.md) | Every issue open on `main` after #134, what was fixed and which findings are kept on purpose. | A local scan; an issue count is not a demonstrated vulnerability. |
 | [Advisory inventory](2026-11-dependency-findings.json) | Sanitized advisory identifiers and package matches supporting that audit. | A scanner match is not proof of a reachable exploit. |
 
 The reliability report links public CI runs. Some detailed logs and private historical-secret
@@ -27,6 +28,8 @@ make those private artifacts available to a fresh clone.
 | [Handbook retrieval tuning](2026-12-22-handbook-retrieval-tuning.md) | Fusion constant, embedding models and an optional reranker on four public test sets; records deviations and post-hoc runs. |
 | [Recency preference](2026-12-23-recency-preference.md) | Two bounded recency rules on the frozen probes and 72 conversations with two local models; not adopted. |
 | [Team notes on LongMemEval-S](2026-12-22-team-notes-longmemeval.md) | 470 English questions through the note store: keywords alone against three local embedding models, and which survive a restart. |
+| [Keyword evidence on LongMemEval-S](2026-12-24-longmemeval-retrieval.md) | All 500 English questions through the handbook's keyword ranker, and 60 through the note store; finds evidence, does not judge answers. |
+| [Keyword evidence on SciFact](2026-12-scifact-keyword-retrieval.md) | 158 scientific claims against 4,401 abstracts; keyword recall equals plain SQLite FTS5. |
 | [Russian/English team notes](2026-12-23-team-notes-bilingual.md) | 76 synthetic questions through team HTTP: with and without a reranker, both language directions, late answers at 128, 256 and 512 tokens, corrections and unanswerable questions. |
 | [September baseline](2026-09-phase0-baseline.md) | Original deterministic/live retrieval, fingerprint and archive-floor measurements. |
 | [Historical retrieval summary](historical-retrieval-summary.md) | Earlier bundled-probe table and real-archive 0.6B ablation/floor results; raw 0.6B artifacts unavailable. |

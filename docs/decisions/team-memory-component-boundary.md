@@ -5,6 +5,9 @@
 See [team operation](../TEAM_MEMORY.md), [architecture](../ARCHITECTURE.md), and
 [roadmap](../ROADMAP.md) for current contracts.
 
+**Update, 2026-12-24:** #135, #136, #137 and #139 were merged after this audit. Where the text
+below calls them proposed or unmerged, it describes the audited baseline.
+
 ## Decision
 
 Morgan is the memory data plane. It stores authorized records, retrieves scoped evidence,

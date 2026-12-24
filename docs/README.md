@@ -21,6 +21,7 @@ measurements and research describe the revision and date recorded in each report
 | Immutable source corrections and effective time | [Revision client](REVISION_CLIENT.md) |
 | Exact, bounded context inspection | [Continuation context](CONTINUATION_CONTEXT.md) |
 | Offline inspection example | [Zero-model continuation](ALWAYS_ON_MEMORY_EXAMPLE.md) |
+| Team memory service, [structured artifacts](TEAM_ARTIFACTS.md) and the [operator audit journal](TEAM_AUDIT.md) | [Team memory](TEAM_MEMORY.md) |
 | Requirements for model-generated answers | [Reader capability](READER_CAPABILITY.md) |
 | Components and data flow | [Architecture](ARCHITECTURE.md) |
 

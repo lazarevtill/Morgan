@@ -401,7 +401,10 @@ await, and the store checks again before it commits. `handbook_reranker` optiona
 loopback `/rerank` model (`providers/rerank.py`) that orders the best handbook sections; without
 its answer the fused order stands. `note_reranker` does the same for notes found by meaning,
 fusing its order with the search's own. Stored notes and handbook text are untrusted evidence and
-authorize nothing. See `docs/TEAM_MEMORY.md`.
+authorize nothing. See `docs/TEAM_MEMORY.md`. `team_artifacts.py` adds typed capture, distill and
+handoff notes and inspects their sources (`docs/TEAM_ARTIFACTS.md`); an evidence read opens the
+space read-only and, like recall, leaves the whole-file scan to `check`. `team_audit.py` is an
+operator's separate journal, never an agent tool (`docs/TEAM_AUDIT.md`).
 
 `owner_ui` is an opt-in bounded macOS dialog adapter over `owner_input`, with explicit
 review, STOP and saved-review recovery. No listener or service is added; see

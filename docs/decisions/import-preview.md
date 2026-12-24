@@ -2,6 +2,8 @@
 
 **Status:** proposed CLI preview and audited lifecycle limits, not deployment acceptance.
 **Baseline:** main `f80e96321026933ad29696d715edd7d97434b6fd`.
+**Update, 2026-12-24:** #135, #136 and #139 were merged after this audit; the table below
+calls them proposals because they were at that baseline.
 
 The [official export documentation][export] describes downloading sensitive account data
 and JSON conversations. An export is not verified human authorship or authority to store

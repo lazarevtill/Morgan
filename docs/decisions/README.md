@@ -17,6 +17,7 @@ For setup, start with [wiring](../WIRING.md). For results, use the
 - [Explicit revisions and caller-declared consolidation request bytes](consolidation-revision-byte-limit.md)
 - [Conservative credential admission](credential-admission.md)
 - [Explicit conversation export memory](explicit-conversation-export.md)
+- [Inspect import candidates before memory mutation](import-preview.md)
 - [Optional resumable checkpoints](optional-checkpoints.md)
 - [Default chat stops at unresolved revision forks](default-chat-conflict-guard.md)
 - [Team memory: component boundary and implementation audit](team-memory-component-boundary.md)
@@ -34,7 +35,6 @@ For setup, start with [wiring](../WIRING.md). For results, use the
 ## Trusted tasks and local delivery
 
 - [Optional runtime extraction and compatibility contract](optional-runtime-extraction.md)
-
 - [Explicit single-attempt task execution](explicit-task-execution.md)
 - [Bounded task batches and exact execution permits](bounded-task-batches.md)
 - [Receipt reconciliation without replaying uncertain effects](task-receipt-reconciliation.md)
