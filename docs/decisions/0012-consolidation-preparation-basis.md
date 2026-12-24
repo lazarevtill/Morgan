@@ -30,7 +30,8 @@ batch, including earlier effects.
 Stale proposals are rejected explicitly. Only a fresh caller-requested preparation may
 retry; the old batch is never automatically retried.
 
-`FactOp.support_event_ids` is additive with an empty parsing default. ADD/UPDATE/DELETE
+`FactOp.support_event_ids` is additive with an empty parsing default. The JSON schema sent to
+the model requires the field, because a small model leaves an optional one out. ADD/UPDATE/DELETE
 need one to 32 distinct IDs naming the particular trusted sources shown in their prompt.
 The lexical surprise filter still selects at most 30 of the captured candidates for the
 prompt; citations outside that shown subset refuse. Changes to another captured candidate

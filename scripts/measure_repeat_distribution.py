@@ -255,39 +255,38 @@ async def is_model_unloaded(client: httpx.AsyncClient, ps_url: str, model: str) 
     return True
 
 
-async def wait_until_cold(
-    client: httpx.AsyncClient,
-    ps_url: str,
-    model: str,
-    state: ColdState,
-    *,
-    idle: timedelta,
-    poll_interval: float,
-    log: Any,
-) -> None:
+@dataclass(frozen=True)
+class Endpoint:
+    url: str
+    ps_url: str
+    model: str
+    headers: dict[str, str]
+    request_timeout: float
+    idle: timedelta
+    poll_interval: float
+
+
+async def wait_until_cold(client: httpx.AsyncClient, endpoint: Endpoint, state: ColdState) -> None:
     """Block until *model* is unloaded on the host AND *idle* has passed since the script's
     own last request -- both conditions, together, every time this is called."""
     while True:
         elapsed = state.elapsed()
-        unloaded = await is_model_unloaded(client, ps_url, model)
-        if unloaded and elapsed >= idle:
+        unloaded = await is_model_unloaded(client, endpoint.ps_url, endpoint.model)
+        if unloaded and elapsed >= endpoint.idle:
             return
-        remaining = max(0.0, (idle - elapsed).total_seconds())
+        remaining = max(0.0, (endpoint.idle - elapsed).total_seconds())
         log(f"waiting for cold state: unloaded={unloaded} remaining>={remaining:.0f}s")
-        await asyncio.sleep(poll_interval)
+        await asyncio.sleep(endpoint.poll_interval)
 
 
 async def post_embeddings(
-    client: httpx.AsyncClient,
-    url: str,
-    model: str,
-    texts: list[str],
-    headers: dict[str, str],
-    request_timeout: float,
-    state: ColdState,
+    client: httpx.AsyncClient, endpoint: Endpoint, texts: list[str], state: ColdState
 ) -> list[list[float]]:
     resp = await client.post(
-        url, json={"model": model, "input": texts}, headers=headers, timeout=request_timeout
+        endpoint.url,
+        json={"model": endpoint.model, "input": texts},
+        headers=endpoint.headers,
+        timeout=endpoint.request_timeout,
     )
     state.mark()
     resp.raise_for_status()
@@ -300,35 +299,31 @@ async def post_embeddings(
 
 
 async def embed_condition(
-    *,
-    url: str,
-    model: str,
-    headers: dict[str, str],
-    request_timeout: float,
-    texts: list[str],
-    batch_size: int,
-    concurrency: int,
-    state: ColdState,
+    endpoint: Endpoint, texts: list[str], condition: Condition, state: ColdState
 ) -> tuple[list[list[float]], float]:
     """Embed *texts* in batches of *batch_size*, spread round-robin over *concurrency* clients
     running concurrently. Returns the vectors in input order, and the wall time taken."""
-    batches = [texts[i : i + batch_size] for i in range(0, len(texts), batch_size)]
+    batches = [
+        texts[i : i + condition.batch_size] for i in range(0, len(texts), condition.batch_size)
+    ]
     results: list[list[list[float]] | None] = [None] * len(batches)
 
     async def worker(client: httpx.AsyncClient, batch_indices: list[int]) -> None:
         for idx in batch_indices:
-            results[idx] = await post_embeddings(
-                client, url, model, batches[idx], headers, request_timeout, state
-            )
+            results[idx] = await post_embeddings(client, endpoint, batches[idx], state)
 
     start = time.monotonic()
     async with AsyncExitStack() as stack:
-        clients = [await stack.enter_async_context(httpx.AsyncClient()) for _ in range(concurrency)]
-        assignments: list[list[int]] = [[] for _ in range(concurrency)]
-        for i in range(len(batches)):
-            assignments[i % concurrency].append(i)
+        clients = [
+            await stack.enter_async_context(httpx.AsyncClient())
+            for _ in range(condition.concurrency)
+        ]
         await asyncio.gather(
-            *(worker(clients[c], assignments[c]) for c in range(concurrency) if assignments[c])
+            *(
+                worker(client, list(range(i, len(batches), condition.concurrency)))
+                for i, client in enumerate(clients)
+                if i < len(batches)
+            )
         )
     elapsed = time.monotonic() - start
 
@@ -465,104 +460,90 @@ def _record_last_request(data: dict[str, Any], state: ColdState) -> None:
     data["last_request_at"] = at.isoformat() if at else None
 
 
-async def run_grid(
-    args: argparse.Namespace, rows: list[SampleRow], data: dict[str, Any], dim: int
+@dataclass
+class GridContext:
+    endpoint: Endpoint
+    state: ColdState
+    data: dict[str, Any]
+    args: argparse.Namespace
+
+
+async def run_conditions(
+    grid: GridContext, rows: list[SampleRow], probe_client: httpx.AsyncClient
 ) -> None:
-    url = args.endpoint.rstrip("/") + "/embeddings"
-    headers = {"Authorization": f"Bearer {args.api_key}"} if args.api_key else {}
-    ps_url = native_ps_url(args.endpoint)
-    idle = timedelta(minutes=args.idle_minutes)
+    endpoint, state, data, args = grid.endpoint, grid.state, grid.data, grid.args
+    stored = [r.vector for r in rows]
+    texts = [r.content for r in rows]
+    plan = build_plan(quick=args.quick, cold_conditions=parse_cold_conditions(args.cold_conditions))
+    for condition in plan:
+        if condition.key in data["conditions"]:
+            log(f"skip {condition.key}: already in {args.results_json}")
+            continue
+
+        if condition.warmth == "cold":
+            log(f"{condition.key}: waiting for a cold model")
+            await wait_until_cold(probe_client, endpoint, state)
+        else:
+            await post_embeddings(probe_client, endpoint, [_PROBE_TEXT], state)
+
+        log(f"{condition.key}: embedding {len(texts)} rows")
+        vectors, elapsed = await embed_condition(endpoint, texts, condition, state)
+        scores = [cosine(fresh, ref) for fresh, ref in zip(vectors, stored, strict=True)]
+        data["conditions"][condition.key] = {
+            "batch_size": condition.batch_size,
+            "warmth": condition.warmth,
+            "concurrency": condition.concurrency,
+            "n": len(scores),
+            "min_cosine": min(scores),
+            "p1_cosine": percentile(scores, 1.0),
+            "median_cosine": median(scores),
+            "wall_seconds": elapsed,
+        }
+        _record_last_request(data, state)
+        save_results(args.results_json, data)
+        log(
+            f"{condition.key}: min={min(scores):.5f} p1={percentile(scores, 1.0):.5f} "
+            f"median={median(scores):.5f} ({elapsed:.1f}s)"
+        )
+
+
+async def run_cold_starts(grid: GridContext, probe_client: httpx.AsyncClient) -> None:
+    endpoint, state, data, args = grid.endpoint, grid.state, grid.data, grid.args
+    for i in range(1, args.cold_starts + 1):
+        key = f"cold_start_{i}"
+        if key in data["cold_starts"]:
+            log(f"skip {key}: already in {args.results_json}")
+            continue
+        log(f"{key}: waiting for a cold model")
+        await wait_until_cold(probe_client, endpoint, state)
+        start = time.monotonic()
+        await post_embeddings(probe_client, endpoint, [_PROBE_TEXT], state)
+        seconds = time.monotonic() - start
+        data["cold_starts"][key] = {"seconds": seconds}
+        _record_last_request(data, state)
+        save_results(args.results_json, data)
+        log(f"{key}: {seconds:.1f}s")
+
+
+async def run_grid(args: argparse.Namespace, rows: list[SampleRow], data: dict[str, Any]) -> None:
+    endpoint = Endpoint(
+        url=args.endpoint.rstrip("/") + "/embeddings",
+        ps_url=native_ps_url(args.endpoint),
+        model=args.model,
+        headers={"Authorization": f"Bearer {args.api_key}"} if args.api_key else {},
+        request_timeout=args.request_timeout,
+        idle=timedelta(minutes=args.idle_minutes),
+        poll_interval=args.poll_interval,
+    )
     state = ColdState(
         last_request_at=(
             datetime.fromisoformat(data["last_request_at"]) if data["last_request_at"] else None
         )
     )
-    stored = [r.vector for r in rows]
-    texts = [r.content for r in rows]
-
+    grid = GridContext(endpoint, state, data, args)
     async with httpx.AsyncClient() as probe_client:
-        cold_conditions = parse_cold_conditions(args.cold_conditions)
-        plan = build_plan(quick=args.quick, cold_conditions=cold_conditions)
-        for condition in plan:
-            if condition.key in data["conditions"]:
-                log(f"skip {condition.key}: already in {args.results_json}")
-                continue
-
-            if condition.warmth == "cold":
-                log(f"{condition.key}: waiting for a cold model")
-                await wait_until_cold(
-                    probe_client,
-                    ps_url,
-                    args.model,
-                    state,
-                    idle=idle,
-                    poll_interval=args.poll_interval,
-                    log=log,
-                )
-            else:
-                await post_embeddings(
-                    probe_client,
-                    url,
-                    args.model,
-                    [_PROBE_TEXT],
-                    headers,
-                    args.request_timeout,
-                    state,
-                )
-
-            log(f"{condition.key}: embedding {len(texts)} rows")
-            vectors, elapsed = await embed_condition(
-                url=url,
-                model=args.model,
-                headers=headers,
-                request_timeout=args.request_timeout,
-                texts=texts,
-                batch_size=condition.batch_size,
-                concurrency=condition.concurrency,
-                state=state,
-            )
-            scores = [cosine(fresh, ref) for fresh, ref in zip(vectors, stored, strict=True)]
-            data["conditions"][condition.key] = {
-                "batch_size": condition.batch_size,
-                "warmth": condition.warmth,
-                "concurrency": condition.concurrency,
-                "n": len(scores),
-                "min_cosine": min(scores),
-                "p1_cosine": percentile(scores, 1.0),
-                "median_cosine": median(scores),
-                "wall_seconds": elapsed,
-            }
-            _record_last_request(data, state)
-            save_results(args.results_json, data)
-            log(
-                f"{condition.key}: min={min(scores):.5f} p1={percentile(scores, 1.0):.5f} "
-                f"median={median(scores):.5f} ({elapsed:.1f}s)"
-            )
-
-        for i in range(1, args.cold_starts + 1):
-            key = f"cold_start_{i}"
-            if key in data["cold_starts"]:
-                log(f"skip {key}: already in {args.results_json}")
-                continue
-            log(f"{key}: waiting for a cold model")
-            await wait_until_cold(
-                probe_client,
-                ps_url,
-                args.model,
-                state,
-                idle=idle,
-                poll_interval=args.poll_interval,
-                log=log,
-            )
-            start = time.monotonic()
-            await post_embeddings(
-                probe_client, url, args.model, [_PROBE_TEXT], headers, args.request_timeout, state
-            )
-            seconds = time.monotonic() - start
-            data["cold_starts"][key] = {"seconds": seconds}
-            _record_last_request(data, state)
-            save_results(args.results_json, data)
-            log(f"{key}: {seconds:.1f}s")
+        await run_conditions(grid, rows, probe_client)
+        await run_cold_starts(grid, probe_client)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -611,7 +592,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     save_results(results_json, data)
 
     log(f"sampled {len(rows)} rows (dim={dim}) from {args.db}")
-    asyncio.run(run_grid(args, rows, data, dim))
+    asyncio.run(run_grid(args, rows, data))
 
     results_md.write_text(render_markdown(data), encoding="utf-8")
     log(f"wrote {results_json} and {results_md}")

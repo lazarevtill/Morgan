@@ -20,6 +20,7 @@ from uuid import uuid4
 from pydantic import Field
 
 from morgan_brain.memory.store.db import readonly_uri
+from morgan_brain.memory.store.transactions import read_transaction
 from morgan_brain.posix_locks import fcntl
 from morgan_brain.surfaces.team_config import SLUG, Strict
 
@@ -233,8 +234,8 @@ class TeamStorage:
             self.record(space, _Space(id=identity.space_id))
         return path
 
-    def inspect(self, space: str) -> str:
-        """``ready`` or ``new``, or the refusal its first request would meet. Changes nothing."""
+    def existing(self, space: str) -> Path | None:
+        """The verified database of *space*, or None before its first use. Changes nothing."""
         ledger = self.ledger() if os.path.lexists(self.root / LEDGER) else None
         entry = ledger.spaces.get(space) if ledger else None
         path = self.path(space)
@@ -243,15 +244,46 @@ class TeamStorage:
         if not os.path.lexists(path):
             if entry is not None:
                 raise SpaceRefused("The recorded database of the space is missing")
-            return "new"
+            return None
         self.verify_files(path)
         identity = read_identity(path, space)
         if ledger is not None and (entry is not None or identity is not None):
             self.require(ledger, space, identity)
+        return path
+
+    def inspect(self, space: str) -> str:
+        """``ready`` or ``new``, or the refusal its first request would meet. Changes nothing."""
+        path = self.existing(space)
+        if path is None:
+            return "new"
         with contextlib.closing(sqlite3.connect(readonly_uri(path), uri=True)) as conn:
             if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise SpaceRefused("The database of the space is damaged")
         return "ready"
+
+    def evidence_database(self, space: str) -> Path | None:
+        """Return an initialized database or an empty, correctly bound space.
+
+        Offline provisioning creates only identity tables. Identity and privacy are
+        checked first; the scan of the whole file stays in ``inspect``, because this
+        runs on every request. A partial or otherwise unfamiliar schema must reach the
+        full reader and fail closed, not be treated as an empty space.
+        """
+        path = self.existing(space)
+        if path is None:
+            return None
+        with (
+            contextlib.closing(sqlite3.connect(readonly_uri(path), uri=True, timeout=0.1)) as conn,
+            read_transaction(conn),
+        ):
+            schema = set(conn.execute("SELECT type,name FROM sqlite_schema"))
+            if (
+                schema == {("table", "morgan_team_space"), ("table", "morgan_team_identity")}
+                and conn.execute("PRAGMA user_version").fetchone()[0] == 0
+                and conn.execute("PRAGMA application_id").fetchone()[0] == 0
+            ):
+                return None
+        return path
 
     @staticmethod
     def verify_files(path: Path) -> None:

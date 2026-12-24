@@ -70,6 +70,7 @@ MORGAN_EMBEDDING_DIM=1024
 | `MORGAN_TEMPORAL_DB_URL` | Explicit SQLite URL; otherwise derived from the data directory. |
 | `MORGAN_SNAPSHOT_DIR` | Snapshot directory; otherwise `snapshots/` under the data directory. |
 | `MORGAN_RECALL_FLOOR_MARGIN` | Optional model-specific relevance threshold; [calibrate it](DIAGNOSTICS.md#calibrate-the-relevance-floor). |
+| `MORGAN_EMBEDDING_QUERY_PREFIX` | Text put before a question when it is embedded. Unset: the documented instruction for Qwen3-Embedding 0.6B and 8B when no floor is set, nothing for any other model. Empty: nothing. |
 | `MORGAN_EMBEDDING_BACKEND` | `provider` for semantic embeddings; `none` to work without a model server; `hash` for tests. |
 
 Without a separate embedding endpoint, embeddings go to the chat endpoint and use its key.
@@ -196,6 +197,19 @@ still contain forgotten data.
 morgan import /path/to/conversations.json
 ```
 
+Before writing anything, inspect the selected local export:
+
+```bash
+morgan import /path/to/conversations.json --preview --json
+```
+
+Preview reports counts per destination using the same visibility, split and chunking rules.
+It never reads or writes the memory database or invokes a model. It screens recognized
+credential-shaped text and reports only counts, not message text or identifiers. Counts assume
+a fresh import, not replay compatibility, complete secret detection or verified human ownership.
+Preview reads up to 256 MiB of source JSON in memory. See the
+[import preview and lifecycle audit](decisions/import-preview.md).
+
 Import accepts an explicitly selected ChatGPT export. It writes to `archive/chatgpt` and
 reserves one fifth of conversations in `archive/chatgpt-holdout`; it takes no `--project`.
 Import resumes per event. Exact replay skips stored events; changed content under an existing
@@ -269,6 +283,14 @@ The Compose service publishes port 8090 and mounts `./data` at `/app/data`. Crea
 `.env` beside the Compose file with reachable model endpoints, matching model IDs/dimension
 and a real `MORGAN_API_KEY`. Container localhost is not the host's model server.
 
+The image runs as UID/GID 10001:10001, not root, and prepares its own writable data
+directory. A bind mount replaces that directory: before the first Compose start,
+prepare the host's `./data` directory so this mapped UID/GID can read, write and
+traverse it, including any SQLite sidecar and snapshot directories. The image does not
+recursively change host ownership. Under rootless Docker or user-namespace remapping,
+consult the host UID/GID mapping rather than assuming the numeric ID is identical.
+Do not make the data directory world-writable or set the service back to root.
+
 ```bash
 docker compose build && docker compose up -d
 ```
@@ -290,6 +312,9 @@ Compose/configuration files privately for rollback:
   docker compose stop morgan-mcp
   docker compose run --rm --no-deps morgan-mcp morgan snapshot
   docker compose build
+  # Confirm the bind-mounted data is readable/writable as the replacement's
+  # unprivileged user. If not, stop and migrate host permissions deliberately.
+  docker compose run --rm --no-deps morgan-mcp sh -c 'test -r /app/data && test -w /app/data'
   docker compose run --rm --no-deps morgan-mcp morgan migrate --dry-run
 )
 ```

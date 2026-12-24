@@ -5,7 +5,7 @@ existing facts. Lexical overlap cannot establish that a correction is redundant.
 trusted, active source capture, explicit revisions now precede ordinary novelty-ranked events.
 Revision order follows captured input order; ordinary novelty thresholds and stable ties remain.
 The combined cap stays at 30. Excess revisions are omitted and retained revisions can displace
-novel ordinary events. Only recalled and captured eligible sources participate. Source admission,
+novel ordinary events. Only selected and captured eligible sources participate. Source admission,
 shown-source citation checks and apply-time basis revalidation remain in place.
 
 Retention establishes delivery to the proposer, not semantic truth, recognized revocation,
@@ -34,10 +34,10 @@ At exactly the limit, generation proceeds. Above it, `StructuredRequestTooLarge`
 `measured_bytes`, `limit_bytes`, and one-based `attempt`. No generation occurs for that rejected
 request, with no automatic retry, source/fact truncation or silent omission. The guard itself writes
 no database state and prevents proposal generation/fact apply for
-that rejected request. Consolidation performs recall before the guard: recall may already
-embed and persist an initial embedding-space fingerprint. The guard does not bound or undo
-that preceding embedding work, database metadata writes or their cost. A later re-ask rejection does
-not undo or conceal earlier generation.
+that rejected request. Selecting sources embeds nothing, so a first request that is refused
+leaves the database unchanged. (Until December 2026 selection was an empty-query recall, which
+could embed and record an initial embedding-space fingerprint before the guard ran.) A later
+re-ask rejection does not undo or conceal earlier generation.
 Invalid limits refuse explicitly. These exceptions propagate to the SDK caller; no new CLI/MCP
 error rendering contract is introduced by this API.
 

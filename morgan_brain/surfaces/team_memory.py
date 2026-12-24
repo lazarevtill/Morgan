@@ -11,6 +11,7 @@ import signal
 import sqlite3
 import sys
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from hashlib import sha256
@@ -31,10 +32,11 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from morgan_brain.composition import MemoryContext, build_memory_context
+from morgan_brain.composition import MemoryContext, build_memory_context, open_evidence_context
 from morgan_brain.config import Settings
 from morgan_brain.logging_setup import configure_logging
 from morgan_brain.memory.credentials import CredentialRefused
+from morgan_brain.memory.errors import EvidenceChanged
 from morgan_brain.memory.recall.fusion import reciprocal_rank_fusion
 from morgan_brain.memory.revisions import RevisionError
 from morgan_brain.memory.store import spaces as embedding_spaces
@@ -47,7 +49,6 @@ from morgan_brain.providers.wire import (
     ProviderReplyInvalid,
     ProviderUnreachable,
 )
-from morgan_brain.surfaces import team_operator
 from morgan_brain.surfaces.team_config import (
     MAX_BODY,
     TOKEN,
@@ -68,7 +69,10 @@ from morgan_brain.surfaces.team_models import (
     require_embedding_mode,
     reranker_of,
 )
+from morgan_brain.surfaces.team_operator import add_commands
+from morgan_brain.surfaces.team_operator import run as run_operator
 from morgan_brain.surfaces.team_storage import SpaceRefused, TeamStorage
+from morgan_brain.team_artifacts import PREFIX, TeamArtifact
 from morgan_brain.team_handbook import (
     RERANK_QUERY_CHARS,
     SEMANTIC_COOLDOWN,
@@ -125,7 +129,22 @@ def _instant(value: str | None) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+class _ArtifactSourcesUnavailable(ValueError):
+    pass
+
+
+def _artifact(text: str, request_id: str | None) -> TeamArtifact | None:
+    if not text.startswith(PREFIX):
+        return None
+    if request_id is None:
+        raise ValueError("Structured artifacts require a stable request ID")
+    artifact = TeamArtifact.decode(text)
+    artifact.check_publication()
+    return artifact
+
+
 class _Remember(Strict):
+    structured_artifact: bool = False
     text: str = Field(min_length=1, max_length=16000)
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     revises: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]] = Field(
@@ -143,6 +162,16 @@ class _Remember(Strict):
 class _Recall(Strict):
     query: str = Field(min_length=1, max_length=4000)
     limit: int = Field(default=5, ge=1, le=20)
+    as_of: str | None = Field(default=None, max_length=64)
+
+    def cutoff(self) -> datetime | None:
+        return _instant(self.as_of)
+
+
+class _Evidence(Strict):
+    ids: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]] = Field(
+        min_length=1, max_length=32
+    )
     as_of: str | None = Field(default=None, max_length=64)
 
     def cutoff(self) -> datetime | None:
@@ -215,6 +244,16 @@ class _NoteModel:
         self._proven[space] = failures
 
 
+@dataclass(frozen=True)
+class _TeamOptions:
+    page_budget: int
+    handbooks: Mapping[str, HandbookIndex] | None = None
+    note_embedding: NoteEmbedding | None = None
+    note_reranker: LocalReranker | None = None
+    recall_seconds: float = 4.0
+    handbook_models: tuple[HandbookEmbedding | None, ...] = ()
+
+
 class TeamMemory:
     def __init__(
         self,
@@ -222,23 +261,18 @@ class TeamMemory:
         spaces: frozenset[str],
         agents: tuple[Agent, ...],
         *,
-        page_budget: int,
-        handbooks: Mapping[str, HandbookIndex] | None = None,
-        note_embedding: NoteEmbedding | None = None,
-        note_reranker: LocalReranker | None = None,
-        recall_seconds: float = 4.0,
-        handbook_models: tuple[HandbookEmbedding | None, ...] = (),
+        options: _TeamOptions,
     ) -> None:
         self.storage = storage
         self.spaces = spaces
         self._agents = agents
-        self._page_budget = page_budget
-        self.handbooks = dict(handbooks or {})
-        self._note_embedding = note_embedding
+        self._page_budget = options.page_budget
+        self.handbooks = dict(options.handbooks or {})
+        self._note_embedding = options.note_embedding
         self._note_model = _NoteModel()
-        self._note_reranker = note_reranker
-        self._recall_seconds = recall_seconds
-        self.handbook_models = handbook_models
+        self._note_reranker = options.note_reranker
+        self._recall_seconds = options.recall_seconds
+        self.handbook_models = options.handbook_models
 
     @classmethod
     def from_file(cls, path: Path, env: Mapping[str, str]) -> TeamMemory:
@@ -250,12 +284,14 @@ class TeamMemory:
             TeamStorage.prepare(Path(config.data_dir), spaces),
             spaces,
             agents,
-            page_budget=config.max_db_pages_per_space,
-            handbooks=handbooks,
-            note_embedding=config.note_embedding,
-            note_reranker=reranker_of(config.note_reranker),
-            recall_seconds=config.recall_deadline_seconds,
-            handbook_models=(config.handbook_embedding, config.handbook_reranker),
+            options=_TeamOptions(
+                page_budget=config.max_db_pages_per_space,
+                handbooks=handbooks,
+                note_embedding=config.note_embedding,
+                note_reranker=reranker_of(config.note_reranker),
+                recall_seconds=config.recall_deadline_seconds,
+                handbook_models=(config.handbook_embedding, config.handbook_reranker),
+            ),
         )
 
     def keep_indexes_of(self, running: TeamMemory) -> None:
@@ -305,13 +341,13 @@ class TeamMemory:
     async def remember(
         self,
         space: str,
-        text: str,
+        body: _Remember,
         *,
         agent: str,
-        request_id: str | None,
-        revises: Sequence[str] = (),
-        effective_at: datetime | None = None,
     ) -> dict[str, Any]:
+        text, request_id, revises = body.text, body.request_id, body.revises
+        effective_at = body.effective()
+        artifact = _artifact(text, request_id)
         identity = (
             "team-" + sha256(f"{space}\0{agent}\0{request_id}".encode()).hexdigest()
             if request_id is not None
@@ -322,6 +358,18 @@ class TeamMemory:
             # A retry carries a new clock reading, so it is recognised before one is taken.
             if await _delivered(ctx, identity, text, revises, effective_at):
                 return {"space": space, "memory_id": identity}
+            # Only a new delivery needs current direct sources. A lost response to a
+            # committed note can still be reconciled when its sources have changed.
+            sources: list[Memory] = []
+            if artifact is not None and artifact.source_ids:
+                evidence = await ctx.gate.evidence(
+                    user_id="team", project=space, evidence_ids=artifact.source_ids
+                )
+                if evidence.missing_ids or any(
+                    row.revision_state != "active" for row in evidence.records
+                ):
+                    raise _ArtifactSourcesUnavailable
+                sources = evidence.records
             _limit_database(ctx.conn, self._page_budget)
             await self._note_model.prove(space, ctx)
             await ctx.gate.store(
@@ -338,11 +386,16 @@ class TeamMemory:
                     scope=Scope.SHARED,
                     instruction_like=text.lstrip().casefold().startswith(INSTRUCTION_PREFIXES),
                     id=identity,
-                )
+                ),
+                evidence_basis=sources,
             )
         except EventIdentityConflict:
             # The same delivery may have been stored while this one was being embedded.
             await _delivered(ctx, identity, text, revises, effective_at)
+        except EvidenceChanged:
+            # A source changed during embedding, unless a retry was stored before it did.
+            if not await _delivered(ctx, identity, text, revises, effective_at):
+                raise _ArtifactSourcesUnavailable from None
         except _NOTE_MODEL_FAILURES as exc:
             self._note_model.failed(space, exc)
             raise
@@ -371,6 +424,38 @@ class TeamMemory:
                 as_of=as_of,
             )
         return response
+
+    async def evidence(
+        self, space: str, ids: list[str], *, as_of: datetime | None = None
+    ) -> dict[str, Any]:
+        """Read exact source IDs, even inactive revisions, without a model or index."""
+        database = self.storage.evidence_database(space)
+        if database is None:
+            return {"space": space, "records": [], "missing_ids": ids}
+        ctx = open_evidence_context(database, busy_timeout_ms=100)
+        try:
+            result = await ctx.gate.evidence(
+                user_id="team", project=space, evidence_ids=ids, effective_at=as_of
+            )
+            return {
+                "space": space,
+                "records": [
+                    _note(row)
+                    | {
+                        "content_sha256": sha256(row.content.encode("utf-8")).hexdigest(),
+                        "recorded_at": row.recorded_at.isoformat() if row.recorded_at else None,
+                        "revision_root_id": row.revision_root_id,
+                        "revision_state": row.revision_state,
+                        "eligible_leaf_ids": row.eligible_leaf_ids,
+                        "eligible_leaf_count": row.eligible_leaf_count,
+                        "revision_truncated": row.revision_truncated,
+                    }
+                    for row in result.records
+                ],
+                "missing_ids": result.missing_ids,
+            }
+        finally:
+            ctx.conn.close()
 
     def decisions(self, space: str, limit: int) -> dict[str, Any] | None:
         """The newest decisions of the space's handbook; ``None`` when it has no handbook."""
@@ -506,25 +591,20 @@ def _text(value: str) -> None:
     value.encode("utf-8")
 
 
-_Body = _Remember | _Recall | _Decisions
+_Body = _Remember | _Recall | _Evidence | _Decisions
 
 
 async def _perform(service: TeamMemory, space: str, agent: str, body: _Body) -> JSONResponse:
     # No lock is held: storage calls never await, so only waits for a model interleave, and
     # the store checks again after such a wait before it commits.
     if isinstance(body, _Remember):
-        saved = await service.remember(
-            space,
-            body.text,
-            agent=agent,
-            request_id=body.request_id,
-            revises=body.revises,
-            effective_at=body.effective(),
-        )
+        saved = await service.remember(space, body, agent=agent)
         return _reply(201, saved)
     if isinstance(body, _Recall):
         found = await service.recall(space, body.query, limit=body.limit, as_of=body.cutoff())
         return _reply(200, found)
+    if isinstance(body, _Evidence):
+        return _reply(200, await service.evidence(space, body.ids, as_of=body.cutoff()))
     listed = service.decisions(space, body.limit)
     return _reply(404, {"error": "no_handbook"}) if listed is None else _reply(200, listed)
 
@@ -536,6 +616,8 @@ async def _team_operation(service: TeamMemory, space: str, agent: str, body: _Bo
         return _reply(400, {"error": "credential_refused"})
     except EventIdentityConflict:
         return _reply(409, {"error": "request_conflict"})
+    except _ArtifactSourcesUnavailable:
+        return _reply(409, {"error": "artifact_sources_unavailable"})
     except RevisionError as exc:
         return _reply(409, {"error": "revision_refused", "reason": exc.reason})
     except (EmbeddingMode, EmbeddingSpaceMismatch) as exc:
@@ -557,6 +639,8 @@ async def _team_operation(service: TeamMemory, space: str, agent: str, body: _Bo
 def _write_body(data: Any) -> _Remember:
     write = _Remember.model_validate(data)
     _text(write.text)
+    if write.structured_artifact and not write.text.startswith(PREFIX):
+        raise ValueError("Structured artifact envelope required")
     write.effective()
     if len(set(write.revises)) != len(write.revises):
         raise ValueError("A correction names each note once")
@@ -567,6 +651,14 @@ def _read_body(data: Any) -> _Recall:
     read = _Recall.model_validate(data)
     _text(read.query)
     read.cutoff()
+    return read
+
+
+def _evidence_body(data: Any) -> _Evidence:
+    read = _Evidence.model_validate(data)
+    read.cutoff()
+    if len(set(read.ids)) != len(read.ids):
+        raise ValueError("Duplicate evidence ID")
     return read
 
 
@@ -603,6 +695,26 @@ class _TeamRoutes:
         ]
         return _reply(200, {"agent": agent.name, "spaces": granted})
 
+    async def catalog(self, request: Request) -> JSONResponse:
+        # The catalog is a discovery snapshot of the same authorization configuration
+        # as an ordinary request, never a reusable capability or a storage probe.
+        service = self._service
+        agent = _agent(service, request)
+        if agent is None:
+            return _reply(401, {"error": "authentication_required"})
+        entries = []
+        for space, permissions in sorted(agent.grants.items()):
+            sources = ["notes"] if "read" in permissions else []
+            if sources and space in service.handbooks:
+                sources.append("handbook")
+            entries.append(
+                {"space": space, "permissions": sorted(permissions), "read_sources": sources}
+            )
+        return _reply(
+            200,
+            {"schema_version": "morgan.team-catalog.v1", "agent": agent.name, "spaces": entries},
+        )
+
     async def handle(
         self, request: Request, permission: Permission, validated: Callable[[Any], _Body]
     ) -> JSONResponse:
@@ -619,6 +731,16 @@ class _TeamRoutes:
             return _reply(415, {"error": "json_required"})
         try:
             body = validated(await _body(request))
+            if isinstance(body, _Remember):
+                artifact = _artifact(body.text, body.request_id)
+                if (
+                    artifact is not None
+                    and artifact.source_ids
+                    and "read" not in agent.grants.get(space, frozenset())
+                ):
+                    return _reply(403, {"error": "space_access_denied"})
+        except CredentialRefused:
+            return _reply(400, {"error": "credential_refused"})
         except _LargeBody:
             return _reply(413, {"error": "request_too_large"})
         except (ValidationError, ValueError, RecursionError, ClientDisconnect):
@@ -631,6 +753,9 @@ class _TeamRoutes:
     async def recall(self, request: Request) -> JSONResponse:
         return await self.handle(request, "read", _read_body)
 
+    async def evidence(self, request: Request) -> JSONResponse:
+        return await self.handle(request, "read", _evidence_body)
+
     async def decisions(self, request: Request) -> JSONResponse:
         return await self.handle(request, "read", _Decisions.model_validate)
 
@@ -641,8 +766,10 @@ def build_team_app(service: TeamMemory) -> Starlette:
     app = Starlette(
         routes=[
             Route("/v1/spaces", routes.spaces, methods=["GET"]),
+            Route("/v1/spaces/catalog", routes.catalog, methods=["GET"]),
             Route("/v1/spaces/{space}/remember", routes.remember, methods=["POST"]),
             Route("/v1/spaces/{space}/recall", routes.recall, methods=["POST"]),
+            Route("/v1/spaces/{space}/evidence", routes.evidence, methods=["POST"]),
             Route("/v1/spaces/{space}/decisions", routes.decisions, methods=["POST"]),
         ],
     )
@@ -667,14 +794,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--port", type=int, default=8092)
-    team_operator.add_commands(parser)
+    add_commands(parser)
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535")
     configure_logging()
     os.umask(0o077)
     if args.action is not None:
-        return team_operator.run(args)
+        return run_operator(args)
     try:
         service = TeamMemory.from_file(args.config, os.environ)
     except (ValueError, OSError):

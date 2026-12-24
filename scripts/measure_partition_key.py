@@ -90,8 +90,7 @@ def build_partition_table(conn: sqlite3.Connection, dim: int) -> int:
     rows = conn.execute("SELECT rowid, embedding, user_id, project FROM vec_items").fetchall()
     conn.executemany(
         # PARTITIONED_TABLE is the module constant above, never caller input.
-        f"INSERT INTO {PARTITIONED_TABLE} (rowid, embedding, user_id, project) "  # noqa: S608
-        "VALUES (?, ?, ?, ?)",
+        "INSERT INTO vec_items_pk (rowid, embedding, user_id, project) VALUES (?, ?, ?, ?)",
         [(r["rowid"], r["embedding"], r["user_id"], r["project"]) for r in rows],
     )
     conn.commit()
@@ -129,14 +128,40 @@ def query_once(
     *scoped_to_project* mirrors the two shapes ``SqliteVectorIndex.search`` queries in: with
     ``project`` bound (the normal, per-project case) and without it (``all_projects=True``).
     """
-    sql = f"SELECT rowid FROM {table} WHERE embedding MATCH ? AND k = ? AND user_id = ?"  # noqa: S608
-    params: list[object] = [row["embedding"], k, row["user_id"]]
-    if scoped_to_project:
-        sql += " AND project = ?"
-        params.append(row["project"])
-    sql += " ORDER BY distance"
-    start = time.perf_counter()
-    got = conn.execute(sql, params).fetchall()
+    # Table choice is finite; SQLite does not support binding identifiers.
+    params = (row["embedding"], k, row["user_id"])
+    if table == "vec_items":
+        if scoped_to_project:
+            start = time.perf_counter()
+            got = conn.execute(
+                "SELECT rowid FROM vec_items WHERE embedding MATCH ? AND k = ? AND user_id = ? "
+                "AND project = ? ORDER BY distance",
+                (*params, row["project"]),
+            ).fetchall()
+        else:
+            start = time.perf_counter()
+            got = conn.execute(
+                "SELECT rowid FROM vec_items WHERE embedding MATCH ? AND k = ? AND user_id = ? "
+                "ORDER BY distance",
+                params,
+            ).fetchall()
+    elif table == PARTITIONED_TABLE:
+        if scoped_to_project:
+            start = time.perf_counter()
+            got = conn.execute(
+                "SELECT rowid FROM vec_items_pk WHERE embedding MATCH ? AND k = ? AND user_id = ? "
+                "AND project = ? ORDER BY distance",
+                (*params, row["project"]),
+            ).fetchall()
+        else:
+            start = time.perf_counter()
+            got = conn.execute(
+                "SELECT rowid FROM vec_items_pk WHERE embedding MATCH ? AND k = ? AND user_id = ? "
+                "ORDER BY distance",
+                params,
+            ).fetchall()
+    else:
+        raise ValueError("unknown vector table")
     elapsed = time.perf_counter() - start
     return [r["rowid"] for r in got], elapsed
 
@@ -220,8 +245,7 @@ def build_isolated_table(
         )
         conn.commit()
         conn.executemany(
-            f"INSERT INTO {_SOLO_TABLE} (rowid, embedding, user_id, project) "  # noqa: S608
-            "VALUES (?, ?, ?, ?)",
+            "INSERT INTO vec_solo (rowid, embedding, user_id, project) VALUES (?, ?, ?, ?)",
             rows,
         )
         conn.commit()
@@ -290,6 +314,59 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def measure_runs(conn: sqlite3.Connection, args: argparse.Namespace) -> list[dict[str, Any]]:
+    queries = sample_queries(conn, args.queries)
+    runs: list[dict[str, Any]] = []
+    for i in range(1, args.runs + 1):
+        for scoped_to_project in (True, False):
+            result = compare(conn, queries, args.k, scoped_to_project=scoped_to_project)
+            run_record = {
+                "run": i,
+                "scope": result.scope,
+                "n_queries": result.n_queries,
+                "k": args.k,
+                "metadata_column_ms": _stats(result.metadata_ms),
+                "partition_key_ms": _stats(result.partition_ms),
+                "id_order_mismatches": result.order_mismatches,
+                "id_set_mismatches": result.set_mismatches,
+            }
+            runs.append(run_record)
+            m, p = run_record["metadata_column_ms"], run_record["partition_key_ms"]
+            print(
+                f"run {i} [{result.scope}]: metadata median={m['median']:.3f}ms "
+                f"mean={m['mean']:.3f}ms | partition median={p['median']:.3f}ms "
+                f"mean={p['mean']:.3f}ms | order mismatches="
+                f"{result.order_mismatches}/{result.n_queries} | set mismatches="
+                f"{result.set_mismatches}/{result.n_queries}"
+            )
+
+    return runs
+
+
+def measure_storage_layouts(
+    conn: sqlite3.Connection, args: argparse.Namespace, dim: int, storage_dir: Path
+) -> tuple[dict[str, int], dict[str, int]]:
+    same_rows = [
+        (r["rowid"], r["embedding"], r["user_id"], r["project"])
+        for r in conn.execute("SELECT rowid, embedding, user_id, project FROM vec_items")
+    ]
+    same_rows_storage = measure_storage(storage_dir, dim, same_rows, label="same-rows")
+    print(
+        f"storage, same rows ({len(same_rows)}): "
+        f"metadata={same_rows_storage['metadata_column_bytes']:,}B "
+        f"partition={same_rows_storage['partition_key_bytes']:,}B"
+    )
+
+    synthetic_rows = synthetic_one_memory_projects(args.synthetic_projects, dim)
+    synthetic_storage = measure_storage(storage_dir, dim, synthetic_rows, label="synthetic")
+    print(
+        f"storage, {args.synthetic_projects} one-memory projects: "
+        f"metadata={synthetic_storage['metadata_column_bytes']:,}B "
+        f"partition={synthetic_storage['partition_key_bytes']:,}B"
+    )
+    return same_rows_storage, synthetic_storage
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     work_copy = args.work_copy
@@ -310,48 +387,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             if copied != source_rows:
                 raise SystemExit(f"copied {copied} rows but vec_items has {source_rows}")
 
-            queries = sample_queries(conn, args.queries)
-            runs: list[dict[str, Any]] = []
-            for i in range(1, args.runs + 1):
-                for scoped_to_project in (True, False):
-                    result = compare(conn, queries, args.k, scoped_to_project=scoped_to_project)
-                    run_record = {
-                        "run": i,
-                        "scope": result.scope,
-                        "n_queries": result.n_queries,
-                        "k": args.k,
-                        "metadata_column_ms": _stats(result.metadata_ms),
-                        "partition_key_ms": _stats(result.partition_ms),
-                        "id_order_mismatches": result.order_mismatches,
-                        "id_set_mismatches": result.set_mismatches,
-                    }
-                    runs.append(run_record)
-                    m, p = run_record["metadata_column_ms"], run_record["partition_key_ms"]
-                    print(
-                        f"run {i} [{result.scope}]: metadata median={m['median']:.3f}ms "
-                        f"mean={m['mean']:.3f}ms | partition median={p['median']:.3f}ms "
-                        f"mean={p['mean']:.3f}ms | order mismatches="
-                        f"{result.order_mismatches}/{result.n_queries} | set mismatches="
-                        f"{result.set_mismatches}/{result.n_queries}"
-                    )
-
-            same_rows = [
-                (r["rowid"], r["embedding"], r["user_id"], r["project"])
-                for r in conn.execute("SELECT rowid, embedding, user_id, project FROM vec_items")
-            ]
-            same_rows_storage = measure_storage(storage_dir, dim, same_rows, label="same-rows")
-            print(
-                f"storage, same rows ({len(same_rows)}): "
-                f"metadata={same_rows_storage['metadata_column_bytes']:,}B "
-                f"partition={same_rows_storage['partition_key_bytes']:,}B"
-            )
-
-            synthetic_rows = synthetic_one_memory_projects(args.synthetic_projects, dim)
-            synthetic_storage = measure_storage(storage_dir, dim, synthetic_rows, label="synthetic")
-            print(
-                f"storage, {args.synthetic_projects} one-memory projects: "
-                f"metadata={synthetic_storage['metadata_column_bytes']:,}B "
-                f"partition={synthetic_storage['partition_key_bytes']:,}B"
+            runs = measure_runs(conn, args)
+            same_rows_storage, synthetic_storage = measure_storage_layouts(
+                conn, args, dim, storage_dir
             )
         finally:
             conn.close()

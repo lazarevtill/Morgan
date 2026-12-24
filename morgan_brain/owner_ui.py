@@ -208,69 +208,78 @@ class OwnerUI:
                 return
             action = "Новая задача"
         day = _suggested_day(state["plan"])
+        reviewed: dict[str, Any] | None
         if action == "Новая задача":
-            initial_title = "" if "\n" in message["text"] else message["text"][:240]
-            title = self.text("Название вашей задачи (не чужая цитата)", initial_title)
-            minutes = self.text("Сколько минут выделить задаче?", "10")
-            priority = self.dialogs.show(
-                "choose", "Приоритет задачи", options=("Обычный", "Высокий", "Низкий")
-            )
-            if priority is None:
-                return
-            due = self.text("Срок задачи: ГГГГ-ММ-ДД", day)
-            envelope = self.call(
-                "review",
-                message["identity"],
-                "--new",
-                f"--title={title}",
-                "--minutes",
-                minutes,
-                "--priority",
-                {"Обычный": "normal", "Высокий": "high", "Низкий": "low"}[priority],
-                "--due",
-                due,
-            )
+            reviewed = self._new_review(message, day)
         elif action in (
             "Перенести задачу",
             "Завершить задачу",
             "Отменить задачу",
             "Вернуть выполненную задачу в работу",
         ):
-            reopening = action == "Вернуть выполненную задачу в работу"
-            tasks = [
-                item
-                for item in state["plan"].get("tasks", [])
-                if item["commitment"]["status"] == ("done" if reopening else "open")
-            ]
-            if not tasks:
-                self.dialogs.show(
-                    "info",
-                    "Нет выполненных задач для возвращения в работу."
-                    if reopening
-                    else "Нет открытых задач для изменения.",
-                )
-                return
-            labels = tuple(self.task_label(i, item) for i, item in enumerate(tasks))
-            selected = self.dialogs.show("choose", "Выберите конкретную задачу", options=labels)
-            if selected is None:
-                return
-            target = tasks[labels.index(selected)]["evidence_id"]
-            if action in ("Завершить задачу", "Отменить задачу"):
-                option = "--complete" if action == "Завершить задачу" else "--cancel"
-                envelope = self.call("review", message["identity"], option, target)
-            else:
-                due = self.text("Новый срок: ГГГГ-ММ-ДД", day)
-                envelope = self.call(
-                    "review",
-                    message["identity"],
-                    "--reopen" if reopening else "--target",
-                    target,
-                    "--due",
-                    due,
-                )
+            reviewed = self._existing_review(action, message, state, day)
         else:
             return
-        self.confirm(envelope)
+        if reviewed is not None:
+            self.confirm(reviewed)
+
+    def _new_review(self, message: dict[str, Any], day: str) -> dict[str, Any] | None:
+        initial_title = "" if "\n" in message["text"] else message["text"][:240]
+        title = self.text("Название вашей задачи (не чужая цитата)", initial_title)
+        minutes = self.text("Сколько минут выделить задаче?", "10")
+        priority = self.dialogs.show(
+            "choose", "Приоритет задачи", options=("Обычный", "Высокий", "Низкий")
+        )
+        if priority is None:
+            return None
+        due = self.text("Срок задачи: ГГГГ-ММ-ДД", day)
+        return self.call(
+            "review",
+            message["identity"],
+            "--new",
+            f"--title={title}",
+            "--minutes",
+            minutes,
+            "--priority",
+            {"Обычный": "normal", "Высокий": "high", "Низкий": "low"}[priority],
+            "--due",
+            due,
+        )
+
+    def _existing_review(
+        self, action: str, message: dict[str, Any], state: dict[str, Any], day: str
+    ) -> dict[str, Any] | None:
+        reopening = action == "Вернуть выполненную задачу в работу"
+        tasks = [
+            item
+            for item in state["plan"].get("tasks", [])
+            if item["commitment"]["status"] == ("done" if reopening else "open")
+        ]
+        if not tasks:
+            self.dialogs.show(
+                "info",
+                "Нет выполненных задач для возвращения в работу."
+                if reopening
+                else "Нет открытых задач для изменения.",
+            )
+            return None
+        labels = tuple(self.task_label(i, item) for i, item in enumerate(tasks))
+        selected = self.dialogs.show("choose", "Выберите конкретную задачу", options=labels)
+        if selected is None:
+            return None
+        target = tasks[labels.index(selected)]["evidence_id"]
+        if action in ("Завершить задачу", "Отменить задачу"):
+            option = "--complete" if action == "Завершить задачу" else "--cancel"
+            return self.call("review", message["identity"], option, target)
+        due = self.text("Новый срок: ГГГГ-ММ-ДД", day)
+        return self.call(
+            "review",
+            message["identity"],
+            "--reopen" if reopening else "--target",
+            target,
+            "--due",
+            due,
+        )
 
     def classify(self, message: dict[str, Any], *, restore: bool) -> None:
         """Show the exact retained source before changing only its inbox classification."""
@@ -485,6 +494,35 @@ class OwnerUI:
             return
         self.dialogs.show("info", render_plan_status(snapshot["plan"]), allow_stopped=True)
 
+    def _run_choice(self, choice: str, state: dict[str, Any]) -> None:
+        if choice == "STOP":
+            self.call("stop")
+        elif choice == "Продолжить после STOP":
+            if (
+                self.dialogs.show(
+                    "confirm",
+                    "Снять STOP? Задачи автоматически не выполняются.",
+                    allow_stopped=True,
+                )
+                == "Подтвердить"
+            ):
+                self.call("resume")
+        elif choice == "План":
+            self.dialogs.show("info", render_plan_status(state["plan"]), allow_stopped=True)
+        elif choice == "План на дату":
+            self.preview_plan(state)
+        elif choice == "Найти источник":
+            self.search_sources()
+        elif choice == "Читать черновики":
+            self.read_drafts(state)
+        elif choice == "Новое сообщение":
+            text = self.text("Ваше сообщение (до 1000 символов)")
+            receipt = self.call("submit", f"ui-{uuid4().hex}", text=text)
+            if "message" in receipt:
+                self.review(receipt["message"], self.call("status"))
+        elif choice in ("Проверить сообщения", "Не задачи"):
+            self.pending(state, dismissed=choice == "Не задачи")
+
     def run(self) -> None:
         """Run a finite foreground menu; cancel/exit never sends or confirms queued work."""
         for _ in range(30):
@@ -516,33 +554,7 @@ class OwnerUI:
             if choice in (None, "Выход"):
                 return
             try:
-                if choice == "STOP":
-                    self.call("stop")
-                elif choice == "Продолжить после STOP":
-                    if (
-                        self.dialogs.show(
-                            "confirm",
-                            "Снять STOP? Задачи автоматически не выполняются.",
-                            allow_stopped=True,
-                        )
-                        == "Подтвердить"
-                    ):
-                        self.call("resume")
-                elif choice == "План":
-                    self.dialogs.show("info", render_plan_status(state["plan"]), allow_stopped=True)
-                elif choice == "План на дату":
-                    self.preview_plan(state)
-                elif choice == "Найти источник":
-                    self.search_sources()
-                elif choice == "Читать черновики":
-                    self.read_drafts(state)
-                elif choice == "Новое сообщение":
-                    text = self.text("Ваше сообщение (до 1000 символов)")
-                    receipt = self.call("submit", f"ui-{uuid4().hex}", text=text)
-                    if "message" in receipt:
-                        self.review(receipt["message"], self.call("status"))
-                elif choice in ("Проверить сообщения", "Не задачи"):
-                    self.pending(state, dismissed=choice == "Не задачи")
+                self._run_choice(choice, state)
             except sqlite3.Error:
                 self.dialogs.show(
                     "info",

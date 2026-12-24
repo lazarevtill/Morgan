@@ -193,6 +193,7 @@ class MemoryModule:
         entities: EntityIndex,
         episodics: EpisodicStore,
         floor_margin: float | None = None,
+        query_prefix: str = "",
     ) -> None:
         # store() and forget() are each one transaction on the episodic store's connection. An
         # index on any other connection would commit on its own, outside that transaction, and
@@ -219,6 +220,7 @@ class MemoryModule:
         self._entities = entities
         self._episodics = episodics
         self._floor_margin = floor_margin
+        self._query_prefix = query_prefix
 
     @property
     def _conn(self) -> sqlite3.Connection:
@@ -319,8 +321,17 @@ class MemoryModule:
             project=memory.project,
         )
 
-    async def store(self, memory: Memory, *, expected_generation: int | None = None) -> str:
-        """Prepare outside the lock, then atomically persist every index."""
+    async def store(
+        self,
+        memory: Memory,
+        *,
+        expected_generation: int | None = None,
+        evidence_basis: list[Memory] | None = None,
+    ) -> str:
+        """Prepare outside the lock, then atomically persist every index.
+
+        ``EvidenceChanged`` when a record of *evidence_basis* changed before the write.
+        """
         if expected_generation is not None and (
             not isinstance(expected_generation, int)
             or isinstance(expected_generation, bool)
@@ -334,6 +345,10 @@ class MemoryModule:
             return original.id
         with write_transaction(self._conn):
             erasure_store.require_generation(self._conn, generation)
+            if evidence_basis:
+                await self._check_evidence_basis(
+                    evidence_basis, owner=original.user_id, project=original.project
+                )
             await self._persist_prepared_event(original, prepared, allow_replay=True)
         return original.id
 
@@ -403,7 +418,7 @@ class MemoryModule:
         with write_transaction(self._conn):
             erasure_store.require_generation(self._conn, expected_generation)
             if evidence_basis:
-                await self._check_turn_evidence(evidence_basis, owner=scope[0], project=scope[1])
+                await self._check_evidence_basis(evidence_basis, owner=scope[0], project=scope[1])
             for original, event, _generation in prepared:
                 if event is None:
                     raise ValueError("Atomic turn preparation requires new events")
@@ -411,12 +426,12 @@ class MemoryModule:
             for key, context, message in history_entries:
                 history.append(key, message, project=context)
 
-    async def _check_turn_evidence(
+    async def _check_evidence_basis(
         self, evidence_basis: list[Memory], *, owner: str, project: str
     ) -> None:
-        """SQL-only validation inside the turn transaction; no provider I/O."""
+        """SQL-only validation inside the write transaction; no provider I/O."""
         if not self._conn.in_transaction:
-            raise ValueError("Turn evidence validation requires an active transaction")
+            raise ValueError("Evidence validation requires an active transaction")
         basis_at = self._clock()
         resolved = await self.evidence(
             user_id=owner,
@@ -578,7 +593,7 @@ class MemoryModule:
             raise RuntimeError("no embedding model is configured")
         started = time.monotonic()
         try:
-            return await self._embedder.embed(query.text)
+            return await self._embedder.embed(self._query_prefix + query.text)
         except Exception as exc:
             outcome: EmbedOutcome = "error"
             if isinstance(exc, ProviderRefused):
@@ -686,10 +701,14 @@ class MemoryModule:
         )
 
     def newest_consolidation_sources(self, *, user_id: str, project: str) -> list[str]:
-        """The newest ``MAX_SOURCE_INPUTS`` sources ``_source_basis`` accepts, newest first.
+        """Up to ``MAX_SOURCE_INPUTS`` sources ``_source_basis`` accepts: the newest no fact cites,
+        then the newest cited ones, so a run reaches what earlier runs left over.
 
-        Newest by when Morgan recorded them, an event without that time by its own. A conflicted
-        source is skipped after the read, so it takes no place from an eligible older one."""
+        Newest by when Morgan recorded them, an event without that time by its own. A closed
+        fact's source counts as cited: it stated what was since replaced. A conflicted source is
+        skipped after the read, so it takes no place from an eligible older one."""
+        # shortcut: a memory no fact was drawn from stays ahead of older ones, so 50 of them hide
+        # the backlog; record a per-project cursor if that is ever measured.
         with read_transaction(self._conn):
             resolver = RevisionResolver(self._episodics, conn=self._conn, at=self._clock())
             candidates = resolver.ranked_candidates(user_id=user_id, project=project)
@@ -702,9 +721,11 @@ class MemoryModule:
                 "morgan_effective_us(created_at) DESC, id DESC",
                 (json.dumps(ids),),
             )
+            cited = self._temporal.cited_event_ids(user_id=user_id, project=project)
+            ordered = sorted((row["id"] for row in rows), key=lambda source: source in cited)
             eligible = (
                 event.id
-                for event in (self._episodics.get(row["id"]) for row in rows)
+                for event in (self._episodics.get(source) for source in ordered)
                 if event is not None and not resolver.family(event).conflicted
             )
             return list(islice(eligible, MAX_SOURCE_INPUTS))

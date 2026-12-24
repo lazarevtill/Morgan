@@ -11,6 +11,7 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -493,6 +494,84 @@ def slow_model_server(delay: float, *, embedding_dim: int = 1024) -> Iterator[st
         yield url
 
 
+def _failure_response(failure: _Failures, authorization: str) -> tuple[int, bytes] | None:
+    if failure.status is None:
+        return None
+    if failure.echo is not None:
+        data = failure.echo(authorization.removeprefix("Bearer ")).encode()
+    else:
+        data = json.dumps({"error": f"scripted failure {failure.status}"}).encode()
+    return failure.status, data
+
+
+@dataclass(frozen=True)
+class _ModelFixture:
+    embeddings: bool
+    embedding_dim: int
+    reorder: bool
+    calls: Calls | None
+    failure: _Failures | None
+    delay: float
+    stopping: threading.Event
+
+
+class _ModelHandler(BaseHTTPRequestHandler):
+    config: _ModelFixture
+
+    def do_GET(self) -> None:
+        if self.config.calls is not None:
+            self.config.calls.count()
+        if self.config.delay and self.config.stopping.wait(self.config.delay):
+            return
+        if self.path == "/v1/models":
+            self._reply(200, {"object": "list", "data": []})
+        else:
+            self._reply(404, {"error": "not found"})
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        if self.config.calls is not None:
+            raw_input = body.get("input")
+            if isinstance(raw_input, list):
+                self.config.calls.count(len(raw_input))
+            else:
+                self.config.calls.count(1 if raw_input is not None else 0)
+        if self.config.delay and self.config.stopping.wait(self.config.delay):
+            return
+        if self.path != "/v1/embeddings":
+            self._reply(404, {"error": "not found"})
+        elif self.config.failure is not None and self.config.failure.fail():
+            response = _failure_response(self.config.failure, self.headers.get("Authorization", ""))
+            if response is None:
+                self.close_connection = True
+            else:
+                self._send(*response)
+        elif not self.config.embeddings:
+            self._reply(501, {"error": "this server was started without --embeddings"})
+        else:
+            texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
+            vectors = [
+                {"index": i, "embedding": _unit_vector(text, self.config.embedding_dim)}
+                for i, text in enumerate(texts)
+            ]
+            if self.config.reorder:
+                vectors.reverse()
+            self._reply(200, {"object": "list", "data": vectors})
+
+    def _reply(self, status: int, payload: dict[str, Any]) -> None:
+        self._send(status, json.dumps(payload).encode())
+
+    def _send(self, status: int, data: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args: Any) -> None:
+        """The suite's output is not a request log."""
+
+
 @contextmanager
 def _model_server(
     *,
@@ -507,63 +586,12 @@ def _model_server(
     #: answers nothing, instead of holding ``server_close`` (which joins every handler).
     stopping = threading.Event()
 
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            if calls is not None:
-                calls.count()
-            if delay and stopping.wait(delay):
-                return
-            if self.path == "/v1/models":
-                self._reply(200, {"object": "list", "data": []})
-            else:
-                self._reply(404, {"error": "not found"})
+    config = _ModelFixture(embeddings, embedding_dim, reorder, calls, fail, delay, stopping)
 
-        def do_POST(self) -> None:
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-            if calls is not None:
-                raw_input = body.get("input")
-                if isinstance(raw_input, list):
-                    calls.count(len(raw_input))
-                else:
-                    calls.count(1 if raw_input is not None else 0)
-            if delay and stopping.wait(delay):
-                return
-            if self.path != "/v1/embeddings":
-                self._reply(404, {"error": "not found"})
-            elif fail is not None and fail.fail():
-                if fail.status is None:
-                    # Nothing is written: the handler returns and the server closes the socket.
-                    self.close_connection = True
-                elif fail.echo is not None:
-                    token = self.headers.get("Authorization", "").removeprefix("Bearer ")
-                    self._send(fail.status, fail.echo(token).encode())
-                else:
-                    self._reply(fail.status, {"error": f"scripted failure {fail.status}"})
-            elif not embeddings:
-                self._reply(501, {"error": "this server was started without --embeddings"})
-            else:
-                texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
-                vectors = [
-                    {"index": i, "embedding": _unit_vector(text, embedding_dim)}
-                    for i, text in enumerate(texts)
-                ]
-                if reorder:
-                    vectors.reverse()
-                self._reply(200, {"object": "list", "data": vectors})
+    class Handler(_ModelHandler):
+        pass
 
-        def _reply(self, status: int, payload: dict[str, Any]) -> None:
-            self._send(status, json.dumps(payload).encode())
-
-        def _send(self, status: int, data: bytes) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, *args: Any) -> None:
-            """The suite's output is not a request log."""
-
+    Handler.config = config
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     # shutdown() waits for the loop's next poll: the default half second, paid by every test
     # that starts a server, is most of the time such a test takes.

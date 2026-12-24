@@ -404,20 +404,11 @@ class HandbookIndex:
         semantic = await self._optional_semantic(
             query, prepare_if_needed=prepare_if_needed, seconds=seconds
         )
-        mode = "lexical_only" if semantic is None else "hybrid"
-        scores: dict[int, float] = {}
-        for ranking in (lexical, semantic or []):
-            for rank, index in enumerate(ranking, 1):
-                scores[index] = scores.get(index, 0) + 1 / (RRF_K + rank)
-        # A bare incident key is a lookup, not a request for similar incidents.
-        if IDENTIFIER.fullmatch(query.strip()):
-            scores = {i: score for i, score in scores.items() if exact[i]}
-        hits = sorted(scores, key=lambda i: (-exact[i], -scores[i], i))
-        result: dict[str, object] = {"mode": mode}
+        hits = self._rank(query, lexical, semantic, exact)
+        result: dict[str, object] = {"mode": "lexical_only" if semantic is None else "hybrid"}
         if as_of is not None:
-            proven, withheld = self._in_force(utc_date(as_of))
-            hits = [i for i in hits if self.chunks[i].document in proven]
-            result |= {"as_of": as_of.isoformat(), "withheld_documents": withheld}
+            hits, temporal = self._at_time(hits, as_of)
+            result |= temporal
         if self._reranker is not None:
             # No embedding means the model is down or the query must not reach one.
             order = None
@@ -429,6 +420,25 @@ class HandbookIndex:
         if as_of is None:
             hits = self._successors_first(query, hits, exact, today)
         return result | {"matches": [self._payload(i, today) for i in hits[:limit]]}
+
+    @staticmethod
+    def _rank(
+        query: str, lexical: list[int], semantic: list[int] | None, exact: list[int]
+    ) -> list[int]:
+        """Fuse the rankings, preserving identifier-only lookup and stable ties."""
+        scores: dict[int, float] = {}
+        for ranking in (lexical, semantic or []):
+            for rank, index in enumerate(ranking, 1):
+                scores[index] = scores.get(index, 0) + 1 / (RRF_K + rank)
+        # A bare incident key is a lookup, not a request for similar incidents.
+        if IDENTIFIER.fullmatch(query.strip()):
+            scores = {i: score for i, score in scores.items() if exact[i]}
+        return sorted(scores, key=lambda i: (-exact[i], -scores[i], i))
+
+    def _at_time(self, hits: list[int], as_of: datetime) -> tuple[list[int], dict[str, object]]:
+        proven, withheld = self._in_force(utc_date(as_of))
+        filtered = [i for i in hits if self.chunks[i].document in proven]
+        return filtered, {"as_of": as_of.isoformat(), "withheld_documents": withheld}
 
     def _payload(self, index: int, today: date) -> dict[str, object]:
         chunk = self.chunks[index]

@@ -5,6 +5,9 @@ A space is a named access boundary with its own database, not a Git folder or a
 label the caller can use to bypass authorization. Agents never receive the
 legacy single-owner MCP token.
 
+For exact source reads and typed capture, distillation and handoff records, see
+[Agent ensemble memory](TEAM_ARTIFACTS.md). These records confer no execution authority.
+
 ## Two-minute demo (no Slack or model credentials)
 
 From an isolated checkout, with Python 3.12:
@@ -107,10 +110,20 @@ All data and keys from this demo are disposable; it does not connect to Slack.
 
 | Operation | Route | Input |
 | --- | --- | --- |
+| Discover source classes | `GET /v1/spaces/catalog` | none; versioned, authorized metadata only |
 | List spaces | `GET /v1/spaces` | none; returns the caller's spaces and permissions |
 | Remember | `POST /v1/spaces/{space}/remember` | `{"text":"…","request_id":"optional-stable-id","revises":["memory-id"],"effective_at":"2026-03-01T09:00:00Z"}` |
 | Recall | `POST /v1/spaces/{space}/recall` | `{"query":"…","limit":5,"as_of":"2026-12-01T00:00:00Z"}` |
 | List decisions | `POST /v1/spaces/{space}/decisions` | `{"limit":3}`; needs a [handbook](#decisions-in-the-handbook) |
+
+The optional `morgan.team-catalog.v1` response is available as the SDK method
+`catalog()` or the team MCP tool `spaces(include_sources=True)`. It lists the same granted spaces and
+permissions as `spaces`, plus `read_sources`: `notes` for read access and
+`handbook` only when that space has a configured handbook. A write-only grant
+has no readable sources. The catalog does not open a space, run a model, or
+include note text, paths, repository names, or counts. Treat it as discovery,
+not as authorization or proof that a source is populated. Each later read
+checks current grants independently.
 
 `revises`, `effective_at` and `as_of` are optional. All use a per-agent bearer credential. JSON
 must be UTF-8 and no larger than 64 KiB on the wire; prefer raw UTF-8 over escaping every
@@ -210,8 +223,10 @@ Python callers use the same arguments on `TeamMemoryClient` and
 
 The model is an OpenAI-compatible embedding server on loopback that the operator
 starts; `dimension` is its vector width. It receives every note and every
-authorized query, never a team token. Morgan adds no query or document prefix, so
-a model that requires them loses quality.
+authorized query, never a team token. Morgan puts the documented instruction before
+each query for Qwen3-Embedding 0.6B and 8B
+([measured](measurements/2026-12-retrieval-quality.md#the-query-instruction)) and adds
+no other query or document prefix, so another model that requires them loses quality.
 
 The measured choice is
 [`hotchpotch/bekko-embedding-v1-a8m`](https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/tree/c721113d59a1d91b447450324f51c4b3332c924a),

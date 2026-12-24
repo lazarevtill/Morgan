@@ -39,7 +39,7 @@ def _probe_file(tmp_path):
 def _described(tmp_path, *, floor_margin):
     settings = Settings(
         embedding_backend="provider",
-        embedding_model="qwen3-embedding",
+        embedding_model="qwen3-embedding:0.6b",
         embedding_dim=1024,
         embedding_endpoint=ENDPOINT,
     )
@@ -61,10 +61,11 @@ def test_the_block_names_everything_the_numbers_depend_on(tmp_path):
     block = _described(tmp_path, floor_margin=0.11).format()
 
     for expected in (
-        "qwen3-embedding",
+        "qwen3-embedding:0.6b",
         "dim 1024",
         "k=8",
         "floor=0.11",
+        "query-prefix='Instruct: ",
         "probes.json@",
         "2 memories",
         "1 probes",

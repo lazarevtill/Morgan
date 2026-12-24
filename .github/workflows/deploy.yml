@@ -11,7 +11,8 @@ permissions:
 # workflow referenced them, and they hardcoded a private management endpoint in
 # a public repository. When deployment is re-enabled, the endpoint belongs in
 # `${{ secrets.* }}` or a workflow input -- never in a checked-in URL.
-# Until then this workflow only verifies the image builds, on demand.
+# Until then this workflow only verifies, on demand, that the image builds and can write
+# its data as its own unprivileged user.
 on:
   workflow_dispatch:
 
@@ -34,6 +35,18 @@ jobs:
           context: .
           file: ./Dockerfile
           push: false
+          load: true
           tags: morgan-brain:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Store and recall a note as the image's user
+        run: |
+          test "$(docker run --rm morgan-brain:ci id -u)" = 10001
+          # The image's own data directory, then a bind mount prepared as docs/WIRING.md says.
+          sudo install -d -o 10001 -g 10001 -m 0750 data
+          for mount in "" "--volume=$PWD/data:/app/data"; do
+            docker run --rm --env MORGAN_EMBEDDING_BACKEND=none $mount morgan-brain:ci \
+              sh -c 'morgan remember "Orion ships on Thursday" && morgan recall Orion | grep Thursday'
+          done
+          sudo test -s data/morgan.db

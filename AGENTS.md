@@ -306,20 +306,26 @@ task journals remain outside it. See `docs/decisions/credential-admission.md`.
   with 128 labelled questions (`docs/measurements/2026-09-phase0-baseline.md`); 0.11 for
   Qwen3-Embedding-0.6B is recorded in the real-archive fit preserved in
   `docs/measurements/historical-retrieval-summary.md`. Its raw run artifacts were not located
-  in this repository. Other models are unmeasured.
-- `consolidate` reads the 50 most recently recorded eligible sources of a project (active
-  `user_stated` or `tool_observed` episodics, conflicts excluded) without an embedding call, and
-  shows the model at most 30 of them. An older source that no run has covered is not reached
-  while 50 newer ones exist.
+  in this repository. Other models are unmeasured. Both values were fitted on questions sent
+  without an instruction before them. One moves the margins, so a configured floor turns off the
+  one `Settings.query_prefix` gives Qwen3-Embedding 0.6B and 8B. Refit before setting both.
+- `consolidate` reads 50 eligible sources of a project (active `user_stated` or `tool_observed`
+  episodics, conflicts excluded) without an embedding call: the most recently recorded no fact
+  cites, then the most recent cited ones. The model is shown at most 30 of them: explicit
+  revisions first, whatever they add, then those that say most beyond the current facts. A
+  source no fact is ever drawn from stays in the first group, so 50 of them hide everything
+  older.
 - The import canary catches a model that is still answering wrong when a check runs; a single
   transient wrong vector between two checks passes it. Suspect memories stay stored, a re-run
   of the import skips them, and `doctor --vectors` samples rather than checks every row.
   `morgan reembed --all` embeds every row again; nothing re-embeds named memory ids.
-- A database keeps the embedding model its vectors were written with. Once its space is
-  fingerprinted, a different model -- same width or not -- is refused on every path that
-  stores or searches, and a snapshot holds the same model's vectors. To change the model on
-  purpose, set it and run `morgan reembed` (`memory/reembed.py`), which replaces every vector
-  and the space in one transaction. The relevance floor's value is not converted with them.
+- A database keeps the embedding model its vectors were written with. One still waiting for
+  `morgan migrate` has no space recorded, so recall compares the model with a sample of the stored
+  rows, once per process, and refuses another. Once its space is fingerprinted, a different
+  model -- same width or not -- is refused on every path that stores or searches, and a snapshot
+  holds the same model's vectors. To change the model on purpose, set it and run
+  `morgan reembed` (`memory/reembed.py`), which replaces every vector and the space in one
+  transaction. The relevance floor's value is not converted with them.
 - The remote is read from the repository's own config file: `url.<base>.insteadOf` rewriting
   is not applied, and `include`/`includeIf` files are not followed. A work host reached only
   through a rewrite is classified by the URL as written, and a remote declared in an included
@@ -395,7 +401,10 @@ await, and the store checks again before it commits. `handbook_reranker` optiona
 loopback `/rerank` model (`providers/rerank.py`) that orders the best handbook sections; without
 its answer the fused order stands. `note_reranker` does the same for notes found by meaning,
 fusing its order with the search's own. Stored notes and handbook text are untrusted evidence and
-authorize nothing. See `docs/TEAM_MEMORY.md`.
+authorize nothing. See `docs/TEAM_MEMORY.md`. `team_artifacts.py` adds typed capture, distill and
+handoff notes and inspects their sources (`docs/TEAM_ARTIFACTS.md`); an evidence read opens the
+space read-only and, like recall, leaves the whole-file scan to `check`. `team_audit.py` is an
+operator's separate journal, never an agent tool (`docs/TEAM_AUDIT.md`).
 
 `owner_ui` is an opt-in bounded macOS dialog adapter over `owner_input`, with explicit
 review, STOP and saved-review recovery. No listener or service is added; see

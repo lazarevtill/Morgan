@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -16,6 +16,7 @@ from starlette.testclient import TestClient
 from morgan_brain.memory import checked_embedder
 from morgan_brain.surfaces import team_memory
 from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app
+from morgan_brain.team_artifacts import TeamArtifact
 from tests.fakes import QuietHandler, loopback
 
 NOTE = "Rollback uses the previous release marker"
@@ -34,6 +35,8 @@ class Model:
     up: bool = True
     refuses: str = ""  # A text the model answers with HTTP 413.
     reply: Any = None  # None: one vector per text.
+    #: Runs once, while the text holding the marker is being embedded.
+    meanwhile: tuple[str, Callable[[], object]] | None = None
     seen: list[str] = field(default_factory=list)
     endpoint: str = ""
 
@@ -53,6 +56,9 @@ def model() -> Iterator[Model]:
             texts = self.request_json()["input"]
             texts = [texts] if isinstance(texts, str) else texts
             state.seen.extend(texts)
+            if state.meanwhile is not None and any(state.meanwhile[0] in t for t in texts):
+                (_, act), state.meanwhile = state.meanwhile, None
+                act()
             rows = [{"index": i, "embedding": state.vector(t)} for i, t in enumerate(texts)]
             refused = bool(state.refuses) and state.refuses in texts
             self.reply_json(
@@ -136,6 +142,47 @@ def test_an_unreachable_model_is_named_and_stores_nothing(
         assert call(api, env, "remember", text=NOTE) == (503, {"error": "embedding_unavailable"})
         model.up = True
         assert call(api, env, "recall", query=NOTE)[1]["memories"] == []
+
+
+def test_an_artifact_is_refused_when_its_source_changes_while_it_is_embedded(
+    tmp_path: Path, env: dict[str, str], model: Model
+) -> None:
+    with app(tmp_path, env, model) as api:
+        source = call(api, env, "remember", text=NOTE)[1]["memory_id"]
+        text = TeamArtifact(
+            kind="distill", title="Summary", text="derived", origin="test", source_ids=[source]
+        ).encode()
+        corrected: list[int] = []
+
+        def correct() -> None:
+            corrected.append(call(api, env, "remember", text="Corrected", revises=[source])[0])
+
+        model.meanwhile = ("derived", correct)
+        refused = call(api, env, "remember", text=text, request_id="one")
+        assert corrected == [201]
+        assert refused == (409, {"error": "artifact_sources_unavailable"})
+        found = call(api, env, "recall", query="derived Corrected", limit=5)[1]["memories"]
+        assert [row["text"] for row in found] == ["Corrected"]
+
+
+def test_an_artifact_stored_by_its_retry_keeps_its_receipt_after_a_source_changes(
+    tmp_path: Path, env: dict[str, str], model: Model
+) -> None:
+    with app(tmp_path, env, model) as api:
+        source = call(api, env, "remember", text=NOTE)[1]["memory_id"]
+        text = TeamArtifact(
+            kind="distill", title="Summary", text="derived", origin="test", source_ids=[source]
+        ).encode()
+        retried: list[tuple[int, dict[str, Any]]] = []
+
+        def retry_then_correct() -> None:
+            retried.append(call(api, env, "remember", text=text, request_id="one"))
+            retried.append(call(api, env, "remember", text="Corrected", revises=[source]))
+
+        model.meanwhile = ("derived", retry_then_correct)
+        first = call(api, env, "remember", text=text, request_id="one")
+        assert [status for status, _ in retried] == [201, 201]
+        assert first == retried[0]
 
 
 def test_reads_fall_back_to_keywords_while_the_model_is_down(

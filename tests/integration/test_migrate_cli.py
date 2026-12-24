@@ -180,6 +180,27 @@ def test_migrate_records_the_fingerprint_when_the_embedder_answers(tmp_path, mon
     assert space is not None and space.fingerprint is not None
 
 
+@pytest.mark.parametrize("same_model", [True, False])
+def test_a_recall_before_migrate_answers_only_for_the_model_that_wrote_the_vectors(
+    tmp_path, monkeypatch, capsys, same_model
+):
+    """No space is recorded yet, so the stored rows are what the model is checked against."""
+    with model_server(embedding_dim=4) as url:
+        db = _a_version_five_database(tmp_path, monkeypatch, endpoint=url)
+        if not same_model:
+            conn = open_db(db)
+            conn.execute("UPDATE memories SET content = 'not the text that was embedded'")
+            conn.commit()
+            conn.close()
+        code = main(["recall", "the first memory", "--project", "p", "--json"])
+
+    out = _json(capsys)
+    if same_model:
+        assert code == 0 and out["results"]
+    else:
+        assert code == 1 and "did not write" in out["error"]
+
+
 def test_a_space_refused_after_the_wave_says_the_migration_committed(tmp_path, monkeypatch, capsys):
     """The width check runs once the wave has committed; its refusal must not read as a
     failed migration, which a rerun would then report as nothing to do."""

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -131,27 +132,17 @@ def _adopt_capture_context(
         memory.author_id = ""
 
 
-async def cmd_remember(
-    args: argparse.Namespace,
-    settings: Settings,
-    project: str | None,
-    *,
-    client: str = "cli",
-    session_id: str = "",
-    repository: Repository | None = None,
-) -> dict[str, Any]:
-    """*client* and *session_id* default to the CLI's own values; the MCP server passes its
-    caller's ``clientInfo.name`` and the MCP session's id instead.
+@dataclass(frozen=True)
+class _CaptureMetadata:
+    source: MemorySource
+    author_id: str
+    identity: str | None
+    timed: bool
+    attributed: bool
+    event_fields: dict[str, Any]
 
-    *project* is ``None`` exactly when the caller named none: an MCP call with no ``project``
-    argument, or the CLI run outside a git repository (``surfaces.cli.__main__`` passes the
-    detected repository name through as a string, never ``None``, when one was found). This
-    is the one place that resolves it to ``PERSONAL_PROJECT`` and the one place the result
-    says so, in ``project_defaulted`` -- there is no other way a caller learns a write landed
-    in the personal project by default rather than by name.
-    """
-    project_defaulted = project is None
-    resolved_project = project if project is not None else PERSONAL_PROJECT
+
+def _capture_metadata(args: argparse.Namespace, settings: Settings) -> _CaptureMetadata:
     source = MemorySource(getattr(args, "source", "unknown"))
     reported_author = getattr(args, "author_id", "")
     # In the owner's own database an unattributed user statement is the owner's, so it can be
@@ -174,6 +165,31 @@ async def cmd_remember(
         event_fields["id"] = identity
     if effective_at is not None:
         event_fields["created_at"] = effective_at
+    return _CaptureMetadata(source, author_id, identity, timed, bool(reported_author), event_fields)
+
+
+async def cmd_remember(
+    args: argparse.Namespace,
+    settings: Settings,
+    project: str | None,
+    *,
+    client: str = "cli",
+    session_id: str = "",
+    repository: Repository | None = None,
+) -> dict[str, Any]:
+    """*client* and *session_id* default to the CLI's own values; the MCP server passes its
+    caller's ``clientInfo.name`` and the MCP session's id instead.
+
+    *project* is ``None`` exactly when the caller named none: an MCP call with no ``project``
+    argument, or the CLI run outside a git repository (``surfaces.cli.__main__`` passes the
+    detected repository name through as a string, never ``None``, when one was found). This
+    is the one place that resolves it to ``PERSONAL_PROJECT`` and the one place the result
+    says so, in ``project_defaulted`` -- there is no other way a caller learns a write landed
+    in the personal project by default rather than by name.
+    """
+    project_defaulted = project is None
+    resolved_project = project if project is not None else PERSONAL_PROJECT
+    capture = _capture_metadata(args, settings)
     ctx = build_memory_context(settings)
     try:
         _refuse_another_repository(ctx, settings, resolved_project, repository)
@@ -181,19 +197,19 @@ async def cmd_remember(
             user_id=settings.owner_user_id,
             project=resolved_project,
             content=args.text,
-            source=source,
+            source=capture.source,
             origin_kind=OriginKind.REMEMBER,
             client=client,
             session_id=session_id,
             cwd=str(Path.cwd()),
-            author_id=author_id,
-            **event_fields,
+            author_id=capture.author_id,
+            **capture.event_fields,
         )
-        if identity is not None:
+        if capture.identity is not None:
             existing = await ctx.gate.evidence(
                 user_id=settings.owner_user_id,
                 project=resolved_project,
-                evidence_ids=[identity],
+                evidence_ids=[capture.identity],
             )
             if existing.records:
                 captured = existing.records[0]
@@ -203,7 +219,7 @@ async def cmd_remember(
                     if not getattr(args, "assert_session_id", False):
                         memory.session_id = captured.session_id
                     _adopt_capture_context(
-                        memory, captured, timed=timed, attributed=bool(reported_author)
+                        memory, captured, timed=capture.timed, attributed=capture.attributed
                     )
         memory_id = await ctx.gate.store(memory)
         stored_memory = await ctx.gate.get(memory_id, user_id=settings.owner_user_id)
@@ -229,7 +245,7 @@ async def cmd_remember(
             else None
         ),
         "revision_root_id": stored_memory.revision_root_id if stored_memory else None,
-        "revises_event_ids": parents,
+        "revises_event_ids": capture.event_fields["revises_event_ids"],
     }
 
 
@@ -387,6 +403,16 @@ async def cmd_forget(args: argparse.Namespace, settings: Settings, project: str)
     return result
 
 
+def _strict_ask_context(args: argparse.Namespace, settings: Settings) -> bool:
+    strict_context = getattr(args, "strict_context", False)
+    strict_context_is_bool = isinstance(strict_context, bool)
+    if not strict_context_is_bool:
+        raise ValueError("strict_context must be a boolean")
+    if strict_context and settings.strict_context_backend == "disabled":
+        raise StrictContextError("token_counter_unavailable")
+    return strict_context
+
+
 async def cmd_ask(
     args: argparse.Namespace,
     settings: Settings,
@@ -404,12 +430,7 @@ async def cmd_ask(
     none, so every ``morgan ask`` in a project continues that project's one CLI conversation."""
     source = MemorySource(getattr(args, "source", "unknown"))
     author_id = getattr(args, "author_id", "")
-    strict_context = getattr(args, "strict_context", False)
-    strict_context_is_bool = isinstance(strict_context, bool)
-    if not strict_context_is_bool:
-        raise ValueError("strict_context must be a boolean")
-    if strict_context and settings.strict_context_backend == "disabled":
-        raise StrictContextError("token_counter_unavailable")
+    strict_context = _strict_ask_context(args, settings)
     ctx = build_app_context(settings)
     try:
         _refuse_another_repository(ctx, settings, project, repository)

@@ -73,6 +73,19 @@ and `support_event_ids`; fetch those IDs in a subsequent bounded call. No suppor
 expanded automatically. Legacy facts can have no support IDs; missing support remains uncertainty.
 Event `created_at` and `recorded_at` distinguish asserted time from ingestion time.
 
+### Closed historical fact imports
+
+A fact asserted with explicit start and end timestamps and an end no later than the
+ingestion clock is a historical interval, not a replacement of today's fact. The store
+requires a positive interval that does not overlap any effective fact for the same
+owner/project, subject and predicate; half-open adjacent boundaries are allowed. A
+disjoint interval is appended without changing existing validity or supersession links.
+Overlapping or empty intervals, and an end in the past without a start, are refused
+transactionally with `HistoricalIntervalConflict`, and existing source-protection refusals still
+take precedence.
+This does not reconcile previously overlapping historical rows, change open-ended backdated
+writes, or partition current facts by author/scope.
+
 ### Fact source protection
 
 An unknown or inferred fact cannot close a user statement selected as a predecessor, overlap

@@ -26,8 +26,6 @@ def test_stream_delta_kinds():
 
 
 def test_to_openai_serializes_tool_calls():
-    from morgan_brain.providers.wire import ChatMessage
-
     m = ChatMessage(
         role="assistant",
         content="",
@@ -69,17 +67,19 @@ _SPACE = {"space_id": 1, "model": "a-model", "dims": 4, "setting": "MORGAN_EMBED
     ids=["fingerprint-cosines", "stored-row-cosines", "width"],
 )
 def test_a_different_model_answering_says_how_to_change_models_on_purpose(error):
-    """Nothing re-embeds a database's vectors or retires its space: a model changed on purpose
-    needs a database of its own, and only a mismatch a different model causes says so."""
+    """A model changed on purpose needs the vectors written again, and only a mismatch a
+    different model causes says so."""
     message = str(error)
     assert "check MORGAN_EMBEDDING_MODEL or run `morgan doctor --vectors`" in message
-    assert "point MORGAN_DATA_DIR at a new database" in message
+    assert "run `morgan reembed` if the model was changed on purpose" in message
+    # The memories are kept: a new database would leave them behind.
+    assert "MORGAN_DATA_DIR" not in message
 
 
-def test_a_model_of_another_width_is_told_the_width_its_new_database_needs():
+def test_a_model_of_another_width_is_told_to_set_the_width_before_reembedding():
     message = str(EmbeddingSpaceMismatch.width(**_SPACE, got=3))
 
-    assert "set MORGAN_EMBEDDING_DIM=3 and point MORGAN_DATA_DIR at a new database" in message
+    assert "set MORGAN_EMBEDDING_DIM=3 and run `morgan reembed`" in message
 
 
 @pytest.mark.parametrize(
@@ -94,7 +94,7 @@ def test_a_model_of_another_width_is_told_the_width_its_new_database_needs():
     ],
     ids=["non-finite", "zero", "wrong-count", "unverified", "no-fingerprint", "no-active-space"],
 )
-def test_a_failure_that_is_not_a_model_change_does_not_send_the_owner_to_a_new_database(error):
+def test_a_failure_that_is_not_a_model_change_does_not_send_the_owner_to_reembed(error):
     """A server answering NaN or too few vectors, or a space that cannot be checked yet, is not
-    a different model: leaving the database would lose every memory in it for nothing."""
-    assert "MORGAN_DATA_DIR" not in str(error)
+    a different model: it would write its broken answers over every good vector."""
+    assert "reembed" not in str(error)

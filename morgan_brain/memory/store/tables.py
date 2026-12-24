@@ -13,6 +13,7 @@ one.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -93,6 +94,17 @@ class ProjectColumn:
         return self._present
 
 
+# SQLite identifiers cannot be bound as parameters. All current vector stores use
+# plain identifiers; apply this invariant to registry reads as well as vector SQL.
+_TABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def validated_table_name(name: str) -> str:
+    if not _TABLE_NAME.fullmatch(name):
+        raise ValueError(f"Invalid registered table name: {name!r}")
+    return name
+
+
 def space_tables(conn: sqlite3.Connection) -> tuple[str, ...]:
     """Every embedding space's vec0 table, as ``embedding_spaces`` names it; none before that
     table exists."""
@@ -105,7 +117,8 @@ def space_tables(conn: sqlite3.Connection) -> tuple[str, ...]:
     if not has_embedding_spaces:
         return ()
     return tuple(
-        str(r["table_name"]) for r in conn.execute("SELECT table_name FROM embedding_spaces")
+        validated_table_name(str(r["table_name"]))
+        for r in conn.execute("SELECT table_name FROM embedding_spaces")
     )
 
 

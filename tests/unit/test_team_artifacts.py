@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from morgan_brain.team_artifacts import Handoff, TeamArtifact
+
+
+def test_original_text_round_trips_verbatim() -> None:
+    original = "  Original source\nСодержание.\n"
+    capture = TeamArtifact(kind="capture", title="Note", text=original, origin="claimed human")
+    assert TeamArtifact.decode(capture.encode()).text == original
+
+
+def test_derived_requires_evidence_and_handoff_requires_details() -> None:
+    with pytest.raises(ValidationError):
+        TeamArtifact(kind="distill", title="Summary", text="Something", origin="agent")
+    with pytest.raises(ValidationError):
+        TeamArtifact(
+            kind="handoff", title="Work", text="Something", origin="agent", source_ids=["x"]
+        )
+    with pytest.raises(ValidationError):
+        TeamArtifact(
+            kind="capture", title="Original", text="Something", origin="agent", source_ids=["x"]
+        )
+    with pytest.raises(ValidationError):
+        Handoff(owner=" ", status="proposed", acceptance=["Check"])
+
+
+def test_lineage_is_bounded_and_cycles_are_not_current() -> None:
+    from typing import cast
+
+    from morgan_brain.team_artifacts import resolve_artifact
+    from morgan_brain.team_client import TeamMemoryClient
+
+    class EvidenceFixture:
+        def __init__(self) -> None:
+            self.notes: dict[str, str] = {}
+            self.calls: list[list[str]] = []
+
+        def evidence(self, space: str, ids: list[str]) -> dict[str, object]:
+            assert space == "platform"
+            assert len(ids) <= 32
+            self.calls.append(ids)
+            return {
+                "records": [
+                    {
+                        "memory_id": i,
+                        "text": self.notes[i],
+                        "revision_state": "active",
+                        "agent": "fixture",
+                    }
+                    for i in ids
+                    if i in self.notes
+                ],
+                "missing_ids": [i for i in ids if i not in self.notes],
+            }
+
+    fixture = EvidenceFixture()
+    for i in range(50):
+        fixture.notes[f"n{i}"] = TeamArtifact(
+            kind="distill",
+            title="Summary",
+            text="Synthetic",
+            origin="fixture",
+            source_ids=[f"n{i + 1}"],
+        ).encode()
+    bounded = resolve_artifact(cast(TeamMemoryClient, fixture), "platform", "n0")
+    assert bounded["lineage"]["truncated"] is True
+    assert bounded["lineage"]["current"] is False
+    assert len(bounded["lineage"]["revision_status"]) == 32
+    fixture.notes["n1"] = TeamArtifact(
+        kind="distill", title="Summary", text="Synthetic", origin="fixture", source_ids=["n0"]
+    ).encode()
+    cyclic = resolve_artifact(cast(TeamMemoryClient, fixture), "platform", "n0")
+    assert cyclic["lineage"]["complete"] is False
+    assert cyclic["execution_authorized"] is False
+
+
+def test_publication_refuses_synthetic_credential_shaped_text() -> None:
+    from morgan_brain.memory.credentials import CredentialRefused
+
+    fixture = "-----BEGIN PRIVATE KEY-----\n" + "A" * 40 + "\n-----END PRIVATE KEY-----"
+    artifact = TeamArtifact(kind="capture", title="Note", text=fixture, origin="fixture")
+    with pytest.raises(CredentialRefused):
+        artifact.encode()

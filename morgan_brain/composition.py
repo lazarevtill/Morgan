@@ -138,6 +138,7 @@ def build_memory_module(
     dim: int,
     clock: Any = utcnow,
     floor_margin: float | None = None,
+    query_prefix: str = "",
 ) -> MemoryModule:
     """Every store over one connection, with the pending light migration steps run.
 
@@ -162,6 +163,7 @@ def build_memory_module(
         entities=stores.entities,
         episodics=stores.episodics,
         floor_margin=floor_margin,
+        query_prefix=query_prefix,
     )
     upgrade(conn, stores)
     return module
@@ -319,6 +321,7 @@ def build_memory_context(
             embedder=embedder,
             dim=settings.embedding_dim,
             floor_margin=settings.recall_floor_margin,
+            query_prefix=settings.query_prefix,
         )
         read_only_reason = _read_only_reason(pending(conn))
         _require_the_vector_origin(conn, settings)

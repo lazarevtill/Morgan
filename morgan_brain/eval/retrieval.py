@@ -147,6 +147,7 @@ class RunConfig:
     embedding_dim: int
     k: int
     floor_margin: float | None
+    query_prefix: str
     probe_file: str
     #: Of the probe file's bytes, so relabelling a probe under the same file name shows.
     probe_digest: str
@@ -166,6 +167,7 @@ class RunConfig:
         )
         return (
             f"run: embedding={embedding}  k={self.k}  floor={floor}  "
+            f"query-prefix={self.query_prefix!r}  "
             f"probes={self.probe_file}@{self.probe_digest} "
             f"({self.corpus_size} memories, {self.probe_count} probes)  "
             f"db-upgrade={self.db_upgrade}  commit={self.commit or 'unknown'}"
@@ -189,6 +191,7 @@ def describe_run(
         embedding_dim=settings.embedding_dim,
         k=k,
         floor_margin=floor_margin,
+        query_prefix=settings.query_prefix,
         probe_file=probe_path.name,
         probe_digest=hashlib.sha256(probe_path.read_bytes()).hexdigest()[:12],
         corpus_size=len(probe_set.corpus),

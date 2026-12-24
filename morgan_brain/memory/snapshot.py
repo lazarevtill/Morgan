@@ -235,16 +235,10 @@ def take(
     stamp = clock().strftime("%Y%m%dT%H%M%SZ")
     dest = _free_destination(into, stamp, reason)
 
-    # `reason` is validated above (`_REASON_RE`: `[a-z0-9-]{1,32}`) and `into` is a path this
-    # process constructed, so `dest` cannot contain a single quote -- escaped anyway because
-    # VACUUM INTO's destination is interpolated text, never a bound parameter, and a caller of
-    # this function is not the one who gets to decide that stays true. (Neither ruff's S608
-    # nor bandit's B608 fire on this line -- both pattern-match SELECT/INSERT/UPDATE/DELETE,
-    # not VACUUM -- confirmed by running both; no suppression is added because none is needed.)
-    escaped_dest = str(dest).replace("'", "''")
+    # SQLite accepts a bound expression for the VACUUM INTO filename.
     conn = open_db(db_path, busy_timeout_ms=busy_timeout_ms)
     try:
-        conn.execute(f"VACUUM INTO '{escaped_dest}'")
+        conn.execute("VACUUM INTO ?", (str(dest),))
     finally:
         conn.close()
 

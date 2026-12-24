@@ -77,6 +77,10 @@ async def test_each_client_has_only_its_own_agents_access(
         (row,) = found["memories"]  # One note after two calls, returned as plain data.
         assert (row["text"], row["agent"]) == (MALICIOUS, "local-demo")
         assert row["memory_id"] == first["memory_id"]
+        exact = await call(local, "evidence", space="platform", ids=[first["memory_id"]])
+        assert exact["untrusted"] is True
+        assert exact["records"][0]["text"] == MALICIOUS
+        assert exact["records"][0]["revision_state"] == "active"
         assert "no handbook" in await refusal(local, "decisions", space="platform")
 
     async with connected(origin, MORGAN_TEAM_TOKEN_FILE=str(private)) as other:
@@ -94,14 +98,22 @@ async def test_tools_declare_what_they_do_and_take_no_credential(
     origin, keys = team
     async with connected(origin, MORGAN_TEAM_TOKEN=keys["local-demo"]) as session:
         tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-    assert set(tools) == {"spaces", "recall", "remember", "decisions"}
+    assert set(tools) == {
+        "spaces",
+        "recall",
+        "remember",
+        "decisions",
+        "evidence",
+        "remember_artifact",
+        "inspect_artifact",
+    }
     for name, tool in tools.items():
         assert tool.annotations is not None
-        assert tool.annotations.readOnlyHint is (name != "remember")
+        assert tool.annotations.readOnlyHint is (name not in {"remember", "remember_artifact"})
         assert tool.annotations.destructiveHint is False
         assert not {"token", "url", "key"} & set(tool.inputSchema["properties"])
         assert keys["local-demo"] not in json.dumps(tool.model_dump())
-    for name in ("recall", "decisions"):
+    for name in ("recall", "decisions", "evidence"):
         assert "untrusted evidence" in str(tools[name].description)
 
 
@@ -117,3 +129,134 @@ def test_a_shared_token_file_is_refused(
     assert team_mcp.main() == 2
     out, err = capsys.readouterr()
     assert out == "" and "owner-only" in err
+
+
+async def test_capture_distill_handoff_and_stale_lineage(
+    team: tuple[str, dict[str, str]],
+) -> None:
+    origin, keys = team
+    async with connected(origin, MORGAN_TEAM_TOKEN=keys["local-demo"]) as local:
+        capture = await call(
+            local,
+            "remember_artifact",
+            space="platform",
+            request_id="capture-1",
+            artifact={
+                "kind": "capture",
+                "title": "Original",
+                "text": "Release Thursday",
+                "origin": "operator note",
+            },
+        )
+        source = capture["memory_id"]
+        derived = await call(
+            local,
+            "remember_artifact",
+            space="platform",
+            request_id="distill-1",
+            artifact={
+                "kind": "distill",
+                "title": "Summary",
+                "text": "Release on Thursday",
+                "origin": "agent summary",
+                "source_ids": [source],
+            },
+        )
+        payload = {
+            "kind": "handoff",
+            "title": "Check release",
+            "text": "Review the date",
+            "origin": "agent handoff",
+            "source_ids": [derived["memory_id"]],
+            "handoff": {
+                "owner": "reviewer",
+                "status": "proposed",
+                "acceptance": ["Confirm current release date"],
+            },
+        }
+        item = await call(
+            local, "remember_artifact", space="platform", request_id="handoff-1", artifact=payload
+        )
+        assert item["execution_authorized"] is False
+        assert item == await call(
+            local, "remember_artifact", space="platform", request_id="handoff-1", artifact=payload
+        )
+        inspected = await call(
+            local, "inspect_artifact", space="platform", memory_id=item["memory_id"]
+        )
+        assert inspected["writer"] == "local-demo"
+        assert len(inspected["observation_sha256"]) == 64
+        assert inspected["lineage"]["current"] is True
+        assert len(inspected["lineage"]["revision_status"]) == 3
+        assert inspected["execution_authorized"] is False
+        await call(
+            local,
+            "remember_artifact",
+            space="platform",
+            request_id="capture-2",
+            revises=[source],
+            artifact={
+                "kind": "capture",
+                "title": "Original",
+                "text": "Release Friday",
+                "origin": "operator correction",
+            },
+        )
+        stale = await call(local, "inspect_artifact", space="platform", memory_id=item["memory_id"])
+        assert stale["observation_sha256"] != inspected["observation_sha256"]
+        assert stale["direct_evidence_current"] is True
+        assert stale["lineage"]["current"] is False
+        assert stale["lineage"]["revision_status"][source] == "inactive"
+        # Receipt replay remains available after a source is superseded.
+        original_receipt = await call(
+            local,
+            "remember_artifact",
+            space="platform",
+            request_id="distill-1",
+            artifact={
+                "kind": "distill",
+                "title": "Summary",
+                "text": "Release on Thursday",
+                "origin": "agent summary",
+                "source_ids": [source],
+            },
+        )
+        assert original_receipt == derived
+
+        rejected = await refusal(
+            local,
+            "remember_artifact",
+            space="platform",
+            request_id="stale",
+            artifact={
+                "kind": "distill",
+                "title": "Stale",
+                "text": "Thursday",
+                "origin": "agent",
+                "source_ids": [source],
+            },
+        )
+        assert "active, unconflicted" in rejected
+    async with connected(origin, MORGAN_TEAM_TOKEN=keys["other-demo"]) as other:
+        denied = await refusal(
+            other, "inspect_artifact", space="platform", memory_id=item["memory_id"]
+        )
+        assert "no such permission" in denied
+
+
+async def test_scoped_source_catalog_uses_real_mcp_transport(
+    team: tuple[str, dict[str, str]],
+) -> None:
+    origin, keys = team
+    async with connected(origin, MORGAN_TEAM_TOKEN=keys["local-demo"]) as session:
+        legacy = await call(session, "spaces")
+        assert "schema_version" not in legacy
+        catalog = await call(session, "spaces", include_sources=True)
+        assert catalog["schema_version"] == "morgan.team-catalog.v1"
+        assert catalog["spaces"] == [
+            {
+                **space,
+                "read_sources": ["notes"] if "read" in space["permissions"] else [],
+            }
+            for space in legacy["spaces"]
+        ]
