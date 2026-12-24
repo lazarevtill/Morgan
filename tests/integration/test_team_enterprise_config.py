@@ -27,6 +27,7 @@ from morgan_brain.surfaces.team_config import (
     MAX_CONFIG_BYTES,
     MAX_SPACES,
     agents_of,
+    effective_grants,
     read_config,
 )
 from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app, main
@@ -518,3 +519,55 @@ def test_revocation_file_rejects_links_and_nonregular_files(tmp_path: Path) -> N
     os.mkfifo(path, mode=0o600)
     assert main(args) == 2
     assert not (tmp_path / "store").exists()
+
+
+def _legacy_dense_config(root: Path, env: dict[str, str]) -> dict:
+    configuration = _baseline(root)
+    configuration["agents"]["writer"]["grants"]["platform"] = ["write"]
+    configuration["spaces"].extend(f"s{i:x}" for i in range(126))
+    members = [f"a{i:x}" for i in range(253)]
+    for member in members:
+        env[_key(member)] = secrets.token_urlsafe(32)
+        configuration["agents"][member] = {"token_env": _key(member)}
+    members.append("reader")
+    members.append("writer")
+    members.append("other")
+    grants = {space: ["read"] for space in configuration["spaces"]}
+    configuration["teams"] = {
+        f"t{i}": {"members": members.copy(), "grants": grants.copy()} for i in range(8)
+    }
+    return configuration
+
+
+def test_legacy_dense_roster_keeps_original_grants_but_not_expanded_admission(
+    tmp_path: Path,
+) -> None:
+    config, env = tmp_path / "team.json", _credentials()
+    configuration = _legacy_dense_config(tmp_path, env)
+    _write(config, configuration)
+    assert config.stat().st_size <= MAX_BODY
+    validated = read_config(config)
+    grants = effective_grants(validated)
+    assert len(grants) == 256
+    assert all(len(permissions) == 128 for permissions in grants.values())
+    assert grants["writer"]["platform"] == frozenset({"read", "write"})
+    assert grants["reader"]["platform"] == frozenset({"read"})
+    assert len(agents_of(validated, env)) == 256
+    # The legacy marker cannot be supplied by JSON or retained across shape expansion.
+    configuration["_legacy_admission"] = True
+    _write(config, configuration)
+    with pytest.raises(ValueError, match="Invalid team configuration"):
+        read_config(config)
+    del configuration["_legacy_admission"]
+    configuration["spaces"].append("new-space")
+    _write(config, configuration)
+    with pytest.raises(ValueError, match="expansion budget"):
+        read_config(config)
+    validated.spaces.append("new-space")
+    with pytest.raises(ValueError, match="expansion budget"):
+        effective_grants(validated)
+    configuration["spaces"].pop()
+    _write(config, configuration)
+    config.write_bytes(config.read_bytes().ljust(MAX_BODY + 1, b" "))
+    with pytest.raises(ValueError, match="expansion budget"):
+        read_config(config)

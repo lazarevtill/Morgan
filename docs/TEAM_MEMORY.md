@@ -341,13 +341,26 @@ Credentials are never printed. No model is asked.
 
 The operator configuration accepts up to 10,000 agent identities, 2,048 named
 spaces and 2,048 grant-sharing teams. A team may list up to 10,000 members.
-A file is limited to 16 MiB, 100,000 team memberships, and 250,000 grant
+A file is limited to 16 MiB, 100,000 team memberships, and normally 250,000 grant
 applications (direct grants plus each team's member count times its space-grant
 count, even if multiple teams confer the same permission). These separate bounds
 prevent a compact inherited-grant configuration from expanding without limit.
 They do not allocate storage or authorize new users. The HTTP request-body limit
 is still 64 KiB. Each agent needs its own valid, distinct credential and explicit
 permissions, either direct or inherited. No wildcard or global read is added.
+
+A compatibility exception preserves files within **all previous shape and
+size limits** (64 KiB, 256 agents, 128 spaces, 128 teams, and the former per-team
+and per-agent caps). Such a file can represent more than 250,000 repeated
+grant applications even though it has only 32,768 distinct agent/space pairs.
+The exception caps applications at 983,040, a conservative bound from the
+minimum serialized bytes for memberships and grants (15 applications per
+input byte). Expanded rosters keep the 250,000 limit; the exception does not
+relax credential, permission, storage or HTTP rules. Keep an original
+configuration and authoritative revocation file during upgrades. Downgrading
+software is supported only with an old-compatible roster and independently
+validated access policy; the optional revocation feature is not supported
+by earlier versions. Do not downgrade if that would re-enable denied identities.
 
 Credential lookup uses a per-service private keyed digest index and checks the
 candidate against the selected credential. A reload creates a new index with

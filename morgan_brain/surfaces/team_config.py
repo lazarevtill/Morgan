@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, ValidationError
 
 from morgan_brain.team_handbook import HandbookEmbedding, HandbookSource
 
@@ -29,6 +29,15 @@ MAX_TEAMS = 2_048
 # Charge inheritance by memberships and grant applications, including duplicates.
 MAX_MEMBERSHIPS = 100_000
 MAX_GRANT_APPLICATIONS = 250_000
+# Preserve every formerly admissible file. These are separate from the HTTP cap,
+# even though the previous operator input limit used the same numeric value.
+LEGACY_CONFIG_BYTES = 65_536
+LEGACY_AGENTS = 256
+LEGACY_SPACES = 128
+LEGACY_TEAMS = 128
+# Every team member occupies >=3 JSON bytes and every grant >=12.
+# With m<=256 and g<=128, m*g <=15*(3*m+12*g).
+LEGACY_GRANT_APPLICATIONS = 15 * LEGACY_CONFIG_BYTES
 
 
 def reason(error: Exception) -> str:
@@ -59,6 +68,7 @@ class NoteEmbedding(HandbookEmbedding):
 
 
 class Config(Strict):
+    _legacy_admission: bool = PrivateAttr(default=False)
     version: Literal[1]
     data_dir: str
     max_db_pages_per_space: PageBudget = 16_384
@@ -72,6 +82,38 @@ class Config(Strict):
     note_reranker: HandbookEmbedding | None = None
     # The client gives up after ten seconds.
     recall_deadline_seconds: float = Field(default=4.0, ge=1, le=9)
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> Config:
+        if len(data) > MAX_CONFIG_BYTES:
+            raise ValueError("Team configuration is too large")
+        decoded = decode(data)
+        version = decoded.get("version") if isinstance(decoded, dict) else None
+        if not isinstance(version, int) or isinstance(version, bool):
+            raise TypeError("Invalid team configuration version")
+        config = cls.model_validate(decoded)
+        cls._mark_file_admission(config, len(data))
+        return config
+
+    def _mark_file_admission(self, size: int) -> None:
+        self._legacy_admission = size <= LEGACY_CONFIG_BYTES and self._legacy_shape()
+
+    def _legacy_shape(self) -> bool:
+        return (
+            len(self.agents) <= LEGACY_AGENTS
+            and len(self.spaces) <= LEGACY_SPACES
+            and len(self.teams) <= LEGACY_TEAMS
+            and all(len(agent.grants) <= LEGACY_SPACES for agent in self.agents.values())
+            and all(
+                len(team.members) <= LEGACY_AGENTS and len(team.grants) <= LEGACY_SPACES
+                for team in self.teams.values()
+            )
+        )
+
+    def grant_application_limit(self) -> int:
+        if self._legacy_admission and self._legacy_shape():
+            return LEGACY_GRANT_APPLICATIONS
+        return MAX_GRANT_APPLICATIONS
 
 
 @dataclass(frozen=True)
@@ -100,14 +142,6 @@ def decode(data: bytes) -> Any:
     )
 
 
-def _validated(data: bytes) -> Config:
-    decoded = decode(data)
-    version = decoded.get("version") if isinstance(decoded, dict) else None
-    if not isinstance(version, int) or isinstance(version, bool):
-        raise TypeError("Invalid team configuration version")
-    return Config.model_validate(decoded)
-
-
 def read_config(path: Path) -> Config:
     """The configuration with every name in it resolved. No secret or storage is touched."""
     with path.open("rb") as source:
@@ -115,7 +149,7 @@ def read_config(path: Path) -> Config:
     if len(data) > MAX_CONFIG_BYTES:
         raise ValueError("Team configuration is too large")
     try:
-        config = _validated(data)
+        config = Config.from_bytes(data)
     except (TypeError, ValueError, RecursionError):
         raise ValueError("Invalid team configuration") from None
     root = Path(config.data_dir)
@@ -148,7 +182,7 @@ def _require_grant_budget(config: Config) -> None:
     memberships = sum(len(team.members) for team in config.teams.values())
     direct = sum(len(agent.grants) for agent in config.agents.values())
     inherited = sum(len(team.members) * len(team.grants) for team in config.teams.values())
-    if memberships > MAX_MEMBERSHIPS or direct + inherited > MAX_GRANT_APPLICATIONS:
+    if memberships > MAX_MEMBERSHIPS or direct + inherited > config.grant_application_limit():
         raise ValueError("Team membership or grant expansion budget exceeded")
 
 

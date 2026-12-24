@@ -73,6 +73,50 @@ version/entries, duplicate keys and unknown schema keys without creating
 storage. This supports local operator revocation, not fresh-policy proof
 against restart rollback or an IdP-backed enterprise identity lifecycle.
 
+### Dense legacy roster compatibility
+
+The former reader allowed 64 KiB, 256 agents, 128 spaces and 128 teams, with
+no grant application ceiling. A fixture of 44,470 bytes in the measured
+scratch directory contains 256 agents × 128 spaces × eight repeated teams
+(262,144 inherited applications, plus three direct entries). It started with
+main `f47bb73b2281cdc2e5527f89d4f9427a12d9c1fe`, but the intermediate
+`9bc2d96ebc065891ad7e17d921f6aff400e2137d` refused it. The compatibility
+fix accepts the same file while retaining every prior grant; 32,768 distinct
+agent/space pairs, with repeated applications still charged.
+
+A disposable CLI/HTTP run writes two revision-related notes using the original
+runtime, stops it, reads exact evidence JSON using the fixed runtime, stops
+it, and reads the same JSON using the original runtime again. The reader
+receives 128 spaces and is refused writes throughout. Measured process
+start-to-ready: original 422.5 ms, fixed 356.0 ms, original rollback
+356.0 ms (single warm-host run, synthetic data and keys, not a throughput
+or environment-portability guarantee). No migration or original data
+replacement occurred. Earlier software cannot use a larger roster or an
+independent deny file and rollback must not revive revoked access.
+
+The compatibility regression in `test_team_enterprise_config.py` reconstructs
+the dense fixture, validates every inherited permission and denies an input
+field claiming legacy admission, a mutated expanded shape, and an otherwise
+identical >64 KiB file. For any former-valid team with m≤256, g≤128,
+m*g ≤ 15*(3*m+12*g); membership strings take ≥3 serialized bytes each
+and grant entries ≥12. Direct grants satisfy the same per-byte upper bound.
+Thus a legacy file of at most 65,536 bytes can represent at most 983,040
+applications, rather than an arbitrary expansion. The existing 10,000-agent
+test still exercises the stricter expanded-roster limit.
+
+To replay the three-runtime check from the fixed checkout with development
+dependencies installed, extract the two trusted revisions into disposable
+directories (the probe creates its own empty database and random keys):
+
+```sh
+scratch=$(mktemp -d)
+mkdir "$scratch/legacy" "$scratch/intermediate"
+git archive f47bb73b2281cdc2e5527f89d4f9427a12d9c1fe | tar -x -C "$scratch/legacy"
+git archive 9bc2d96ebc065891ad7e17d921f6aff400e2137d | tar -x -C "$scratch/intermediate"
+python -m tests.integration.legacy_roster_upgrade_probe \
+  --legacy "$scratch/legacy" --intermediate "$scratch/intermediate"
+```
+
 These tests do not provision databases for every configured space; database
 creation remains lazy. No destructive migration or external identity integration
 is implied. A real enterprise rollout still requires a workload/load profile,
