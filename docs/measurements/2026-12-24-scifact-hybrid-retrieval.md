@@ -2,12 +2,19 @@
 
 **Question:** Does the actual Morgan hybrid recall path improve retrieval of
 judged evidence documents over keyword-only retrieval, at what cost?
-Implementation: Morgan main
+Historical implementation: Morgan main
 [`f47bb73b2281cdc2e5527f89d4f9427a12d9c1fe`](https://github.com/lazarevtill/Morgan/tree/f47bb73b2281cdc2e5527f89d4f9427a12d9c1fe).
 This extends the [keyword-only SciFact report](2026-12-scifact-keyword-retrieval.md),
 using exactly its fixed selection, not new tuning. It exercises the real
 MemoryGate, SQLite/FTS5/sqlite-vec and checked OpenAI-compatible embedding
-provider. It is **core evidence-document retrieval**, not the separate team Git
+provider. The corrected runner explicitly records imported memory provenance;
+its real rerun uses the post-#152 main basis
+`41233328f67e5ac38feab7c1260dd503f61fe6e0`, with exact measured local tree
+`c37eafff89d8300b65c13e0b24088e7363924f94` and runner Git blob
+`39d7dfae98906a246e8c5bbc6cd21f4d49af0629`. The tree contains the four
+original research files, the two reviewed peer-demo files, and the two runner/test
+corrections; the final report and new receipt files were added after the measurement.
+It is **core evidence-document retrieval**, not the separate team Git
 handbook ranking implementation, an agent trajectory benchmark, claim entailment,
 reader quality or an assertion of production readiness.
 
@@ -49,7 +56,9 @@ in-memory database, with the fixed effective clock, same owner/project and
 no fact/revision history or relevance floor. Keyword-only never calls the
 embedder. Hybrid uses Morgan's native vector/keyword ranking fusion (not
 a custom semantic-only ranker or a handbook RRF experiment). Build uses
-4,401 actual sequential MemoryGate writes; no bypass of the indices. FTS
+4,401 actual sequential MemoryGate writes; no bypass of the indices. The
+corrected run sets `origin_kind=IMPORT` on these public records; the historical
+runner omitted that field and therefore used the default unknown origin. FTS
 and keyword queries are interleaved, followed by hybrid queries, so there is
 no randomized order or cold/warm isolation between the two DB retrieval modes.
 
@@ -78,10 +87,23 @@ All 4,401 stores completed and 158 queries per lane completed, zero provider
 failures or silent fallback. Failed hybrid calls, if any, stay as empty
 rankings in the planned denominator; unexpected errors abort the run.
 Each score refers to annotated document IDs, not individual answer correctness.
-All ranking scores reproduced exactly across three fresh independent runs.
-The [final compact receipt](2026-12-24-scifact-hybrid-results.json) includes
-per-query relevant ranks, and an independent recomputation matched all recall,
-nDCG and MRR values and the ordered selection hash.
+The three historical runs report identical ranking aggregates (51 each),
+as confirmed from the [first raw aggregate receipt](2026-12-24-scifact-hybrid-run1.json),
+[second raw aggregate receipt](2026-12-24-scifact-hybrid-run2.json) and
+[third compact receipt](2026-12-24-scifact-hybrid-results.json). The first two
+do not contain per-query ranks; their intermediate runner revisions were not
+frozen, and their ranking aggregates cannot independently be recomputed from
+those receipts. Their exact outputs are retained rather than retroactively
+assigning the final runner to them.
+
+One fresh real run of the corrected runner completed all 4,401 stores and
+158 queries per lane, zero provider failures. Its
+[raw corrected receipt](2026-12-24-scifact-hybrid-corrected-results.json) contains
+exactly the same ordered per-query relevant-rank arrays as the third historical
+receipt. An independent recomputation from those two receipts matched all
+102 ranking aggregates, eight paired-count triples, and both ordered selection
+hashes. The ranking table below is identical for the historical and corrected
+runs; the latency and RSS observations are reported separately.
 
 | Metric | FTS5 BM25 | Morgan keyword only | Morgan hybrid |
 | --- | ---: | ---: | ---: |
@@ -113,13 +135,13 @@ interactive top-5/10 work; trial hybrid when wider recall matters and evaluate
 on your actual corpus. Do not automatically enable a model or change
 production policy on this result.
 
-### Observed cost (third, exact final run)
+### Observed cost (third historical run versus corrected run)
 
-| Lane | Query p50 / p95 (ms) |
-| --- | ---: |
-| Standalone FTS5 | 3.31 / 5.63 |
-| Morgan keyword | 18.72 / 27.71 |
-| Morgan hybrid | 39.99 / 58.11 |
+| Lane | Historical run 3 p50 / p95 (ms) | Corrected run p50 / p95 (ms) |
+| --- | ---: | ---: |
+| Standalone FTS5 | 3.31 / 5.63 | 3.93 / 7.82 |
+| Morgan keyword | 18.72 / 27.71 | 23.40 / 44.35 |
+| Morgan hybrid | 39.99 / 58.11 | 61.46 / 80.20 |
 
 Nearest-rank p95 over 158 queries. First hybrid query 58.11 ms; maximum
 64.74 ms. The server was already loaded before timing, and it was warmed
@@ -128,17 +150,31 @@ by the 4,401 index writes before queries. Standalone FTS build 0.114 s;
 not one build per retrieval mode. The preceding two independent runs
 built it in 49.05/50.55 s with identical ranking metrics; hybrid query
 p50 varied from 39.57 to 44.81 ms and p95 from 51.33 to 67.32 ms.
-No concurrent workload or production latency claim.
+The corrected run had a 116.94 ms first/max hybrid query, FTS build 0.198 s
+and one shared Morgan build 73.09 s. There is one corrected timing sample
+under uncontrolled cloud conditions; the observed difference cannot be
+attributed to the metadata correction. No concurrent workload or production
+latency claim.
 
-Allocated Morgan DB pages: 47,910,912 bytes. Benchmark process peak RSS
-138,544 KiB, including the in-memory FTS baseline and source texts but
-not the separate embedding process. This cannot establish a total memory
-cost or compare independent per-lane RSS.
+Allocated Morgan DB pages: historical run 3 47,910,912 bytes; corrected run
+47,906,816 bytes. Benchmark process peak RSS: historical 138,544 KiB;
+corrected 153,124,864 bytes (146.03 MiB), Linux. These readings include
+the in-memory FTS baseline and source texts but not the separate embedding
+process. This cannot establish total memory cost or compare per-lane RSS.
+
+Receipt byte SHA-256 values:
+
+| Receipt | SHA-256 |
+| --- | --- |
+| Historical run 1 raw | `031a0543bc4f12be3596cc19b58a5d0645de744dd813c97cef5898da5b42eec6` |
+| Historical run 2 raw | `6d1b45b6c58d70858590d533556a878c3486496babb40b621212a0e1075506eb` |
+| Historical run 3 compact | `6f42f04cd39a87b76e309c4fc3266320ce90f24a8f541a1d0e1537751b47c998` |
+| Corrected run raw | `2e5367c115d6652beff3f618f4f7b3d57823252361c11334dcc0ee197e6aaaa3` |
 
 ## Reproduce
 
-Use a full Morgan checkout at the stated implementation plus this research
-runner, Python 3.12 development dependencies, and the exact public files
+Use the post-#152 main basis plus the corrected research runner with the
+stated runner blob, Python 3.12 development dependencies, and the exact public files
 as in the [prior report](2026-12-scifact-keyword-retrieval.md#reproduce).
 The script verifies both input hashes and selection hash. The model weights
 and tokenizer are operator-reviewed inputs, not dependencies installed by
@@ -164,11 +200,15 @@ and in-memory databases are discarded at exit. Do not commit downloaded raw
 files or credentials. Model server startup time is not included; sequential
 index timing includes checked provider request/fingerprint and storage work,
 while query times include ranking and (hybrid only) actual provider request.
-`ru_maxrss` is Linux benchmark process high-water, including both DBs and
-corpus, excluding the separate server, not total system memory. DB bytes report
-SQLite allocated pages rather than process memory.
+The corrected receipt normalizes process high-water `ru_maxrss` to bytes,
+using KiB on [Linux](https://man7.org/linux/man-pages/man2/getrusage.2.html)
+and bytes on [macOS](https://github.com/libuv/libuv/pull/3721); other Unix
+platforms return null with the platform recorded. Only Linux was actually
+measured. Historical receipts keep their original Linux KiB field. DB bytes
+report SQLite allocated pages rather than process memory.
 
-Two focused unit smoke tests check the prior harness and the new payload-free
-per-query report and paired counting. This does not establish deployment,
+Three focused smoke tests check the prior harness, payload-free per-query
+report and paired counting, and public import provenance plus RSS normalization.
+The macOS unit conversion is synthetic, not a macOS benchmark. This does not establish deployment,
 latency SLA, sustained concurrency, semantic answer quality, cross-project
 permissions or longitudinal memory performance.
