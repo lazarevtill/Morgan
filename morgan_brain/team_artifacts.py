@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from datetime import datetime, timedelta
 from hashlib import sha256
 from hmac import compare_digest
 from typing import TYPE_CHECKING, Annotated, Literal, NamedTuple
@@ -226,15 +227,19 @@ def _observation_digest(observation: dict[str, object]) -> str:
 
 
 def _resolve(
-    client: TeamMemoryClient, space: str, memory_id: str
-) -> tuple[dict[str, object], dict[str, object]]:
+    client: TeamMemoryClient, space: str, memory_id: str, *, portable: bool = False
+) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
     """Obtain both the existing compact view and its exact observation from one final read."""
     note = _records(client.evidence(space, [memory_id])).get(memory_id)
     if note is None or not isinstance(text := note.get("text"), str):
         raise ValueError("Artifact not available in this space.")
     artifact = TeamArtifact.decode(text)
     lineage = _lineage(client, space, memory_id, artifact)
-    evidence = client.evidence(space, lineage.identities)
+    evidence = (
+        client.evidence(space, lineage.identities, portable_namespace=True)
+        if portable
+        else client.evidence(space, lineage.identities)
+    )
     rows = _records(evidence)
     current = rows.get(memory_id)
     if current is None or current.get("text") != text:
@@ -242,40 +247,44 @@ def _resolve(
     status = _source_status(evidence, artifact.source_ids)
     lineage_status = _source_status(evidence, lineage.identities)
     complete, observed = _observe_lineage(space, memory_id, rows, lineage)
-    return {
-        "space": space,
-        "memory_id": memory_id,
-        "observation_sha256": _observation_digest(observed),
-        "writer": current.get("agent"),
-        "revision_state": current.get("revision_state"),
-        "artifact": artifact.model_dump(mode="json"),
-        "source_status": status,
-        "direct_sources": [rows[i] for i in artifact.source_ids if i in rows],
-        "direct_evidence_current": current.get("revision_state") == "active"
-        and all(state == "active" for state in status.values()),
-        "lineage": {
-            "edges": lineage.edges,
-            "revision_status": lineage_status,
-            "complete": complete,
-            "truncated": lineage.truncated,
-            "invalid_artifacts": sorted(set(lineage.invalid)),
-            "current": complete and all(state == "active" for state in lineage_status.values()),
+    return (
+        {
+            "space": space,
+            "memory_id": memory_id,
+            "observation_sha256": _observation_digest(observed),
+            "writer": current.get("agent"),
+            "revision_state": current.get("revision_state"),
+            "artifact": artifact.model_dump(mode="json"),
+            "source_status": status,
+            "direct_sources": [rows[i] for i in artifact.source_ids if i in rows],
+            "direct_evidence_current": current.get("revision_state") == "active"
+            and all(state == "active" for state in status.values()),
+            "lineage": {
+                "edges": lineage.edges,
+                "revision_status": lineage_status,
+                "complete": complete,
+                "truncated": lineage.truncated,
+                "invalid_artifacts": sorted(set(lineage.invalid)),
+                "current": complete and all(state == "active" for state in lineage_status.values()),
+            },
+            "untrusted": True,
+            "execution_authorized": False,
         },
-        "untrusted": True,
-        "execution_authorized": False,
-    }, observed
+        observed,
+        evidence,
+    )
 
 
 def resolve_artifact(client: TeamMemoryClient, space: str, memory_id: str) -> dict[str, object]:
     """Read a structured artifact and its bounded lineage; never execute instructions."""
-    result, _ = _resolve(client, space, memory_id)
+    result, _, _ = _resolve(client, space, memory_id)
     return result
 
 
-BUNDLE_VERSION = "morgan.artifact-bundle.v1"
+BUNDLE_VERSION = "morgan.artifact-full-observation.v2"
 
 
-def export_artifact_bundle(
+def export_full_artifact_observation(
     client: TeamMemoryClient, space: str, memory_id: str
 ) -> dict[str, object]:
     """Read all bounded transitive source rows, preserving exact evidence and lifecycle labels.
@@ -283,20 +292,46 @@ def export_artifact_bundle(
     Refuse incomplete lineage rather than silently exporting a partial handoff. Historical
     lineage is allowed and never substituted with a current revision. No writes or grants.
     """
-    result, observed = _resolve(client, space, memory_id)
+    result, observed, evidence = _resolve(client, space, memory_id, portable=True)
+    if observed.get("complete") is not True:
+        raise ValueError("Incomplete or invalid artifact bundle")
+    source = {"namespace": evidence.get("namespace"), "observed_at": evidence.get("observed_at")}
+    _validate_source(source)
     bundle = {
         "version": BUNDLE_VERSION,
         "observation": observed,
+        "source": source,
         "observation_sha256": result["observation_sha256"],
         "untrusted": True,
         "execution_authorized": False,
-        "current": all(
+        "current_at_export": all(
             row.get("revision_state") == "active" for row in _records(observed).values()
         ),
     }
-    digest = _observation_digest(observed)
-    verify_artifact_bundle(bundle, expected_sha256=digest)
+    bundle["bundle_sha256"] = _observation_digest(bundle)
+    verify_artifact_bundle(bundle, expected_sha256=str(bundle["bundle_sha256"]))
     return bundle
+
+
+def export_artifact_bundle(
+    client: TeamMemoryClient, space: str, memory_id: str
+) -> dict[str, object]:
+    """Compatibility name for full internal observation; not a selective sharing API."""
+    return export_full_artifact_observation(client, space, memory_id)
+
+
+def _validate_source(source: object) -> None:
+    if not isinstance(source, dict) or set(source) != {"namespace", "observed_at"}:
+        raise ValueError("Portable source namespace unavailable")
+    namespace = source["namespace"]
+    if not isinstance(namespace, str) or re.fullmatch(r"[0-9a-f]{64}", namespace) is None:
+        raise ValueError("Portable source namespace unavailable")
+    at = source["observed_at"]
+    if not isinstance(at, str):
+        raise TypeError("Portable observation time unavailable")
+    instant = datetime.fromisoformat(at)
+    if instant.utcoffset() != timedelta(0):
+        raise ValueError("Portable observation time must be UTC")
 
 
 def _validated_rows(observed: dict[str, object]) -> dict[str, dict[str, object]]:
@@ -369,7 +404,9 @@ def _bundle_observation(bundle: dict[str, object]) -> dict[str, object]:
             "observation_sha256",
             "untrusted",
             "execution_authorized",
-            "current",
+            "current_at_export",
+            "source",
+            "bundle_sha256",
         }
         or bundle["version"] != BUNDLE_VERSION
         or bundle["untrusted"] is not True
@@ -398,7 +435,10 @@ def verify_artifact_bundle(bundle: object, *, expected_sha256: str) -> None:
         raise TypeError("Invalid artifact bundle object")
     observed = _bundle_observation(bundle)
     # Bound the canonical data just as the existing exact-evidence transport does.
-    encoded = _observation_bytes(observed)
+    _validate_source(bundle["source"])
+    encoded = _observation_bytes(
+        {key: value for key, value in bundle.items() if key != "bundle_sha256"}
+    )
     if len(encoded) > 4 * 1024 * 1024:
         raise ValueError("Artifact bundle exceeds the observation size limit")
     digest = sha256(encoded).hexdigest()
@@ -406,8 +446,10 @@ def verify_artifact_bundle(bundle: object, *, expected_sha256: str) -> None:
         not isinstance(expected_sha256, str)
         or re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None
         or not compare_digest(digest, expected_sha256)
-        or bundle["observation_sha256"] != digest
+        or bundle["bundle_sha256"] != digest
     ):
         raise ValueError("Artifact bundle observation digest mismatch")
-    if bundle["current"] is not _verify_rows(observed):
+    if bundle["observation_sha256"] != _observation_digest(observed):
+        raise ValueError("Artifact bundle observation digest mismatch")
+    if bundle["current_at_export"] is not _verify_rows(observed):
         raise ValueError("Invalid bundle currentness")

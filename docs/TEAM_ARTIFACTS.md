@@ -80,50 +80,65 @@ entailment or proof of a human origin. Plain notes are leaves. There is no claim
 that every source external to Morgan was captured. Inspect individual IDs for
 the exact original text. No source is silently replaced with a newer one.
 
-## Portable exact observation bundles
+## Internal full evidence observations (not selective sharing)
 
-A trusted human or application can explicitly retain a complete bounded artifact observation
-for review by another person. The existing compact inspection does not contain all indirect
-source text. The optional Python SDK export preserves the exact raw evidence rows underlying
-its observation digest, including every reachable source ID, the original text (including
-Unicode and whitespace), writer labels, recorded/effective timestamps, revision metadata and
-derivation edges. It uses the same authenticated evidence endpoint and final single scoped
-read; there is no alternate data access path or model call.
+A trusted reader can explicitly retain a complete bounded artifact observation for internal
+evidence retention. The existing compact inspection does not contain all indirect source text.
+The optional Python SDK **full** export preserves the exact raw evidence rows underlying its
+observation digest, including every reachable source ID, original text (Unicode and whitespace),
+writer labels, recorded/effective timestamps, revision metadata and derivation edges.
 
 ```python
-from morgan_brain.team_artifacts import export_artifact_bundle, verify_artifact_bundle
+from morgan_brain.team_artifacts import export_full_artifact_observation, verify_artifact_bundle
 
-bundle = export_artifact_bundle(client, "platform", handoff["memory_id"])
-# Retain this digest separately in a trusted channel/storage; then serialize the bundle.
-anchor = bundle["observation_sha256"]
+bundle = export_full_artifact_observation(client, "platform", handoff["memory_id"])
+# Retain the FULL digest separately in trusted storage, then serialize the bundle.
+anchor = bundle["bundle_sha256"]
 # After obtaining the JSON bundle and separately retained anchor:
 verify_artifact_bundle(bundle, expected_sha256=anchor)
 ```
 
-The `morgan.artifact-bundle.v1` response includes `observation`, `observation_sha256`,
-`current`, `untrusted: true` and `execution_authorized: false`. Its observation contains
-the source space, root ID, raw records, derivation edges, missing IDs and completeness.
-Export **refuses** incomplete, cyclic, malformed, or over-limit graphs rather than delivering a
-partial handoff as complete. Historical sources remain exact; if a source is corrected, a complete
-export can still be retained with `current: false`. It never replaces it with a newer version.
-Verification checks the anchored digest, content digests, closed reachable graph, schema version
-and currentness metadata offline, not the current source access grant or live source state.
-The 4 MiB canonical observation limit is an additional integrity check on an already parsed
-Python value. It is not an untrusted wire parser: callers must independently bound incoming
-bytes before parsing JSON and reject duplicate object keys at their input boundary.
+The `morgan.artifact-full-observation.v2` response includes `source.namespace`,
+`source.observed_at`, `observation`, `observation_sha256`, `bundle_sha256`,
+`current_at_export`, `untrusted: true` and `execution_authorized: false`.
+The portable reference is **(source.namespace, memory_id)**, not the local ID alone:
+independent deployments can produce identical local note IDs. The opaque namespace is a
+domain-separated SHA-256 of the server's existing deployment and space IDs, verified against
+the active ledger and the same database snapshot as the final scoped evidence read.
+A backup preserving that identity deliberately retains the namespace. A new deployment or
+recreated space has a different namespace. No path, credentials or other space IDs are exposed.
+An older server without the opt-in evidence namespace is refused. Existing bare evidence and
+compact artifact inspection retain their prior wire shape and observation digest.
 
-Completeness means **only** the referenced derivation graph, not a full workspace, all revision
-siblings/ancestors (only their metadata is included), external files or every fact relevant to a
-project. A source's declared revision parents remain IDs; fetch them separately under the
-existing scoped evidence contract if their original bytes are needed.
+`observed_at` is the server UTC effective-time cutoff chosen in that read snapshot, not
+a proof of external event time or freshness outside that snapshot. `current_at_export`
+describes revision states at that cutoff. Later correction, grant withdrawal, restore or external
+change may invalidate it. The full bundle digest covers the server namespace, cutoff, observation
+and metadata in addition to the original observation digest. It is not a signature; it is
+verified against a separately trusted anchor, not its own checksum.
 
-Within a shared authorized space, publish a new derived artifact with the exact source IDs to
-extend the handoff; corrections are separate explicit revisions. Across spaces or organizations
-there is deliberately no automatic import, identity remapping, authorization transfer, or fork
-write. An export includes plaintext source text: only transfer it when the humans with authority
-over the material have approved the recipient and storage. A source revocation prevents future
-authorized API reads but cannot recall an already retained copy. The digest proves integrity
-against a separately trusted anchor, not authorship, truth, entitlement, freshness, or a signature.
+Export **refuses** incomplete, cyclic, malformed, or over-limit graphs instead of silently
+substituting another version. Historical sources remain exact; after correction, a complete
+export may have `current_at_export: false`. Verification checks both digests, record digests,
+closed reachable graph, supported version and currentness metadata, not live authority.
+The 4 MiB canonical bundle limit is an additional integrity check on already parsed data,
+not an untrusted wire parser: callers must bound incoming bytes and reject duplicate JSON
+object keys before parsing.
+
+Completeness means only the referenced derivation graph, not full workspace history, all
+revision siblings/ancestors (only their metadata is included), external files or every relevant fact.
+The deprecated-in-design compatibility name `export_artifact_bundle` invokes the same explicit
+full observation workflow; it is not a selective share operation.
+
+**Selective human transfer remains deliberately unsupported.** A root-only/minimal-reference view
+and explicit, reviewed source selection require a separate contract, recipient policy, precise
+withheld/missing states and an import plan. A full observation exports raw plaintext for all
+referenced nodes, not just chosen text. Do not treat it as a safe default shareable artifact.
+Within a shared authorized space, publish a separate derived artifact with exact source IDs to
+extend the handoff; corrections are separate revisions. Across spaces or organizations there is
+no automatic import, identity remapping, permission transfer, or fork write. Only transfer data
+if the humans with authority over it have expressly approved the recipient and storage. Grant
+revocation prevents fresh authorized reads but cannot recall already retained copies.
 
 ## Control and audit boundary
 

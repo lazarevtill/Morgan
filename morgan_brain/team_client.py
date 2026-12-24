@@ -131,10 +131,17 @@ class TeamMemoryClient:
         return self._request(f"/{_space_id(space)}/recall", body)
 
     def evidence(
-        self, space: str, ids: Sequence[str], *, as_of: str | None = None
+        self,
+        space: str,
+        ids: Sequence[str],
+        *,
+        as_of: str | None = None,
+        portable_namespace: bool = False,
     ) -> dict[str, object]:
         """Resolve exact note IDs, including earlier revisions, in one authorized space."""
         body: dict[str, object] = {"ids": list(ids)}
+        if portable_namespace:
+            body["portable_namespace"] = True
         if as_of is not None:
             body["as_of"] = as_of
         return self._request(

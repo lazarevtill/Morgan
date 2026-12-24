@@ -38,7 +38,9 @@ def test_lineage_is_bounded_and_cycles_are_not_current() -> None:
             self.notes: dict[str, str] = {}
             self.calls: list[list[str]] = []
 
-        def evidence(self, space: str, ids: list[str]) -> dict[str, object]:
+        def evidence(
+            self, space: str, ids: list[str], *, portable_namespace: bool = False
+        ) -> dict[str, object]:
             assert space == "platform"
             assert len(ids) <= 32
             self.calls.append(ids)

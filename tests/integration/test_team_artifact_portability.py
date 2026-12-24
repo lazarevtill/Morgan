@@ -29,12 +29,16 @@ def _retain(bundle: dict[str, object]) -> dict[str, Any]:
     return json.loads(json.dumps(bundle, ensure_ascii=False))
 
 
-def _anchor(bundle: dict[str, Any]) -> str:
+def _digest(value: object) -> str:
     return sha256(
-        json.dumps(
-            bundle["observation"], sort_keys=True, separators=(",", ":"), ensure_ascii=False
-        ).encode("utf-8")
+        json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     ).hexdigest()
+
+
+def _anchor(bundle: dict[str, Any]) -> str:
+    bundle["observation_sha256"] = _digest(bundle["observation"])
+    bundle["bundle_sha256"] = _digest({k: v for k, v in bundle.items() if k != "bundle_sha256"})
+    return bundle["bundle_sha256"]
 
 
 def test_handoff_portability_preserves_exact_originals_and_scope(tmp_path: Path) -> None:
@@ -85,8 +89,8 @@ def test_handoff_portability_preserves_exact_originals_and_scope(tmp_path: Path)
             )["memory_id"]
         )
         first = _retain(export_artifact_bundle(reader, "platform", handoff))
-        anchor = str(first["observation_sha256"])
-        assert first["current"] is True
+        anchor = str(first["bundle_sha256"])
+        assert first["current_at_export"] is True
         assert first["execution_authorized"] is False
         assert (
             first["observation_sha256"]
@@ -113,6 +117,9 @@ def test_handoff_portability_preserves_exact_originals_and_scope(tmp_path: Path)
         with pytest.raises(TeamMemoryRequestError) as denied:
             export_artifact_bundle(other, "platform", handoff)
         assert denied.value.status == 403
+        with pytest.raises(TeamMemoryRequestError) as direct_denied:
+            other.evidence("platform", [handoff], portable_namespace=True)
+        assert direct_denied.value.status == 403
         with pytest.raises(ValueError, match="not available"):
             export_artifact_bundle(other, "other-team", handoff)
         with pytest.raises(TeamMemoryRequestError):
@@ -142,14 +149,14 @@ def test_handoff_portability_preserves_exact_originals_and_scope(tmp_path: Path)
             )["memory_id"]
         )
         historical = _retain(export_artifact_bundle(reader, "platform", handoff))
-        assert historical["current"] is False
-        assert historical["observation_sha256"] != anchor
+        assert historical["current_at_export"] is False
+        assert historical["bundle_sha256"] != anchor
         historical_rows = {r["memory_id"]: r for r in historical["observation"]["records"]}
         assert set(historical_rows) == {handoff, summary, source}
         assert historical_rows[source]["text"] == records[source]["text"]
         assert historical_rows[source]["revision_state"] == "inactive"
         assert correction in historical_rows[source]["eligible_leaf_ids"]
-        verify_artifact_bundle(historical, expected_sha256=historical["observation_sha256"])
+        verify_artifact_bundle(historical, expected_sha256=historical["bundle_sha256"])
         verify_artifact_bundle(first, expected_sha256=anchor)  # Integrity, not freshness.
 
     # Reload via fresh service using same disk and narrower grants. No file or data copy.
@@ -173,28 +180,72 @@ def test_handoff_portability_preserves_exact_originals_and_scope(tmp_path: Path)
     # Even with a new checksum, incomplete/mismatched graph is refused.
     broken = copy.deepcopy(first)
     broken["observation"]["records"].pop()
-    broken["observation_sha256"] = _anchor(broken)
+    _anchor(broken)
     with pytest.raises(ValueError, match=r"lineage|Incomplete"):
-        verify_artifact_bundle(broken, expected_sha256=broken["observation_sha256"])
+        verify_artifact_bundle(broken, expected_sha256=broken["bundle_sha256"])
     unsupported = copy.deepcopy(first)
-    unsupported["version"] = "morgan.artifact-bundle.v2"
+    unsupported["version"] = "morgan.artifact-bundle.v1"
     with pytest.raises(ValueError, match="invalid artifact bundle"):
         verify_artifact_bundle(unsupported, expected_sha256=anchor)
     misleading = copy.deepcopy(first)
-    misleading["current"] = False
+    misleading["current_at_export"] = False
     with pytest.raises(ValueError, match="Invalid bundle currentness"):
-        verify_artifact_bundle(misleading, expected_sha256=anchor)
+        verify_artifact_bundle(misleading, expected_sha256=_anchor(misleading))
     duplicate = copy.deepcopy(first)
     duplicate["observation"]["records"].append(duplicate["observation"]["records"][0])
-    duplicate["observation_sha256"] = _anchor(duplicate)
+    _anchor(duplicate)
     with pytest.raises(ValueError, match="Duplicate team evidence record"):
-        verify_artifact_bundle(duplicate, expected_sha256=duplicate["observation_sha256"])
+        verify_artifact_bundle(duplicate, expected_sha256=duplicate["bundle_sha256"])
     for invalid_record in (None, "not a record", {}, {"memory_id": 123}):
         invalid = copy.deepcopy(first)
         invalid["observation"]["records"].append(invalid_record)
-        invalid["observation_sha256"] = _anchor(invalid)
+        _anchor(invalid)
         with pytest.raises(ValueError, match="Invalid bundle record"):
-            verify_artifact_bundle(invalid, expected_sha256=invalid["observation_sha256"])
+            verify_artifact_bundle(invalid, expected_sha256=invalid["bundle_sha256"])
     for invalid_bundle in (None, [], "JSON has not been decoded"):
         with pytest.raises(TypeError, match="Invalid artifact bundle object"):
             verify_artifact_bundle(invalid_bundle, expected_sha256=anchor)
+
+
+def test_namespaces_separate_same_local_identity_across_deployments(tmp_path: Path) -> None:
+    demo = runpy.run_path(str(DEMO))
+    observations = []
+    identities = []
+    for folder in ("a", "b"):
+        directory = tmp_path / folder
+        directory.mkdir()
+        service, keys = demo["make_demo_service"](directory)
+        with demo["serve_demo"](service) as origin:
+            client = TeamMemoryClient(origin, keys["slack-demo"])
+            with pytest.raises(TeamMemoryRequestError) as unbound:
+                client.evidence("platform", ["not-an-existing-note"], portable_namespace=True)
+            assert unbound.value.status == 503
+            identity = str(
+                publish_artifact(
+                    client,
+                    "platform",
+                    TeamArtifact(kind="capture", title="Same", text="Same", origin="same"),
+                    request_id="same",
+                )["memory_id"]
+            )
+            identities.append(identity)
+            legacy = client.evidence("platform", [identity])
+            assert set(legacy) == {"space", "records", "missing_ids"}
+            with pytest.raises(TeamMemoryRequestError) as historical_request:
+                client.evidence(
+                    "platform", [identity], as_of="2026-01-01T00:00:00Z", portable_namespace=True
+                )
+            assert historical_request.value.status == 400
+            portable = _retain(export_artifact_bundle(client, "platform", identity))
+            assert portable["observation"]["records"] == legacy["records"]
+            assert portable["source"]["observed_at"].endswith("+00:00")
+            verify_artifact_bundle(portable, expected_sha256=portable["bundle_sha256"])
+            observations.append(portable)
+    assert identities[0] == identities[1]
+    assert observations[0]["source"]["namespace"] != observations[1]["source"]["namespace"]
+    with pytest.raises(ValueError, match="digest mismatch"):
+        verify_artifact_bundle(observations[1], expected_sha256=observations[0]["bundle_sha256"])
+    unknown = copy.deepcopy(observations[0])
+    unknown["source"]["extra"] = "unsupported"
+    with pytest.raises(ValueError, match="namespace unavailable"):
+        verify_artifact_bundle(unknown, expected_sha256=_anchor(unknown))
