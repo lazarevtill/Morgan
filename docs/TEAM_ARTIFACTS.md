@@ -99,7 +99,8 @@ independent tamper-proof audit service. In particular:
   human inspection, not proof of correct operation.
 
 Inspection also emits a deterministic observation SHA-256 over the scoped evidence snapshot.
-A separately trusted consumer may retain it to compare later observations; it is not a signature
+A separately trusted consumer may retain it in the [operator audit journal](TEAM_AUDIT.md)
+and anchor the journal externally; the observation hash alone is not a signature
 or an independently protected audit log.
 
 The integration tests exercise the real MCP stdio and HTTP surfaces with
