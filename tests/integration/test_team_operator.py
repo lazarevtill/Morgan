@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app, main
+from morgan_brain.team_artifacts import TeamArtifact
 
 NOTE = "Orion ships on Thursday"
 
@@ -237,3 +239,73 @@ def test_only_the_operators_check_scans_the_whole_database(
     assert ran and "PRAGMA quick_check" not in ran
     team.operator("check")
     assert "PRAGMA quick_check" in ran
+
+
+def test_correction_and_restore_preserve_historical_evidence(team: Deployment) -> None:
+    """Document the current correction contract, not a withdrawal mechanism."""
+    _, found = team.call("recall", query="Orion")
+    source = found["memories"][0]["memory_id"]
+    before = datetime.now(UTC).isoformat()
+    copy = team.backup()
+    code, saved = team.call("remember", text="Orion ships on Friday", revises=[source])
+    assert code == 201
+    revised = saved["memory_id"]
+
+    assert team.notes() == ["Orion ships on Friday"]
+    _, historical = team.call("recall", query="Orion", as_of=before)
+    assert [row["memory_id"] for row in historical["memories"]] == [source]
+    status, exact = team.call("evidence", ids=[source, revised])
+    assert status == 200
+    assert [(row["memory_id"], row["revision_state"]) for row in exact["records"]] == [
+        (source, "inactive"),
+        (revised, "active"),
+    ]
+    assert exact["records"][0]["text"] == NOTE
+
+    # A verified older database is deliberately restorable in this contract.
+    assert team.restore(copy)[0] == 0
+    _, restored = team.call("evidence", ids=[source, revised])
+    assert [row["memory_id"] for row in restored["records"]] == [source]
+    assert restored["missing_ids"] == [revised]
+    assert team.notes() == [NOTE]
+
+
+def test_structured_derivations_remain_records_after_source_correction(team: Deployment) -> None:
+    """Lineage can become non-current without withdrawing the derivative itself."""
+    _, found = team.call("recall", query="Orion")
+    source = found["memories"][0]["memory_id"]
+    direct = TeamArtifact(
+        kind="distill",
+        title="Planning",
+        text="Orion summary",
+        origin="fixture",
+        source_ids=[source],
+    )
+    code, saved = team.call(
+        "remember", text=direct.encode(), request_id="direct", structured_artifact=True
+    )
+    assert code == 201
+    indirect = TeamArtifact(
+        kind="distill",
+        title="Planning follow-up",
+        text="Orion follow-up",
+        origin="fixture",
+        source_ids=[saved["memory_id"]],
+    )
+    code, child = team.call(
+        "remember", text=indirect.encode(), request_id="indirect", structured_artifact=True
+    )
+    assert code == 201
+    assert team.call("remember", text="Orion ships on Friday", revises=[source])[0] == 201
+
+    status, exact = team.call("evidence", ids=[source, saved["memory_id"], child["memory_id"]])
+    assert status == 200
+    assert [(row["memory_id"], row["revision_state"]) for row in exact["records"]] == [
+        (source, "inactive"),
+        (saved["memory_id"], "active"),
+        (child["memory_id"], "active"),
+    ]
+    assert TeamArtifact.decode(exact["records"][2]["text"]).source_ids == [saved["memory_id"]]
+    assert team.call(
+        "remember", text=direct.encode(), request_id="direct", structured_artifact=True
+    ) == (201, saved)

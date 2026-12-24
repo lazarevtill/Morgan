@@ -21,6 +21,7 @@ For setup, start with [wiring](../WIRING.md). For results, use the
 - [Optional resumable checkpoints](optional-checkpoints.md)
 - [Default chat stops at unresolved revision forks](default-chat-conflict-guard.md)
 - [Team memory: component boundary and implementation audit](team-memory-component-boundary.md)
+- [Team item withdrawal: acceptance design, not implemented](team-item-withdrawal.md)
 
 ## Model and reader contracts
 

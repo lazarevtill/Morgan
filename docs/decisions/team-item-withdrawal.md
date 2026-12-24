@@ -1,0 +1,172 @@
+# Team item withdrawal: acceptance design, not implemented
+
+A portability workflow needs the owner of a team space to be able to withdraw
+an item without destroying its original bytes. At main
+`f47bb73b2281cdc2e5527f89d4f9427a12d9c1fe`, Morgan has corrections, exact
+historical evidence and space-grain retirement, but no such item-level authority
+or disclosure fence. Do not use correction as revocation, or call a read filter
+erasure. This design is specific to team memory, not a new control plane.
+
+## Current behavior and evidence
+
+| Path | Current behavior | Implication |
+|---|---|---|
+| `/remember`, `/recall` and `as_of` | Corrections append immutable revisions. A current correction suppresses the earlier event in ranked recall; a historical cutoff can select it. | A correction is a semantic update, not a stop-disclosing decision. |
+| `/evidence` | Scoped exact evidence deliberately returns inactive versions, including text, hash and revision metadata. | Ordinary historical readers still see the earlier item. |
+| `TeamArtifact` and resolver | Publication validates current direct evidence. An existing derived artifact has its own stored text and revision family; the resolver reports non-current lineage and returns artifact and available direct source records. | A stale-lineage flag is not an access decision. Distill/handoff descendants need a separate withdrawal rule. |
+| Retry | Internal `_delivered` checks prior exact bytes via `gate.get` before new-source validation. | Reconciliation is not authority to publish or reveal a withdrawn item again. |
+| Operator | Offline `check`, `create`, `backup`, `restore`, `retire`; `spaces.json` binds databases to deployment and space incarnation. Restoration of a matching older DB is legitimate; the binding ledger can currently be rebuilt from databases when absent. | A content snapshot cannot be the authority for a monotonic item withdrawal; missing authority cannot mean none. |
+| Grants | Agent read/write grants are evaluated on each team request; config reload swaps current configuration. | A grant governs the whole space, not a specific item, and cannot cancel requests already in flight. |
+
+The synthetic integration probes
+`test_correction_and_restore_preserve_historical_evidence` and
+`test_structured_derivations_remain_records_after_source_correction` in
+`tests/integration/test_team_operator.py` pin the distinction. Existing
+`test_exact_evidence_preserves_versions_and_scope` and the team revision and
+audit-observation suites establish related boundaries. They are tests of the
+current ordinary contract, not a test of successful withdrawal.
+
+If a deployment needs to stop new ordinary requests immediately, remove affected
+read/write grants (or the space from all agent grants) in the operator-reviewed
+configuration and reload, then verify the result and wait/stop the service for
+in-flight requests to end. This temporarily disrupts the whole affected scope;
+it does not withdraw an item, recall already released copies, change backups,
+or make raw storage private from its OS owner. No production action is proposed.
+
+## Required contract
+
+- An explicit offline operator action, separate from agent read/write tokens and
+  all remembered instructions, accepts a validated deployment, immutable space
+  incarnation, exact existing record ID, and an operator-approved operation
+  receipt. It previews affected IDs/counts without text, refuses foreign or
+  unknown IDs, and binds confirmation to the preview's exact generation.
+  Repeated receipt+intent reconciles without a new decision; mismatched reuse
+  refuses. An operator audit/receipt is separate from memory and carries no
+  stored source text. No model invocation, automatic withdrawal, or restoration
+  of disclosure from an ordinary write.
+- Persist monotonic withdrawal decisions in a private authoritative store
+  outside each content DB and independently of its rollback snapshots. Bind
+  authority to the deployment and immutable space incarnation, version its
+  schema, retain an independently protected generation/checkpoint, and require
+  an explicit audited initial enrollment. Old or missing/invalid authority,
+  incomplete migration, or a mismatched generation fail closed for the
+  affected incarnation, including on restart or restore. The existing
+  reconstructible space registry is not sufficient by itself. Recreate a space
+  only under a new incarnation; do not recycle its withdrawal state into
+  another space. A recovery run must restore the latest authority from its own
+  independently retained copy, not infer an empty ledger from content. Define
+  and test the flush/atomic commit/checkpoint order; do not claim resistance to
+  an administrator rolling back every trusted copy or changing the binary.
+- Keep original content privately in the operator-controlled database and
+  snapshots; never physically delete it as part of withdrawal. No promise to
+  retract prior exports, clients' cached responses, previously delivered
+  artifacts, copied text or provider records. True erasure, legal retention,
+  backup disposal and authorized access to retained originals need a separate
+  contract and policy. No permanent hidden-data administrative endpoint is
+  implicit in the command.
+- Preview a conservative closure covering the named record's revision family
+  and declared transitive dependants, including structured distill/handoff
+  chains and facts with that support. Preserve original links privately, but
+  withhold entire affected records and references in ordinary responses. Do not
+  resurrect a suppressed parent or sibling when a visible leaf is excluded.
+  Unknown, malformed, cyclic or incomplete mandatory lineage should block
+  publication or fail closed rather than silently expose a derived record.
+  Record dependency edges on each accepted publication and migrate existing
+  typed records from validated envelopes. A declared graph cannot discover
+  paraphrases or arbitrary text copied into unrelated notes, handbooks, or
+  external caches; a withdrawal guarantee must explicitly limit itself to
+  scoped identities and tracked dependencies. Unverified imports cannot be
+  treated as isolated originals merely to bypass that guarantee.
+
+## Implementation order and interlocks
+
+1. Define immutable policy context, operator receipts and authority enrollment/
+   recovery in a separate design/schema PR; exercise crash/replay and cross-space
+   binding first. Require explicit maintenance and reversible private backup
+   for migration. Audit new and existing scope/identity semantics in the
+   in-progress portability changes before selecting schema and manifest
+   fields. No per-item endpoint goes live at this stage.
+2. Add authoritative dependency indexing and backward-compatible validation
+   to typed writes and supported fact/provenance stores, then backfill only
+   from complete validated declared links. Version and bound dependency
+   traversal; no provider is needed. Freeze ordinary disclosure on an
+   uncompleted backfill. A retry must never create a new active ID for a
+   withdrawn delivery.
+3. Apply one mandatory, current withdrawal policy at the gate to all team
+   content-reading paths, independent of historical effective time. Intersect
+   eligible event candidates with the visibility/closure predicate before
+   KNN, FTS, entity evidence and relevance floor/limit; exclude facts with
+   withheld support and prevent revision metadata leaking hidden IDs.
+   Alter the resolver's suppression semantics deliberately so that hiding a
+   leaf does not resurrect family members. Exact scoped evidence, ordinary
+   getters, response citations and artifact resolution must use the same
+   policy, not a client-side second filter. Team HTTP, SDK, MCP, Slack output,
+   future portable import/export and any direct team reader require coverage;
+   existing private operator audit and maintenance are separate authorities.
+   The team database must not offer a personal memory surface that bypasses
+   the policy. Handbooks are external immutable source snapshots; do not
+   promise item withdrawal for a Git document until its own supported identity
+   and visibility contract exists.
+4. Prevent generation races across ranking, provider reranking/embedding,
+   write admission, artifact materialization and response. Internal exact
+   delivery reconciliation and source validation require a distinct trusted
+   path; a retry must not disclose content or republish a withdrawn closure.
+   Use the same policy generation through each operation and an explicit
+   serialization/fencing protocol with the offline operator. A new request
+   after a committed withdrawal must see the new generation. Quiesce prior
+   requests before acknowledging the stronger stop-disclosure boundary; if
+   that cannot be proved, stop service during withdrawal and keep it closed
+   until the new authority is verified. Merely checking a version before
+   JSON serialization leaves a race. No mechanism can retract material
+   already sent to a caller or model.
+5. Make offline restore require the retained current authoritative withdrawal
+   generation. Restored data might lack an affected event today and contain it
+   tomorrow, so keep its binding and exclusion, including indexed dependencies
+   rebuilt for the old snapshot. Reject lost or mismatched authority; restart
+   and repeat ordinary read tests before resuming. The restored content must
+   never replace or roll back disclosure policy. Audit and benchmark a realistic
+   bound for large graphs and ranking under exclusions before release.
+
+Implement as coordinated, separately reviewable changes, with the final integrated
+acceptance gate spanning all five. A response-only filter is an unacceptable
+intermediate release: the rank/floor/model might already have seen text and
+dependent source records can still expose it. Core transactions, migration,
+revision eligibility, operator authority and snapshot recovery are involved;
+splitting them into independent released features would leave inconsistent
+behavior. This record deliberately introduces no withdrawal API.
+
+## Release acceptance (synthetic SQLite plus public permitted corpus where useful)
+
+1. Prove original bytes remain unmodified in private storage; ordinary current
+   recall, historical recall at pre-withdrawal cutoff and exact evidence for
+   withdrawn IDs all omit content and references. Lexical/vector/hybrid,
+   relevance-floor and reranker paths exclude before candidate limits;
+   unaffected eligible matches still fill requested slots. Check the same
+   results through HTTP, SDK/MCP and any Slack bridge without live service.
+2. Include multiple corrections, siblings, a stale summary, two levels of typed
+   derivation, a supported fact and unrelated same-space and foreign records.
+   After withdrawal, no family resurrection or derived citation/text; unrelated
+   IDs and contents remain bit-for-bit and ranking equals the eligible
+   counterfactual. An unavailable/unsupported lineage is explicit and
+   conservative. No false claim to discover undeclared copying.
+3. Validate malformed/foreign IDs and request receipt replay, ordinary token
+   denial, offline operator authorized preview/commit, storage permission,
+   process restart, stale/unknown authority, and isolated crash points. Check
+   memory text never grants authority. An old receipt cannot reopen access;
+   migration failure does not permit ordinary reads.
+4. Use an older matching snapshot of synthetic data, retain authoritative
+   current withdrawal ledger, restore and restart, then verify every ordinary
+   read and candidate-ranking path again. Refuse if ledger authority is
+   missing, stale or from a different incarnation. Verify unaffected old IDs
+   remain intact. Restore an unrelated space without changing its policy.
+5. Exercise an overlapping recall/provider call and failed/retried publication
+   while a reviewed withdrawal is prepared; require documented quiescence or
+   fence completion before operator acknowledgment. A bounded fail-closed
+   mode must not leak source text through logs, errors or model inputs.
+   Use ordinary synthetic fixtures, no live provider credentials or private data.
+
+Related contracts: [Team component boundary](team-memory-component-boundary.md),
+[Prepared store / erasure generation](0010-prepared-store-erasure-generation.md),
+[Fact key and forget](0001-fact-key-and-forget-reach.md),
+[Import preview](import-preview.md). This design does not modify any existing
+memory behavior or introduce destructive operations.
