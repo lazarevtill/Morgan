@@ -7,8 +7,9 @@ name = "morgan-brain"
 version = "0.2.0"
 description = "A project-scoped memory for your AI tools, consolidated into facts by a local model."
 requires-python = ">=3.12"
-# An SPDX expression, not a file reference: the text lives at the repository root.
+# Preserve the existing SPDX expression and distribute both attribution files.
 license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 dependencies = [
     "pydantic>=2.14.2,<3",
     "pydantic-settings>=2.16.3,<3",

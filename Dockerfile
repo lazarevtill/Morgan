@@ -9,7 +9,7 @@ RUN apt-get update \
     && apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY pyproject.toml ./
+COPY pyproject.toml LICENSE NOTICE ./
 COPY morgan_brain ./morgan_brain
 # ensurepip in the supported Python image still supplies pip 25.0.1. Update the installer
 # before resolving/building Morgan, and verify the resulting dependency graph.

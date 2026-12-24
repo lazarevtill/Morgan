@@ -40,6 +40,29 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Verify attribution files in the image and installed package
+        run: |
+          docker run --rm -i --network none \
+            --volume "$PWD/LICENSE:/expected/LICENSE:ro" \
+            --volume "$PWD/NOTICE:/expected/NOTICE:ro" \
+            morgan-brain:ci python - <<'PY'
+          from importlib.metadata import distribution
+          from pathlib import Path
+
+          installed = distribution("morgan-brain")
+          for name in ("LICENSE", "NOTICE"):
+              expected = (Path("/expected") / name).read_bytes()
+              assert (Path("/app") / name).read_bytes() == expected
+              entries = [
+                  entry for entry in installed.files or ()
+                  if len(entry.parts) >= 3
+                  and entry.parts[-3].endswith(".dist-info")
+                  and entry.parts[-2:] == ("licenses", name)
+              ]
+              assert len(entries) == 1
+              assert installed.locate_file(entries[0]).read_bytes() == expected
+          PY
+
       - name: Store and recall a note as the image's user
         run: |
           test "$(docker run --rm morgan-brain:ci id -u)" = 10001
