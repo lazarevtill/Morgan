@@ -5,6 +5,9 @@ A space is a named access boundary with its own database, not a Git folder or a
 label the caller can use to bypass authorization. Agents never receive the
 legacy single-owner MCP token.
 
+For exact source reads and typed capture, distillation and handoff records, see
+[Agent ensemble memory](TEAM_ARTIFACTS.md). These records confer no execution authority.
+
 ## Two-minute demo (no Slack or model credentials)
 
 From an isolated checkout, with Python 3.12:

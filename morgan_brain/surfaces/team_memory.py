@@ -31,7 +31,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from morgan_brain.composition import MemoryContext, build_memory_context
+from morgan_brain.composition import MemoryContext, build_memory_context, open_evidence_context
 from morgan_brain.config import Settings
 from morgan_brain.logging_setup import configure_logging
 from morgan_brain.memory.credentials import CredentialRefused
@@ -69,6 +69,7 @@ from morgan_brain.surfaces.team_models import (
     reranker_of,
 )
 from morgan_brain.surfaces.team_storage import SpaceRefused, TeamStorage
+from morgan_brain.team_artifacts import PREFIX, TeamArtifact
 from morgan_brain.team_handbook import (
     RERANK_QUERY_CHARS,
     SEMANTIC_COOLDOWN,
@@ -125,7 +126,22 @@ def _instant(value: str | None) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+class _ArtifactSourcesUnavailable(ValueError):
+    pass
+
+
+def _artifact(text: str, request_id: str | None) -> TeamArtifact | None:
+    if not text.startswith(PREFIX):
+        return None
+    if request_id is None:
+        raise ValueError("Structured artifacts require a stable request ID")
+    artifact = TeamArtifact.decode(text)
+    artifact.check_publication()
+    return artifact
+
+
 class _Remember(Strict):
+    structured_artifact: bool = False
     text: str = Field(min_length=1, max_length=16000)
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     revises: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]] = Field(
@@ -143,6 +159,16 @@ class _Remember(Strict):
 class _Recall(Strict):
     query: str = Field(min_length=1, max_length=4000)
     limit: int = Field(default=5, ge=1, le=20)
+    as_of: str | None = Field(default=None, max_length=64)
+
+    def cutoff(self) -> datetime | None:
+        return _instant(self.as_of)
+
+
+class _Evidence(Strict):
+    ids: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]] = Field(
+        min_length=1, max_length=32
+    )
     as_of: str | None = Field(default=None, max_length=64)
 
     def cutoff(self) -> datetime | None:
@@ -312,6 +338,7 @@ class TeamMemory:
         revises: Sequence[str] = (),
         effective_at: datetime | None = None,
     ) -> dict[str, Any]:
+        artifact = _artifact(text, request_id)
         identity = (
             "team-" + sha256(f"{space}\0{agent}\0{request_id}".encode()).hexdigest()
             if request_id is not None
@@ -322,6 +349,16 @@ class TeamMemory:
             # A retry carries a new clock reading, so it is recognised before one is taken.
             if await _delivered(ctx, identity, text, revises, effective_at):
                 return {"space": space, "memory_id": identity}
+            # Only a new delivery needs current direct sources. A lost response to a
+            # committed note can still be reconciled when its sources have changed.
+            if artifact is not None and artifact.source_ids:
+                evidence = await ctx.gate.evidence(
+                    user_id="team", project=space, evidence_ids=artifact.source_ids
+                )
+                if evidence.missing_ids or any(
+                    row.revision_state != "active" for row in evidence.records
+                ):
+                    raise _ArtifactSourcesUnavailable
             _limit_database(ctx.conn, self._page_budget)
             await self._note_model.prove(space, ctx)
             await ctx.gate.store(
@@ -371,6 +408,38 @@ class TeamMemory:
                 as_of=as_of,
             )
         return response
+
+    async def evidence(
+        self, space: str, ids: list[str], *, as_of: datetime | None = None
+    ) -> dict[str, Any]:
+        """Read exact source IDs, even inactive revisions, without a model or index."""
+        database = self.storage.evidence_database(space)
+        if database is None:
+            return {"space": space, "records": [], "missing_ids": ids}
+        ctx = open_evidence_context(database, busy_timeout_ms=100)
+        try:
+            result = await ctx.gate.evidence(
+                user_id="team", project=space, evidence_ids=ids, effective_at=as_of
+            )
+            return {
+                "space": space,
+                "records": [
+                    _note(row)
+                    | {
+                        "content_sha256": sha256(row.content.encode("utf-8")).hexdigest(),
+                        "recorded_at": row.recorded_at.isoformat() if row.recorded_at else None,
+                        "revision_root_id": row.revision_root_id,
+                        "revision_state": row.revision_state,
+                        "eligible_leaf_ids": row.eligible_leaf_ids,
+                        "eligible_leaf_count": row.eligible_leaf_count,
+                        "revision_truncated": row.revision_truncated,
+                    }
+                    for row in result.records
+                ],
+                "missing_ids": result.missing_ids,
+            }
+        finally:
+            ctx.conn.close()
 
     def decisions(self, space: str, limit: int) -> dict[str, Any] | None:
         """The newest decisions of the space's handbook; ``None`` when it has no handbook."""
@@ -506,7 +575,7 @@ def _text(value: str) -> None:
     value.encode("utf-8")
 
 
-_Body = _Remember | _Recall | _Decisions
+_Body = _Remember | _Recall | _Evidence | _Decisions
 
 
 async def _perform(service: TeamMemory, space: str, agent: str, body: _Body) -> JSONResponse:
@@ -525,6 +594,8 @@ async def _perform(service: TeamMemory, space: str, agent: str, body: _Body) -> 
     if isinstance(body, _Recall):
         found = await service.recall(space, body.query, limit=body.limit, as_of=body.cutoff())
         return _reply(200, found)
+    if isinstance(body, _Evidence):
+        return _reply(200, await service.evidence(space, body.ids, as_of=body.cutoff()))
     listed = service.decisions(space, body.limit)
     return _reply(404, {"error": "no_handbook"}) if listed is None else _reply(200, listed)
 
@@ -536,6 +607,8 @@ async def _team_operation(service: TeamMemory, space: str, agent: str, body: _Bo
         return _reply(400, {"error": "credential_refused"})
     except EventIdentityConflict:
         return _reply(409, {"error": "request_conflict"})
+    except _ArtifactSourcesUnavailable:
+        return _reply(409, {"error": "artifact_sources_unavailable"})
     except RevisionError as exc:
         return _reply(409, {"error": "revision_refused", "reason": exc.reason})
     except (EmbeddingMode, EmbeddingSpaceMismatch) as exc:
@@ -557,6 +630,8 @@ async def _team_operation(service: TeamMemory, space: str, agent: str, body: _Bo
 def _write_body(data: Any) -> _Remember:
     write = _Remember.model_validate(data)
     _text(write.text)
+    if write.structured_artifact and not write.text.startswith(PREFIX):
+        raise ValueError("Structured artifact envelope required")
     write.effective()
     if len(set(write.revises)) != len(write.revises):
         raise ValueError("A correction names each note once")
@@ -567,6 +642,14 @@ def _read_body(data: Any) -> _Recall:
     read = _Recall.model_validate(data)
     _text(read.query)
     read.cutoff()
+    return read
+
+
+def _evidence_body(data: Any) -> _Evidence:
+    read = _Evidence.model_validate(data)
+    read.cutoff()
+    if len(set(read.ids)) != len(read.ids):
+        raise ValueError("Duplicate evidence ID")
     return read
 
 
@@ -619,6 +702,16 @@ class _TeamRoutes:
             return _reply(415, {"error": "json_required"})
         try:
             body = validated(await _body(request))
+            if isinstance(body, _Remember):
+                artifact = _artifact(body.text, body.request_id)
+                if (
+                    artifact is not None
+                    and artifact.source_ids
+                    and "read" not in agent.grants.get(space, frozenset())
+                ):
+                    return _reply(403, {"error": "space_access_denied"})
+        except CredentialRefused:
+            return _reply(400, {"error": "credential_refused"})
         except _LargeBody:
             return _reply(413, {"error": "request_too_large"})
         except (ValidationError, ValueError, RecursionError, ClientDisconnect):
@@ -630,6 +723,9 @@ class _TeamRoutes:
 
     async def recall(self, request: Request) -> JSONResponse:
         return await self.handle(request, "read", _read_body)
+
+    async def evidence(self, request: Request) -> JSONResponse:
+        return await self.handle(request, "read", _evidence_body)
 
     async def decisions(self, request: Request) -> JSONResponse:
         return await self.handle(request, "read", _Decisions.model_validate)
@@ -643,6 +739,7 @@ def build_team_app(service: TeamMemory) -> Starlette:
             Route("/v1/spaces", routes.spaces, methods=["GET"]),
             Route("/v1/spaces/{space}/remember", routes.remember, methods=["POST"]),
             Route("/v1/spaces/{space}/recall", routes.recall, methods=["POST"]),
+            Route("/v1/spaces/{space}/evidence", routes.evidence, methods=["POST"]),
             Route("/v1/spaces/{space}/decisions", routes.decisions, methods=["POST"]),
         ],
     )

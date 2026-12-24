@@ -19,6 +19,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 _SPACE = re.compile(r"[a-z][a-z0-9-]{0,47}")
 _MAX_RESPONSE = 2 * 1024 * 1024
+# 32 bounded notes plus worst-case JSON escaping and revision metadata.
+_MAX_EVIDENCE_RESPONSE = 4 * 1024 * 1024
 _MAX_BODY = 64 * 1024
 # Explicit loopback names only; not "localhost", which may resolve unexpectedly.
 _LOOPBACK = frozenset({"127.0.0.1", "::1"})
@@ -94,6 +96,7 @@ class TeamMemoryClient:
         request_id: str | None = None,
         revises: Sequence[str] = (),
         effective_at: str | None = None,
+        structured_artifact: bool = False,
     ) -> dict[str, object]:
         """Add text to an explicitly named space with the configured agent identity.
 
@@ -107,6 +110,8 @@ class TeamMemoryClient:
             body["revises"] = list(revises)
         if effective_at is not None:
             body["effective_at"] = effective_at
+        if structured_artifact:
+            body["structured_artifact"] = True
         return self._request(f"/{_space_id(space)}/remember", body)
 
     def recall(
@@ -125,6 +130,17 @@ class TeamMemoryClient:
             body["as_of"] = as_of
         return self._request(f"/{_space_id(space)}/recall", body)
 
+    def evidence(
+        self, space: str, ids: Sequence[str], *, as_of: str | None = None
+    ) -> dict[str, object]:
+        """Resolve exact note IDs, including earlier revisions, in one authorized space."""
+        body: dict[str, object] = {"ids": list(ids)}
+        if as_of is not None:
+            body["as_of"] = as_of
+        return self._request(
+            f"/{_space_id(space)}/evidence", body, max_response=_MAX_EVIDENCE_RESPONSE
+        )
+
     def decisions(self, space: str, *, limit: int | None = None) -> dict[str, object]:
         """The newest decisions of the space's handbook, by effective date."""
         return self._request(
@@ -135,7 +151,9 @@ class TeamMemoryClient:
         """List the spaces this agent may use and what it may do in each."""
         return self._request("", None)
 
-    def _request(self, path: str, payload: dict[str, object] | None) -> dict[str, object]:
+    def _request(
+        self, path: str, payload: dict[str, object] | None, *, max_response: int = _MAX_RESPONSE
+    ) -> dict[str, object]:
         body = (
             None
             if payload is None
@@ -157,7 +175,7 @@ class TeamMemoryClient:
         )
         try:
             with self._opener.open(req, timeout=self._timeout) as response:
-                data = response.read(_MAX_RESPONSE + 1)
+                data = response.read(max_response + 1)
         except HTTPError as exc:
             exc.close()
             # A server can include credentials or memory in the error body. Don't echo it
@@ -167,7 +185,7 @@ class TeamMemoryClient:
             ) from None
         except (OSError, HTTPException):
             raise TeamMemoryRequestError("Could not reach the team memory server.") from None
-        if len(data) > _MAX_RESPONSE:
+        if len(data) > max_response:
             raise TeamMemoryRequestError("Team memory response is too large.")
         try:
             value = json.loads(data)
@@ -281,6 +299,8 @@ def _run_action(client: TeamMemoryClient, args: argparse.Namespace) -> dict[str,
         return client.spaces()
     if args.action == "decisions":
         return client.decisions(args.space, limit=args.limit)
+    if args.action == "evidence":
+        return client.evidence(args.space, args.ids, as_of=args.as_of)
     if args.action == "remember":
         return client.remember(
             args.space,
@@ -306,6 +326,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--revises", action="append", default=[], metavar="MEMORY_ID", help="repeatable"
     )
     remember.add_argument("--effective-at", metavar="ISO_TIME")
+    evidence = actions.add_parser("evidence")
+    evidence.add_argument("ids", nargs="+", metavar="MEMORY_ID")
+    evidence.add_argument("--as-of", metavar="ISO_TIME")
     decisions = actions.add_parser("decisions")
     decisions.add_argument("--limit", type=int)
     recall = actions.add_parser("recall")
