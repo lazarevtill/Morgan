@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hmac
 import os
 import secrets
 import signal
@@ -265,7 +266,15 @@ class TeamMemory:
     ) -> None:
         self.storage = storage
         self.spaces = spaces
-        self._agents = agents
+        # Credentials are high-entropy and unique; use a fresh private keyed index
+        # rather than comparing the entire roster on each request.
+        self._credential_index_key = secrets.token_bytes(32)
+        self._agents_by_digest = {
+            self._credential_digest(agent.token.get_secret_value()): agent for agent in agents
+        }
+        if len(self._agents_by_digest) != len(agents):
+            raise ValueError("Credential index collision")
+        self._credential_dummy = secrets.token_urlsafe(32)
         self._page_budget = options.page_budget
         self.handbooks = dict(options.handbooks or {})
         self._note_embedding = options.note_embedding
@@ -302,16 +311,16 @@ class TeamMemory:
             if space in self.handbooks and self.handbooks[space].chunks == index.chunks:
                 self.handbooks[space] = index
 
+    def _credential_digest(self, token: str) -> bytes:
+        return hmac.digest(self._credential_index_key, token.encode("ascii"), "sha256")
+
     def principal(self, header: str) -> Agent | None:
         scheme, separator, candidate = header.partition(" ")
         if not separator or scheme.lower() != "bearer" or not TOKEN.fullmatch(candidate):
             return None
-        found = None
-        # Compare every credential using the library's timing-safe equality routine.
-        for agent in self._agents:
-            if secrets.compare_digest(candidate, agent.token.get_secret_value()):
-                found = agent
-        return found
+        agent = self._agents_by_digest.get(self._credential_digest(candidate))
+        expected = agent.token.get_secret_value() if agent is not None else self._credential_dummy
+        return agent if secrets.compare_digest(candidate, expected) else None
 
     def _store_settings(self, space: str, *, reading: bool) -> Settings:
         if space not in self.spaces:

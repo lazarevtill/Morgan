@@ -337,6 +337,32 @@ the agent whose key the Slack worker holds and reports channels it has no grant 
 The exit status is 0 only when the service would start and every space would open.
 Credentials are never printed. No model is asked.
 
+### Static roster capacity
+
+The operator configuration accepts up to 10,000 agent identities, 2,048 named
+spaces and 2,048 grant-sharing teams. A team may list up to 10,000 members.
+A file is limited to 16 MiB, 100,000 team memberships, and 250,000 grant
+applications (direct grants plus each team's member count times its space-grant
+count, even if multiple teams confer the same permission). These separate bounds
+prevent a compact inherited-grant configuration from expanding without limit.
+They do not allocate storage or authorize new users. The HTTP request-body limit
+is still 64 KiB. Each agent needs its own valid, distinct credential and explicit
+permissions, either direct or inherited. No wildcard or global read is added.
+
+Credential lookup uses a per-service private keyed digest index and checks the
+candidate against the selected credential. A reload creates a new index with
+the replacement configuration; requests that already held the old service
+finish using their original configuration. The old notes and evidence are not
+rewritten or migrated. An invalid replacement is refused without swapping the
+running service.
+
+This is static agent-identity capacity, not a built-in IdP or directory service.
+Environment-variable limits at process start depend on the OS and deployment;
+a larger roster also needs operator-managed credential provisioning and rotation.
+The ASGI/SQLite store, model service, disk and per-space database capacity still
+bound concurrent throughput. The static roster and membership limits are not
+concurrency guarantees. See [measured capacity](measurements/2026-12-24-team-static-scale.md).
+
 ## Change access or the handbook without a restart
 
 Edit `team.json`, run `check`, then send the service SIGHUP:
@@ -438,7 +464,7 @@ with a model name that matches its API. The app does not start the model server.
   There is no clone, fetch, hook, link following, or repo modification.
   Symlinks, LFS pointers, missing files and invalid UTF-8 are rejected.
   Limit: 256 explicitly listed files, 64 KiB each, and 4,096 sections, in total
-  over all spaces. The configuration file itself may be at most 64 KiB. At the
+  over all spaces. The operator configuration may be at most 16 MiB. At the
   section limit a 384-wide model takes about 100 MB of RAM and 30 ms of ranking
   per question; vector memory grows with the model's width.
   To refresh or remove content, update the file list or commit and
