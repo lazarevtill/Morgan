@@ -256,6 +256,16 @@ async def _probe(
             error = f"{type(exc).__name__}; check {setting}"
             return Probe(time.monotonic() - started, None, error), None
     seconds = time.monotonic() - started
+    return _probe_response(resp, seconds, setting, key_setting, hints)
+
+
+def _probe_response(
+    resp: httpx.Response,
+    seconds: float,
+    setting: str,
+    key_setting: str,
+    hints: dict[int, str] | None,
+) -> tuple[Probe, httpx.Response | None]:
     status = resp.status_code
     if 200 <= status < 300:
         return Probe(seconds, status, None), resp

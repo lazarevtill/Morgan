@@ -204,11 +204,17 @@ class OpenAICompatEmbedder:
             attempts.value += 1
             elapsed = time.monotonic() - started
             timeout = min(budget.attempt_seconds, budget.seconds - elapsed)
-            connect = timeout if connected else min(timeout, budget.unreachable_seconds - elapsed)
             outcome: Outcome
             error: Exception
             try:
-                return await self._attempt(client, texts, timeout=timeout, connect_timeout=connect)
+                return await self._attempt(
+                    client,
+                    texts,
+                    timeout=timeout,
+                    connect_timeout=timeout
+                    if connected
+                    else min(timeout, budget.unreachable_seconds - elapsed),
+                )
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 outcome, error = ("slow" if connected else "unreachable"), exc
             except (
@@ -236,13 +242,18 @@ class OpenAICompatEmbedder:
             if named is None or not _timed_out(error) or _timed_out(named):
                 named = error
             elapsed = time.monotonic() - started
-            allowed = budget.seconds
-            if outcome == "unreachable":
-                allowed = min(allowed, budget.unreachable_seconds)
             # One more attempt is made while it can still be given the first wait's length of
             # the budget; the wait before it shrinks to leave it that. A backoff that ran past
             # the budget gave up at about half of it, on a host about to answer.
-            room = allowed - elapsed - budget.backoff_seconds
+            room = (
+                (
+                    min(budget.seconds, budget.unreachable_seconds)
+                    if outcome == "unreachable"
+                    else budget.seconds
+                )
+                - elapsed
+                - budget.backoff_seconds
+            )
             if room <= 0:
                 raise ProviderUnreachable.retried(
                     self._url,

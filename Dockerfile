@@ -16,9 +16,13 @@ COPY morgan_brain ./morgan_brain
 RUN python -m pip install --no-cache-dir --upgrade "pip>=26.3,<27" \
     && python -m pip install --no-cache-dir . \
     && python -m pip check
-# The one database. docker-compose mounts ./data here; keep the path explicit rather than
-# relying on the per-user default, which inside a container would be /root/.local/share.
-ENV MORGAN_DATA_DIR=/app/data
+# Run unprivileged, with a writable image data directory and home. Bind mounts
+# replace the image directory; operators must grant this UID/GID host access.
+RUN groupadd --gid 10001 morgan \
+    && useradd --uid 10001 --gid 10001 --create-home morgan \
+    && install -d -o 10001 -g 10001 -m 0750 /app/data
+ENV MORGAN_DATA_DIR=/app/data HOME=/home/morgan
+USER 10001:10001
 EXPOSE 8090
 # The MCP server over streamable-HTTP. A container's published port is unreachable from a
 # loopback bind, so this binds all interfaces -- which means MORGAN_API_KEY must be a real

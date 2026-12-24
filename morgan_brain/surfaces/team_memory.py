@@ -11,6 +11,7 @@ import signal
 import sqlite3
 import sys
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from hashlib import sha256
@@ -47,7 +48,6 @@ from morgan_brain.providers.wire import (
     ProviderReplyInvalid,
     ProviderUnreachable,
 )
-from morgan_brain.surfaces import team_operator
 from morgan_brain.surfaces.team_config import (
     MAX_BODY,
     TOKEN,
@@ -68,6 +68,8 @@ from morgan_brain.surfaces.team_models import (
     require_embedding_mode,
     reranker_of,
 )
+from morgan_brain.surfaces.team_operator import add_commands
+from morgan_brain.surfaces.team_operator import run as run_operator
 from morgan_brain.surfaces.team_storage import SpaceRefused, TeamStorage
 from morgan_brain.team_artifacts import PREFIX, TeamArtifact
 from morgan_brain.team_handbook import (
@@ -241,6 +243,16 @@ class _NoteModel:
         self._proven[space] = failures
 
 
+@dataclass(frozen=True)
+class _TeamOptions:
+    page_budget: int
+    handbooks: Mapping[str, HandbookIndex] | None = None
+    note_embedding: NoteEmbedding | None = None
+    note_reranker: LocalReranker | None = None
+    recall_seconds: float = 4.0
+    handbook_models: tuple[HandbookEmbedding | None, ...] = ()
+
+
 class TeamMemory:
     def __init__(
         self,
@@ -248,23 +260,18 @@ class TeamMemory:
         spaces: frozenset[str],
         agents: tuple[Agent, ...],
         *,
-        page_budget: int,
-        handbooks: Mapping[str, HandbookIndex] | None = None,
-        note_embedding: NoteEmbedding | None = None,
-        note_reranker: LocalReranker | None = None,
-        recall_seconds: float = 4.0,
-        handbook_models: tuple[HandbookEmbedding | None, ...] = (),
+        options: _TeamOptions,
     ) -> None:
         self.storage = storage
         self.spaces = spaces
         self._agents = agents
-        self._page_budget = page_budget
-        self.handbooks = dict(handbooks or {})
-        self._note_embedding = note_embedding
+        self._page_budget = options.page_budget
+        self.handbooks = dict(options.handbooks or {})
+        self._note_embedding = options.note_embedding
         self._note_model = _NoteModel()
-        self._note_reranker = note_reranker
-        self._recall_seconds = recall_seconds
-        self.handbook_models = handbook_models
+        self._note_reranker = options.note_reranker
+        self._recall_seconds = options.recall_seconds
+        self.handbook_models = options.handbook_models
 
     @classmethod
     def from_file(cls, path: Path, env: Mapping[str, str]) -> TeamMemory:
@@ -276,12 +283,14 @@ class TeamMemory:
             TeamStorage.prepare(Path(config.data_dir), spaces),
             spaces,
             agents,
-            page_budget=config.max_db_pages_per_space,
-            handbooks=handbooks,
-            note_embedding=config.note_embedding,
-            note_reranker=reranker_of(config.note_reranker),
-            recall_seconds=config.recall_deadline_seconds,
-            handbook_models=(config.handbook_embedding, config.handbook_reranker),
+            options=_TeamOptions(
+                page_budget=config.max_db_pages_per_space,
+                handbooks=handbooks,
+                note_embedding=config.note_embedding,
+                note_reranker=reranker_of(config.note_reranker),
+                recall_seconds=config.recall_deadline_seconds,
+                handbook_models=(config.handbook_embedding, config.handbook_reranker),
+            ),
         )
 
     def keep_indexes_of(self, running: TeamMemory) -> None:
@@ -331,13 +340,12 @@ class TeamMemory:
     async def remember(
         self,
         space: str,
-        text: str,
+        body: _Remember,
         *,
         agent: str,
-        request_id: str | None,
-        revises: Sequence[str] = (),
-        effective_at: datetime | None = None,
     ) -> dict[str, Any]:
+        text, request_id, revises = body.text, body.request_id, body.revises
+        effective_at = body.effective()
         artifact = _artifact(text, request_id)
         identity = (
             "team-" + sha256(f"{space}\0{agent}\0{request_id}".encode()).hexdigest()
@@ -582,14 +590,7 @@ async def _perform(service: TeamMemory, space: str, agent: str, body: _Body) -> 
     # No lock is held: storage calls never await, so only waits for a model interleave, and
     # the store checks again after such a wait before it commits.
     if isinstance(body, _Remember):
-        saved = await service.remember(
-            space,
-            body.text,
-            agent=agent,
-            request_id=body.request_id,
-            revises=body.revises,
-            effective_at=body.effective(),
-        )
+        saved = await service.remember(space, body, agent=agent)
         return _reply(201, saved)
     if isinstance(body, _Recall):
         found = await service.recall(space, body.query, limit=body.limit, as_of=body.cutoff())
@@ -785,14 +786,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--port", type=int, default=8092)
-    team_operator.add_commands(parser)
+    add_commands(parser)
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535")
     configure_logging()
     os.umask(0o077)
     if args.action is not None:
-        return team_operator.run(args)
+        return run_operator(args)
     try:
         service = TeamMemory.from_file(args.config, os.environ)
     except (ValueError, OSError):

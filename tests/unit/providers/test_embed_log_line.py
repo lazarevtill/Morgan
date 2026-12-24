@@ -24,7 +24,7 @@ from tests.fakes import flaky_model_server, model_server, raw_model_server
 _CLOSED = "http://127.0.0.1:1/v1"
 
 #: A distinctive marker that must never reach a logged field, proving `inputs` is a count.
-_SECRET_TEXT = "top-secret-marker-only-the-server-should-ever-see-9f3c"
+_INPUT_MARKER = "distinctive-input-marker-not-for-log-output-9f3c"
 
 
 def _settings(
@@ -59,12 +59,12 @@ def _assert_common_fields(entry: dict[str, object], *, outcome: str) -> None:
     assert isinstance(entry["attempts"], int) and entry["attempts"] >= 1
     assert isinstance(entry["latency_ms"], int | float) and entry["latency_ms"] >= 0
     # The field carries a count, never the text, and the text never leaks into any other field.
-    assert _SECRET_TEXT not in repr(entry)
+    assert _INPUT_MARKER not in repr(entry)
 
 
 async def test_a_successful_call_logs_ok_once(capsys):
     with model_server() as url, capture_logs() as logs:
-        vector = await build_embedder(_settings(url)).embed(_SECRET_TEXT)
+        vector = await build_embedder(_settings(url)).embed(_INPUT_MARKER)
     assert capsys.readouterr().out == ""
     assert len(vector) == 1024
     entry = _only_embed_done(logs)
@@ -78,7 +78,7 @@ async def test_slow_exhausted_logs_slow_once(capsys):
         capture_logs() as logs,
         pytest.raises(ProviderUnreachable) as exc,
     ):
-        await build_embedder(_settings(url, retry_budget=1.5)).embed(_SECRET_TEXT)
+        await build_embedder(_settings(url, retry_budget=1.5)).embed(_INPUT_MARKER)
     assert capsys.readouterr().out == ""
     assert exc.value.outcome == "slow"
     entry = _only_embed_done(logs)
@@ -91,7 +91,7 @@ async def test_unreachable_logs_unreachable_once(capsys):
         capture_logs() as logs,
         pytest.raises(ProviderUnreachable) as exc,
     ):
-        await build_embedder(_settings(_CLOSED, unreachable_budget=1.0)).embed(_SECRET_TEXT)
+        await build_embedder(_settings(_CLOSED, unreachable_budget=1.0)).embed(_INPUT_MARKER)
     assert capsys.readouterr().out == ""
     assert exc.value.outcome == "unreachable"
     entry = _only_embed_done(logs)
@@ -104,7 +104,7 @@ async def test_refused_logs_refused_once(capsys):
         capture_logs() as logs,
         pytest.raises(ProviderRefused),
     ):
-        await build_embedder(_settings(url)).embed(_SECRET_TEXT)
+        await build_embedder(_settings(url)).embed(_INPUT_MARKER)
     assert capsys.readouterr().out == ""
     entry = _only_embed_done(logs)
     _assert_common_fields(entry, outcome="refused")
@@ -112,14 +112,14 @@ async def test_refused_logs_refused_once(capsys):
 
 
 async def test_a_batch_call_logs_the_count_never_the_texts(capsys):
-    texts = [_SECRET_TEXT, "another one", "and a third"]
+    texts = [_INPUT_MARKER, "another one", "and a third"]
     with model_server() as url, capture_logs() as logs:
         vectors = await build_embedder(_settings(url)).embed_batch(texts)
     assert capsys.readouterr().out == ""
     assert len(vectors) == 3
     entry = _only_embed_done(logs)
     assert entry["inputs"] == 3
-    assert _SECRET_TEXT not in repr(entry)
+    assert _INPUT_MARKER not in repr(entry)
 
 
 def _malformed_json_reply(request: bytes) -> bytes:
@@ -143,7 +143,7 @@ async def test_a_malformed_reply_logs_error_once_and_still_raises(capsys):
         capture_logs() as logs,
         pytest.raises(ValueError),  # json.JSONDecodeError, uncaught by this adapter on purpose
     ):
-        await build_embedder(_settings(url)).embed(_SECRET_TEXT)
+        await build_embedder(_settings(url)).embed(_INPUT_MARKER)
     assert capsys.readouterr().out == ""
     entry = _only_embed_done(logs)
     _assert_common_fields(entry, outcome="error")
@@ -158,11 +158,11 @@ async def test_a_checked_embedders_first_call_logs_embed_done_once(capsys):
     EmbeddingSpaceStore(conn)  # `embedding_spaces` exists; nothing registered active yet
 
     with model_server() as url, capture_logs() as logs:
-        vector = await build_embedder(_settings(url), conn=conn).embed(_SECRET_TEXT)
+        vector = await build_embedder(_settings(url), conn=conn).embed(_INPUT_MARKER)
 
     assert capsys.readouterr().out == ""
     assert len(vector) == 1024
     entry = _only_embed_done(logs)
     assert entry["inputs"] == 6  # the query plus the five fingerprint strings
     assert entry["outcome"] == "ok"
-    assert _SECRET_TEXT not in repr(entry)
+    assert _INPUT_MARKER not in repr(entry)

@@ -326,6 +326,117 @@ def preview_chatgpt(path: Path) -> dict[str, Any]:
     }
 
 
+def _validate_replay(existing: Memory, candidate: Memory) -> None:
+    # Import runtime location may change on resumption; source assertion
+    # identity (including author, applicability and event time) may not.
+    event_time = candidate.created_at
+    # Old releases reported the owner as assistant author. An exact
+    # import replay preserves that historical label; it does not
+    # authorize the same compatibility rule on unrelated events.
+    legacy_assistant = (
+        candidate.source is MemorySource.AGENT_INFERRED
+        and existing.source is MemorySource.AGENT_INFERRED
+        and existing.origin_kind is OriginKind.IMPORT
+        and existing.client in ("", "cli")
+        and existing.author_id == candidate.user_id
+    )
+    changed = [
+        name
+        for name, value in (
+            ("source", candidate.source),
+            ("project", candidate.project),
+            ("kind", MemoryKind.EPISODIC),
+            ("author_id", candidate.user_id if legacy_assistant else candidate.author_id),
+            ("origin_kind", OriginKind.IMPORT),
+            (
+                "client",
+                "" if existing.client == "" and existing.recorded_at is None else "cli",
+            ),
+        )
+        if getattr(existing, name) != value
+    ]
+    if existing.session_id not in ("", candidate.session_id):
+        changed.append("session_id")
+    if event_time is not None and existing.created_at != event_time:
+        changed.append("created_at")
+    if changed:
+        raise EventIdentityConflict(changed)
+
+
+@dataclass
+class _ImportRun:
+    gate: MemoryGate
+    user_id: str
+    generation: int
+    canary_every: int
+    stored: int = 0
+    skipped: int = 0
+    unresolved: int = 0
+
+    async def canary(self, pending: list[str]) -> None:
+        if pending:
+            await _run_canary(self.gate, self.stored, pending)
+            pending.clear()
+
+    async def _store_message(
+        self, message: dict[str, Any], project: str, session_id: str, pending: list[str]
+    ) -> bool:
+        turn = _eligible_turn(message)
+        if turn is None:
+            self.skipped += 1
+            return False
+        role, source, text = turn
+        self.unresolved += role == "user"
+        screened = False
+        pieces = split_for_embedding(text)
+        for part, piece in enumerate(pieces):
+            memory_id = _memory_id(str(message["id"]), part)
+            existing = await self.gate.get(memory_id, user_id=self.user_id)
+            if not screened and (existing is None or existing.content != piece):
+                # Whole source, not this piece: a token can cross a split boundary.
+                refuse_credentials(text)
+                screened = True
+            candidate = Memory(
+                id=memory_id,
+                user_id=self.user_id,
+                project=project,
+                kind=MemoryKind.EPISODIC,
+                content=piece,
+                source=source,
+                created_at=_created_at(message),
+                origin_kind=OriginKind.IMPORT,
+                client="cli",
+                session_id=session_id,
+                cwd=str(Path.cwd()),
+                # Shared exports cannot establish the human author from role alone.
+                author_id="" if role == "user" else f"chatgpt:{role}",
+            )
+            if existing is not None and existing.content == piece:
+                _validate_replay(existing, candidate)
+                # Even exact replay must honor the erasure generation captured before reading.
+                await self.gate.store(existing, expected_generation=self.generation)
+                self.skipped += 1
+            else:
+                await self.gate.store(candidate, expected_generation=self.generation)
+                self.stored += 1
+                pending.append(candidate.id)
+                if self.stored % self.canary_every == 0:
+                    await self.canary(pending)
+        return bool(pieces)
+
+    async def store_conversation(
+        self, conversation: dict[str, Any], pending: list[str]
+    ) -> tuple[bool, bool]:
+        conversation_id = str(conversation.get("conversation_id") or conversation.get("id"))
+        held = is_held_out(conversation_id)
+        project = HOLDOUT_PROJECT if held else ARCHIVE_PROJECT
+        wrote = False
+        for message in _messages(conversation):
+            if await self._store_message(message, project, f"chatgpt:{conversation_id}", pending):
+                wrote = True
+        return wrote and not held, wrote and held
+
+
 async def import_chatgpt(
     path: Path,
     *,
@@ -366,119 +477,17 @@ async def import_chatgpt(
     generation = gate.capture_erasure_generation()
     # to_thread: a real export is tens of megabytes, and reading it inline would block the
     # loop the embedding calls below run on.
-    raw = await asyncio.to_thread(path.read_text, encoding="utf-8")
-    conversations = _read_export(raw)
-    kept = held = stored = skipped = unresolved = 0
-    #: Memory ids stored since the last canary that still matched -- the suspects a failure
-    #: names, and what a caller acts on directly without parsing the message.
+    conversations = _read_export(await asyncio.to_thread(path.read_text, encoding="utf-8"))
+    run = _ImportRun(gate, user_id, generation, canary_every)
+    kept = held = 0
     since_last_canary: list[str] = []
-
     for done, conversation in enumerate(conversations, start=1):
-        conversation_id = str(conversation.get("conversation_id") or conversation.get("id"))
-        project = HOLDOUT_PROJECT if is_held_out(conversation_id) else ARCHIVE_PROJECT
-
-        session_id = f"chatgpt:{conversation_id}"
-        wrote_any = False
-        for message in _messages(conversation):
-            turn = _eligible_turn(message)
-            if turn is None:
-                skipped += 1
-                continue
-            role, source, text = turn
-            # Account ownership is access control, not evidence of who typed a turn.
-            # Shared exports cannot establish the human author from role alone.
-            author_id = "" if role == "user" else f"chatgpt:{role}"
-            unresolved += role == "user"
-            message_id = str(message["id"])
-            screened = False
-            for part, piece in enumerate(split_for_embedding(text)):
-                memory_id = _memory_id(message_id, part)
-                # Already imported, unchanged: skip it. Every piece costs an embedding call
-                # and a real export is thousands of them, so an import that redoes finished
-                # work is one that never finishes on a machine that gets interrupted. The
-                # content check sends changed payloads to the immutable store, which
-                # refuses reuse of an event identity rather than overwriting its evidence.
-                existing = await gate.get(memory_id, user_id=user_id)
-                if existing is not None and existing.content == piece:
-                    # Import runtime location may change on resumption; source assertion
-                    # identity (including author, applicability and event time) may not.
-                    event_time = _created_at(message)
-                    # Old releases reported the owner as assistant author. An exact
-                    # import replay preserves that historical label; it does not
-                    # authorize the same compatibility rule on unrelated events.
-                    legacy_assistant = (
-                        source is MemorySource.AGENT_INFERRED
-                        and existing.source is MemorySource.AGENT_INFERRED
-                        and existing.origin_kind is OriginKind.IMPORT
-                        and existing.client in ("", "cli")
-                        and existing.author_id == user_id
-                    )
-                    changed = [
-                        name
-                        for name, value in (
-                            ("source", source),
-                            ("project", project),
-                            ("kind", MemoryKind.EPISODIC),
-                            ("author_id", user_id if legacy_assistant else author_id),
-                            ("origin_kind", OriginKind.IMPORT),
-                            (
-                                "client",
-                                ""
-                                if existing.client == "" and existing.recorded_at is None
-                                else "cli",
-                            ),
-                        )
-                        if getattr(existing, name) != value
-                    ]
-                    if existing.session_id not in ("", session_id):
-                        changed.append("session_id")
-                    if event_time is not None and existing.created_at != event_time:
-                        changed.append("created_at")
-                    if changed:
-                        raise EventIdentityConflict(changed)
-                    # Use the canonical replay path even when this import skips the
-                    # embedding: forget may have committed during the evidence read.
-                    await gate.store(existing, expected_generation=generation)
-                    skipped += 1
-                    wrote_any = True
-                    continue
-                if not screened:
-                    # Whole source, not this piece: a token can cross a split boundary.
-                    # Exact replay above remains unchanged and requires no new embedding.
-                    refuse_credentials(text)
-                    screened = True
-                await gate.store(
-                    Memory(
-                        id=memory_id,
-                        user_id=user_id,
-                        project=project,
-                        kind=MemoryKind.EPISODIC,
-                        content=piece,
-                        source=source,
-                        created_at=_created_at(message),
-                        origin_kind=OriginKind.IMPORT,
-                        client="cli",
-                        session_id=session_id,
-                        cwd=str(Path.cwd()),
-                        author_id=author_id,
-                    ),
-                    expected_generation=generation,
-                )
-                stored += 1
-                since_last_canary.append(memory_id)
-                wrote_any = True
-                if stored % canary_every == 0:
-                    await _run_canary(gate, stored, since_last_canary)
-                    since_last_canary = []
-
-        if wrote_any:
-            held += project == HOLDOUT_PROJECT
-            kept += project == ARCHIVE_PROJECT
+        archived, held_out = await run.store_conversation(conversation, since_last_canary)
+        kept += archived
+        held += held_out
         if progress is not None:
             progress(done, len(conversations))
-
-    if since_last_canary:
-        await _run_canary(gate, stored, since_last_canary)
+    await run.canary(since_last_canary)
 
     if gate.capture_erasure_generation() != generation:
         raise StoreInterruptedByForget("Forget interrupted import; retry explicitly")
@@ -486,9 +495,9 @@ async def import_chatgpt(
     return ImportReport(
         conversations=kept,
         held_out=held,
-        memories=stored,
-        skipped_turns=skipped,
-        unresolved_user_turns=unresolved,
+        memories=run.stored,
+        skipped_turns=run.skipped,
+        unresolved_user_turns=run.unresolved,
     )
 
 

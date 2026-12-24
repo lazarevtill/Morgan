@@ -19,6 +19,7 @@ import os
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -143,11 +144,7 @@ def _add_capture_fields(parser: argparse.ArgumentParser) -> None:
     _add_common(parser)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build CLI commands with shared scope and explicit capture provenance fields."""
-    parser = argparse.ArgumentParser(prog="morgan", description="Talk to your local Morgan brain.")
-    sub = parser.add_subparsers(dest="command", required=True)
-
+def _add_memory_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     p_remember = sub.add_parser("remember", help="Store a memory.")
     p_remember.add_argument("text", help="What to remember.")
     _add_capture_fields(p_remember)
@@ -238,6 +235,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common(p_doctor)
 
+
+def _add_maintenance_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     # No --project/--all-projects: a snapshot is of the whole database, not one project.
     p_snapshot = sub.add_parser(
         "snapshot", help="Write a verified VACUUM INTO copy of the whole database."
@@ -321,18 +320,43 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Emit machine-readable JSON instead of human text."
     )
 
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build CLI commands with shared scope and explicit capture provenance fields."""
+    parser = argparse.ArgumentParser(prog="morgan", description="Talk to your local Morgan brain.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    _add_memory_commands(sub)
+    _add_maintenance_commands(sub)
+
     return parser
 
 
-async def _dispatch(
+async def _invoke_handler(
     args: argparse.Namespace,
     settings: Settings,
     project: str,
     *,
     remember_project: str | None,
     repository: Repository | None,
-) -> int:
-    """Apply command scope rules, invoke the selected handler and render protocol-safe output."""
+) -> dict[str, Any]:
+    handler = HANDLERS[args.command]
+    # Capture preserves the distinction between named and defaulted projects.
+    # Repository-writing handlers also receive the CLI's detected repository;
+    # the remaining handlers use the shared three-argument signature.
+    if args.command in {"remember", "commitment"}:
+        capture = cmd_commitment if args.command == "commitment" else cmd_remember
+        return await capture(args, settings, remember_project, repository=repository)
+    if args.command == "review-proposal":
+        return await cmd_review_proposal(args, settings, remember_project, repository=repository)
+    if args.command == "ask":
+        return await cmd_ask(args, settings, project, repository=repository)
+    if args.command == "consolidate":
+        return await cmd_consolidate(args, settings, project, repository=repository)
+    return await handler(args, settings, project)
+
+
+def _dispatch_preflight(args: argparse.Namespace, settings: Settings) -> int | None:
     if args.command in _SINGLE_PROJECT_ONLY and args.all_projects:
         message = (
             f"morgan {args.command}: --all-projects is not valid here "
@@ -367,24 +391,27 @@ async def _dispatch(
             )
         return 2
 
-    handler, renderer = HANDLERS[args.command], RENDERERS[args.command]
+    return None
+
+
+async def _dispatch(
+    args: argparse.Namespace,
+    settings: Settings,
+    project: str,
+    *,
+    remember_project: str | None,
+    repository: Repository | None,
+) -> int:
+    """Apply command scope rules, invoke the selected handler and render protocol-safe output."""
+    early = _dispatch_preflight(args, settings)
+    if early is not None:
+        return early
+
+    renderer = RENDERERS[args.command]
     try:
-        # Capture preserves the distinction between named and defaulted projects.
-        # Repository-writing handlers also receive the CLI's detected repository;
-        # the remaining handlers use the shared three-argument signature.
-        if args.command in {"remember", "commitment"}:
-            capture = cmd_commitment if args.command == "commitment" else cmd_remember
-            data = await capture(args, settings, remember_project, repository=repository)
-        elif args.command == "review-proposal":
-            data = await cmd_review_proposal(
-                args, settings, remember_project, repository=repository
-            )
-        elif args.command == "ask":
-            data = await cmd_ask(args, settings, project, repository=repository)
-        elif args.command == "consolidate":
-            data = await cmd_consolidate(args, settings, project, repository=repository)
-        else:
-            data = await handler(args, settings, project)
+        data = await _invoke_handler(
+            args, settings, project, remember_project=remember_project, repository=repository
+        )
     except StrictContextError as exc:
         if args.json:
             print(

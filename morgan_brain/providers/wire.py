@@ -428,4 +428,6 @@ class ChatClient(Protocol):
         model: str,
         tools: list[ToolSpec] | None = None,
         response_format: dict[str, Any] | None = None,
-    ) -> ChatResult: ...
+    ) -> ChatResult:
+        """Return a completed response for the supplied messages."""
+        raise NotImplementedError

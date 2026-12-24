@@ -481,3 +481,17 @@ async def test_new_consolidated_fact_reports_model_author_and_keeps_legacy_autho
     assert current["new"].author_id == "model:test-model"
     assert current["new"].source is MemorySource.AGENT_INFERRED
     assert current["legacy"].author_id == "historic-author"
+
+
+@pytest.mark.asyncio
+async def test_proposal_rejects_another_owners_events_before_model_request() -> None:
+    reply = _make_batch(op="ADD", subject="user", predicate="lives_in", object="Berlin")
+    consolidator, _, _ = _build_stack([reply], clock=lambda: T0)
+    event = Memory(
+        user_id="another-owner",
+        kind=MemoryKind.EPISODIC,
+        content="I live in Berlin",
+        source=MemorySource.USER_STATED,
+    )
+    with pytest.raises(ValueError, match="requested owner"):
+        await consolidator.propose("u1", [event], existing_facts=[])
