@@ -17,11 +17,11 @@ from typing import Protocol, runtime_checkable
 class Embedder(Protocol):
     async def embed(self, text: str) -> list[float]:
         """Embed one input text."""
-        ...
+        raise NotImplementedError
 
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """Embed the texts in input order."""
-        ...
+        raise NotImplementedError
 
 
 def hash_vector(text: str, dim: int) -> list[float]:

@@ -408,4 +408,4 @@ class ChatClient(Protocol):
         response_format: dict[str, Any] | None = None,
     ) -> ChatResult:
         """Return a completed response for the supplied messages."""
-        ...
+        raise NotImplementedError

@@ -115,9 +115,16 @@ Other residual external-engine checks:
 
 Ruff check and format, strict mypy for all 121 package modules, Bandit
 on production package, and git diff --check pass in the aggregate tree.
-Focused tests were also run per component (memory 635 + final 38, team 155
-+ 10 subtests + final 47, provider/canary 271, import 103, config 2,
-CLI/UI 183 + final 55, script smoke 3). Counts overlap and should not be
-summed as distinct tests. No private archive, external model or data writes,
-or user deployment were used. Full combined suite and exact-head CI remain
-separate acceptance evidence.
+Focused tests were also run per component: memory 635 and final focused 38;
+team 155 with 10 subtests and final 47; provider/canary 271; import 103;
+config 2; CLI/UI 183 and final 55; scripts 3. Counts overlap and should not
+be summed as distinct tests. No private archive, external model or data writes,
+or user deployment were used.
+
+The first published tree's full local test run reported 2,502 passed, 5 skipped,
+16 failed, 8 errors and 10 passing subtests. Exact rerun of all 24 failed/error
+test IDs against unmodified main in the same execution environment reproduced
+all 16 failures and 8 errors; none was unique to the candidate. GitHub Actions
+Tests, Linting and Security Scanning subsequently passed for published commit
+`b73553cfb034b14f6690a236ef237d7728287eb7`. Fresh checks are still required
+on the follow-up addressing four new Codacy style findings.
