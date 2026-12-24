@@ -25,6 +25,7 @@ make those private artifacts available to a fresh clone.
 | [Public ArguAna handbook ranking](2026-12-team-handbook-public-arguana.md) | Controlled comparison on 96 real labelled queries and 496 candidates; not a leaderboard or production holdout. |
 | [Full public handbook retrieval corpora](2026-12-team-handbook-full-corpora.md) | Full public ArguAna and FiQA corpora; offline ranking, not a service-cap expansion. |
 | [Morgan end-to-end scale checks](2026-12-morgan-end-to-end-scale.md) | Team HTTP at 512 Git chunks plus 1,025 notes; core CLI/MCP lifecycle at 10,000 seeded notes. |
+| [Static team roster capacity](2026-12-24-team-static-scale.md) | 10,000 synthetic identities, 2,048 spaces and 249,928 grant applications through team HTTP and the CLI; single runs, not a throughput result. |
 | [Handbook retrieval tuning](2026-12-22-handbook-retrieval-tuning.md) | Fusion constant, embedding models and an optional reranker on four public test sets; records deviations and post-hoc runs. |
 | [Recency preference](2026-12-23-recency-preference.md) | Two bounded recency rules on the frozen probes and 72 conversations with two local models; not adopted. |
 | [Team notes on LongMemEval-S](2026-12-22-team-notes-longmemeval.md) | 470 English questions through the note store: keywords alone against three local embedding models, and which survive a restart. |

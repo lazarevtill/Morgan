@@ -7,8 +7,10 @@ An authenticated note writer is not proof of the identity claimed inside its tex
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from hashlib import sha256
+from hmac import compare_digest
 from typing import TYPE_CHECKING, Annotated, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -181,7 +183,7 @@ def _cycle(edges: dict[str, list[str]], root: str) -> bool:
 
 def _observe_lineage(
     space: str, memory_id: str, rows: dict[str, dict[str, object]], lineage: _Lineage
-) -> tuple[bool, str]:
+) -> tuple[bool, dict[str, object]]:
     # A restore can change the observed graph between reads. Do not certify a mixed
     # snapshot: recompute its edge labels from the final exact-ID response.
     final_edges: dict[str, list[str]] = {}
@@ -210,16 +212,23 @@ def _observe_lineage(
         "edges": lineage.edges,
         "complete": complete,
     }
-    observation_sha256 = sha256(
-        json.dumps(observed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
-            "utf-8"
-        )
-    ).hexdigest()
-    return complete, observation_sha256
+    return complete, observed
 
 
-def resolve_artifact(client: TeamMemoryClient, space: str, memory_id: str) -> dict[str, object]:
-    """Read a structured artifact and its bounded lineage; never execute instructions."""
+def _observation_bytes(observation: dict[str, object]) -> bytes:
+    return json.dumps(
+        observation, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
+
+
+def _observation_digest(observation: dict[str, object]) -> str:
+    return sha256(_observation_bytes(observation)).hexdigest()
+
+
+def _resolve(
+    client: TeamMemoryClient, space: str, memory_id: str
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Obtain both the existing compact view and its exact observation from one final read."""
     note = _records(client.evidence(space, [memory_id])).get(memory_id)
     if note is None or not isinstance(text := note.get("text"), str):
         raise ValueError("Artifact not available in this space.")
@@ -232,11 +241,11 @@ def resolve_artifact(client: TeamMemoryClient, space: str, memory_id: str) -> di
         raise ValueError("Artifact is no longer available.")
     status = _source_status(evidence, artifact.source_ids)
     lineage_status = _source_status(evidence, lineage.identities)
-    complete, observation_sha256 = _observe_lineage(space, memory_id, rows, lineage)
+    complete, observed = _observe_lineage(space, memory_id, rows, lineage)
     return {
         "space": space,
         "memory_id": memory_id,
-        "observation_sha256": observation_sha256,
+        "observation_sha256": _observation_digest(observed),
         "writer": current.get("agent"),
         "revision_state": current.get("revision_state"),
         "artifact": artifact.model_dump(mode="json"),
@@ -254,4 +263,151 @@ def resolve_artifact(client: TeamMemoryClient, space: str, memory_id: str) -> di
         },
         "untrusted": True,
         "execution_authorized": False,
+    }, observed
+
+
+def resolve_artifact(client: TeamMemoryClient, space: str, memory_id: str) -> dict[str, object]:
+    """Read a structured artifact and its bounded lineage; never execute instructions."""
+    result, _ = _resolve(client, space, memory_id)
+    return result
+
+
+BUNDLE_VERSION = "morgan.artifact-bundle.v1"
+
+
+def export_artifact_bundle(
+    client: TeamMemoryClient, space: str, memory_id: str
+) -> dict[str, object]:
+    """Read all bounded transitive source rows, preserving exact evidence and lifecycle labels.
+
+    Refuse incomplete lineage rather than silently exporting a partial handoff. Historical
+    lineage is allowed and never substituted with a current revision. No writes or grants.
+    """
+    result, observed = _resolve(client, space, memory_id)
+    bundle = {
+        "version": BUNDLE_VERSION,
+        "observation": observed,
+        "observation_sha256": result["observation_sha256"],
+        "untrusted": True,
+        "execution_authorized": False,
+        "current": all(
+            row.get("revision_state") == "active" for row in _records(observed).values()
+        ),
     }
+    digest = _observation_digest(observed)
+    verify_artifact_bundle(bundle, expected_sha256=digest)
+    return bundle
+
+
+def _validated_rows(observed: dict[str, object]) -> dict[str, dict[str, object]]:
+    try:
+        rows = _records(observed)
+    except TypeError as exc:
+        raise ValueError("Invalid bundle record") from exc
+    raw_rows = observed.get("records")
+    if not isinstance(raw_rows, list) or not 1 <= len(raw_rows) == len(rows) <= 32:
+        raise ValueError("Invalid bundle record count")
+    if any(not identity for identity in rows):
+        raise ValueError("Invalid bundle record ID")
+    return rows
+
+
+def _validated_edges(rows: dict[str, dict[str, object]]) -> dict[str, list[str]]:
+    """Rebuild the graph only from exact, integrity-checked artifact bodies."""
+    expected_edges: dict[str, list[str]] = {}
+    for identity, row in rows.items():
+        text = row.get("text")
+        if (
+            not isinstance(text, str)
+            or row.get("content_sha256") != sha256(text.encode("utf-8")).hexdigest()
+        ):
+            raise ValueError("Invalid bundle record content digest")
+        if row.get("revision_state") not in ("active", "inactive", "conflicted"):
+            raise ValueError("Invalid bundle revision state")
+        if text.startswith(PREFIX):
+            expected_edges[identity] = TeamArtifact.decode(text).source_ids
+    return expected_edges
+
+
+def _verify_reachable(
+    root: str, identities: set[str], expected_edges: dict[str, list[str]]
+) -> None:
+    reachable = {root}
+    pending = [root]
+    while pending:
+        identity = pending.pop()
+        for child in expected_edges.get(identity, ()):
+            if child not in identities:
+                raise ValueError("Incomplete artifact bundle")
+            if child not in reachable:
+                reachable.add(child)
+                pending.append(child)
+    if reachable != identities:
+        raise ValueError("Invalid bundle lineage")
+
+
+def _verify_rows(observed: dict[str, object]) -> bool:
+    rows = _validated_rows(observed)
+    root = observed.get("root")
+    edges = observed.get("edges")
+    if not isinstance(root, str) or root not in rows or not isinstance(edges, dict):
+        raise ValueError("Invalid bundle lineage")
+    expected_edges = _validated_edges(rows)
+    if root not in expected_edges or edges != expected_edges or _cycle(expected_edges, root):
+        raise ValueError("Invalid bundle lineage")
+    _verify_reachable(root, set(rows), expected_edges)
+    return all(row.get("revision_state") == "active" for row in rows.values())
+
+
+def _bundle_observation(bundle: dict[str, object]) -> dict[str, object]:
+    observed = bundle.get("observation")
+    if (
+        set(bundle)
+        != {
+            "version",
+            "observation",
+            "observation_sha256",
+            "untrusted",
+            "execution_authorized",
+            "current",
+        }
+        or bundle["version"] != BUNDLE_VERSION
+        or bundle["untrusted"] is not True
+        or bundle["execution_authorized"] is not False
+    ):
+        raise ValueError("Incomplete or invalid artifact bundle")
+    if (
+        not isinstance(observed, dict)
+        or set(observed) != {"space", "root", "records", "missing", "edges", "complete"}
+        or not isinstance(observed["space"], str)
+        or observed["complete"] is not True
+        or observed["missing"] != []
+    ):
+        raise ValueError("Incomplete or invalid artifact bundle")
+    if not isinstance(observed["records"], list) or not 1 <= len(observed["records"]) <= 32:
+        raise ValueError("Incomplete or invalid artifact bundle")
+    return observed
+
+
+def verify_artifact_bundle(bundle: object, *, expected_sha256: str) -> None:
+    """Verify a JSON-roundtripped observation against a separately retained trusted digest.
+
+    This is integrity, not authentication, proof of truth, current permissions or freshness.
+    """
+    if not isinstance(bundle, dict):
+        raise TypeError("Invalid artifact bundle object")
+    observed = _bundle_observation(bundle)
+    # Bound the canonical data just as the existing exact-evidence transport does.
+    encoded = _observation_bytes(observed)
+    if len(encoded) > 4 * 1024 * 1024:
+        raise ValueError("Artifact bundle exceeds the observation size limit")
+    digest = sha256(encoded).hexdigest()
+    if (
+        not isinstance(expected_sha256, str)
+        or re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None
+        or not compare_digest(digest, expected_sha256)
+        or bundle["observation_sha256"] != digest
+    ):
+        raise ValueError("Artifact bundle observation digest mismatch")
+    if bundle["current"] is not _verify_rows(observed):
+        raise ValueError("Invalid bundle currentness")
