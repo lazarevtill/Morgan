@@ -10,7 +10,7 @@ erasure. This design is specific to team memory, not a new control plane.
 ## Current behavior and evidence
 
 | Path | Current behavior | Implication |
-|---|---|---|
+| --- | --- | --- |
 | `/remember`, `/recall` and `as_of` | Corrections append immutable revisions. A current correction suppresses the earlier event in ranked recall; a historical cutoff can select it. | A correction is a semantic update, not a stop-disclosing decision. |
 | `/evidence` | Scoped exact evidence deliberately returns inactive versions, including text, hash and revision metadata. | Ordinary historical readers still see the earlier item. |
 | `TeamArtifact` and resolver | Publication validates current direct evidence. An existing derived artifact has its own stored text and revision family; the resolver reports non-current lineage and returns artifact and available direct source records. | A stale-lineage flag is not an access decision. Distill/handoff descendants need a separate withdrawal rule. |
@@ -170,3 +170,35 @@ Related contracts: [Team component boundary](team-memory-component-boundary.md),
 [Fact key and forget](0001-fact-key-and-forget-reach.md),
 [Import preview](import-preview.md). This design does not modify any existing
 memory behavior or introduce destructive operations.
+
+
+## Internal foundation (staged; no disclosure claim)
+
+`morgan_brain/team_withdrawal.py` is an isolated operator-private SQLite
+authority prototype. Explicit enrollment requires an independently selected
+genesis bound to deployment and space incarnation; opening an existing authority
+never initializes absent state. An exact reviewed receipt binds the opaque
+record id and preview digest. Each append verifies the complete scoped chain
+inside the write transaction and returns a **prospective** checkpoint. An
+ordinary verification requires the exact current generation and hash supplied
+from independently retained state, which this module neither stores nor reads.
+It does not establish operator identity, source existence or preview contents.
+
+An operator caller must independently retain the expected decision intent
+before writing and the new checkpoint before acknowledging or permitting reads.
+A crash after commit but before acknowledgement leaves ordinary verification
+against the old anchor refused. Only exact replay of the last decision and its
+exact predecessor can reconcile that uncertain append; a different receipt,
+different decision or older predecessor refuses. Recovery returns the same
+prospective anchor, not permission to disclose anything. If intent or independent
+state is absent, review and recover under the separate trusted operator contract
+instead of enrolling afresh. The entire chain is verified on every operation;
+evaluate its bounded performance before any serving integration.
+
+Synthetic tests cover exact replay, lost acknowledgement, scope/anchor
+mismatch, old authority restore, missing file, malformed receipt, a foreign
+SQLite database, and unchanged unrelated original content bytes. The prototype
+is not wired to the CLI, HTTP, model, storage or retrieval. The dependency
+backfill, pre-ranking gate, fact/lineage suppression, operator orchestration,
+independent anchor persistence, write/read fencing and restore interlocks remain
+mandatory, unimplemented release gates. No deletion or erasure occurs.
