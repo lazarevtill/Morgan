@@ -22,6 +22,10 @@ are explicitly synthetic. No company data, Slack connection, API credentials,
 chat completion or external service are used. The actual Morgan personal CLI,
 team CLI service (TCP loopback HTTP), SQLite, Git reads, retrieval and selective
 context preview code all execute; identities are randomized ephemeral fixtures.
+Git child processes use a controlled environment for fixture writes and exact
+source reads, not inherited repository paths or index overrides. A regression
+confirms a separate disposable caller repository's HEAD, index, config and
+sentinel remain unchanged and the fixture copies the intended pinned bytes.
 
 | Exercise | Observed result in both modes |
 | --- | --- |
@@ -130,10 +134,11 @@ Stop the reference server when done. The test requires genuine hybrid results
 in this explicit lane; falling back is a test failure, not silently counted as
 semantic success. Other approved 384-dimensional OpenAI-compatible loopback
 embedding models may run the same test, but their metrics are different runs.
-The demo rejects non-literal/non-loopback endpoints before starting its service. Only
-`http://127.0.0.1:PORT/v1` or `http://[::1]:PORT/v1` with a valid explicit port are accepted
-(no credentials, query or fragment). Choose a trusted local embedding process: this URL
-check does not establish the process's identity or govern its own network behavior.
+The demo rejects non-literal/non-loopback endpoints before starting its service.
+Only `http://127.0.0.1:PORT/v1` or `http://[::1]:PORT/v1` with a canonical
+decimal port (1–65535, no leading zeroes) are accepted (no credentials, query or
+fragment). Choose a trusted local embedding process: this URL check does not
+establish the process's identity or govern its own network behavior.
 The reference server is a benchmark adapter, not a production deployment.
 
 On the same exact integrated source tree, the following existing functional

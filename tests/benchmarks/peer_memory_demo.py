@@ -44,25 +44,85 @@ QUERIES = (
 )
 
 
+def _git_bytes(root: Path, *args: str) -> bytes:
+    # Explicit -C alone does not override inherited GIT_DIR/GIT_WORK_TREE or an index.
+    # Keep only controlled execution settings for both fixture writes and source reads.
+    env = {
+        "PATH": os.defpath,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_ALLOW_PROTOCOL": "",
+        "GIT_TERMINAL_PROMPT": "0",
+        "LC_ALL": "C",
+    }
+    return subprocess.check_output(
+        ["git", "--literal-pathspecs", "-C", str(root), *args], env=env, timeout=15
+    )
+
+
 def _git(root: Path, *args: str) -> str:
-    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+    return _git_bytes(root, *args).decode("utf-8").strip()
 
 
 def _handbook(root: Path) -> tuple[Path, str]:
     source = Path.cwd()
     root.mkdir()
-    _git(root, "init", "-q")
-    _git(root, "config", "user.name", "Synthetic fixture")
-    _git(root, "config", "user.email", "fixture@example.test")
+    _git(root, "init", "-q", "--template=")
+    _git(root, "config", "--local", "user.name", "Synthetic fixture")
+    _git(root, "config", "--local", "user.email", "fixture@example.test")
     for name in [*FILES, "LICENSE", "NOTICE"]:
         target = root / name
         target.parent.mkdir(exist_ok=True)
-        target.write_bytes(
-            subprocess.check_output(["git", "-C", str(source), "show", f"{SOURCE}:{name}"])
-        )
+        target.write_bytes(_git_bytes(source, "show", f"{SOURCE}:{name}"))
     _git(root, "add", ".")
     _git(root, "commit", "-qm", "Pinned Apache-2.0 source documents")
     return root, _git(root, "rev-parse", "HEAD")
+
+
+def test_handbook_fixture_ignores_caller_git_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A separate disposable caller repository deliberately lacks the pinned source commit.
+    source = Path.cwd()
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    _git(caller, "init", "-q", "--template=")
+    _git(caller, "config", "--local", "user.name", "Caller fixture")
+    _git(caller, "config", "--local", "user.email", "caller@example.test")
+    (caller / "sentinel").write_text("caller fixture only\n", encoding="utf-8")
+    _git(caller, "add", "sentinel")
+    _git(caller, "commit", "-qm", "Caller fixture")
+    git_dir = caller / ".git"
+    before = {name: (git_dir / name).read_bytes() for name in ("HEAD", "index", "config")}
+    caller_head = _git(caller, "rev-parse", "HEAD")
+    expected = {
+        name: _git_bytes(source, "show", f"{SOURCE}:{name}")
+        for name in [*FILES, "LICENSE", "NOTICE"]
+    }
+
+    for key, value in {
+        "GIT_DIR": str(git_dir),
+        "GIT_WORK_TREE": str(caller),
+        "GIT_INDEX_FILE": str(git_dir / "index"),
+        "GIT_CONFIG": str(git_dir / "config"),
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "user.name",
+        "GIT_CONFIG_VALUE_0": "Conflicting caller name",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    fixture, revision = _handbook(tmp_path / "handbook")
+    assert _git(fixture, "rev-parse", "--show-toplevel") == str(fixture.resolve())
+    assert _git(fixture, "config", "--local", "user.name") == "Synthetic fixture"
+    assert _git(fixture, "rev-parse", "HEAD") == revision
+    for name, content in expected.items():
+        assert (fixture / name).read_bytes() == content
+        assert _git_bytes(fixture, "show", f"{revision}:{name}") == content
+    assert _git(caller, "rev-parse", "HEAD") == caller_head
+    assert {name: (git_dir / name).read_bytes() for name in before} == before
+    assert (caller / "sentinel").read_text(encoding="utf-8") == "caller fixture only\n"
 
 
 def _personal(root: Path, *args: str) -> dict:
@@ -233,7 +293,7 @@ def _validated_endpoint(endpoint: str | None) -> str | None:
     """Only an explicitly configured literal loopback embedding URL for this demo."""
     if endpoint is None:
         return None
-    match = re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\]):([0-9]{1,5})/v1", endpoint)
+    match = re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})/v1", endpoint)
     if match is None or not 1 <= int(match.group(1)) <= 65535:
         raise ValueError("Peer demo requires literal loopback HTTP with explicit port and /v1")
     return endpoint
@@ -253,6 +313,8 @@ def test_peer_demo_accepts_literal_loopback(endpoint: str | None) -> None:
         "http://192.0.2.1:8000/v1",
         "http://127.0.0.1/v1",
         "http://127.0.0.1:0/v1",
+        "http://127.0.0.1:08000/v1",
+        "http://[::1]:00080/v1",
         "http://127.0.0.1:65536/v1",
         "http://127.0.0.1:8000/v1/",
         "http://127.0.0.1:8000/v1?x=1",
