@@ -202,7 +202,6 @@ backfill, pre-ranking gate, fact/lineage suppression, operator orchestration,
 independent anchor persistence, write/read fencing and restore interlocks remain
 mandatory, unimplemented release gates. No deletion or erasure occurs.
 
-
 ### Declared dependency foundation (staged)
 
 `morgan_brain/team_withdrawal_graph.py` implements a pure bounded preview over
@@ -232,3 +231,45 @@ history and fact, a bounded large synthetic declaration graph and invalid
 inputs; no source bytes, indexes, records or ordinary recall are modified.
 There is no migration/backfill, authorization or disclosure policy integration
 yet. The complete serving and restore gates above remain open.
+
+### Coherent source inventory preview (staged)
+
+`morgan_brain/team_withdrawal_inventory.py::inspect_policy` joins the two
+internal foundations for a **private metadata-only preview**. The caller
+supplies the independently retained scoped authority anchor. The adapter
+verifies it before consulting content storage and after reading the source
+snapshot; invalid proposed IDs are rejected ahead of content reads. It opens
+only an existing recorded active team incarnation, without reconstructing a
+missing registry or creating a database. Both registry binding and the actual
+database's identity inside its SQLite read transaction are checked against the
+anchor. It requires the current fully migrated source schema and the actual
+persisted revision and fact support columns; missing/future/incomplete state
+does not silently default. It reads total and scoped counts and raw event/fact
+rows from one SQLite snapshot via existing store readers, includes inactive and
+superseded records, and refuses foreign rows, unknown required links or a
+database over the conservative 64 MiB preview budget / 50,000 record bound.
+It returns only the anchor, counts, selected and affected IDs and declaration
+hashes; not source text or model output. Empty authority is explicit and still
+validates the inventory. A retained item absent from an older snapshot fails
+the preview closed rather than discarding its withdrawal.
+
+Real synthetic SQLite tests establish coherent counts after a concurrent new
+write (one consistent older snapshot, later preview observes the new row),
+stale/changed authority refusal, unrecognized scope/registry/schema and size
+refusal, original source file bytes unchanged, and older matching content
+restore missing a retained item refused. Tests disable any provider work during
+preview. The adapter neither proves that a preview remains current after it
+returns nor effects restore or authorization. SQLite read-only mode does not
+change source records; its normal WAL sidecar behavior remains as documented.
+
+The operator workflow, independently durable latest-anchor retention, source
+inventory enrollment/backfill and recovery, a production-scale streaming
+adapter, pre-ranking visibility and family/fact/lineage enforcement throughout
+all serving surfaces, provider dispatch and operation fencing, and restore
+interlocks remain unresolved. No ordinary recall/evidence, raw retry, artifact
+resolution, publication, command, model dispatch or live restore calls this
+adapter. A preview hash must not be used as a disclosure permit, even if all
+its tests pass. Older policy-retained content snapshots that lack required
+withdrawal identities deliberately block this preliminary preview; an eventual
+recovery implementation needs a retained dependency/identity ledger and
+reviewed reconciliation before serving. No partial response filter is enabled.

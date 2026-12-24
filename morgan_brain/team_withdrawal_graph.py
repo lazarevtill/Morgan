@@ -62,7 +62,7 @@ class WithdrawalClosure:
     preview_sha256: str
 
 
-def _ids(values: Sequence[str], limit: int) -> tuple[str, ...]:
+def validated_ids(values: Sequence[str], limit: int) -> tuple[str, ...]:
     if (
         not isinstance(values, (list, tuple))
         or len(values) > limit
@@ -101,7 +101,7 @@ def _artifact_sources(text: str) -> tuple[str, ...]:
         artifact = TeamArtifact.model_validate(decode(payload))
     except (ValueError, TypeError, RecursionError):
         raise WithdrawalConflict("Invalid artifact dependency declaration.") from None
-    return _ids(artifact.source_ids, 16)
+    return validated_ids(artifact.source_ids, 16)
 
 
 def _event_node(event: Memory, project: str) -> _Node:
@@ -115,7 +115,7 @@ def _event_node(event: Memory, project: str) -> _Node:
         # Episodic store does not persist support_event_ids; a projected fact
         # or unknown event lineage is not a complete raw source record.
         raise WithdrawalConflict("Unsupported or truncated event dependency declaration.")
-    parents = _ids(event.revises_event_ids, 8)
+    parents = validated_ids(event.revises_event_ids, 8)
     root = event.revision_root_id
     if parents:
         if not isinstance(root, str) or not _ID.fullmatch(root):
@@ -127,7 +127,7 @@ def _event_node(event: Memory, project: str) -> _Node:
 
 def _fact_node(fact: TemporalFact, project: str) -> _Node:
     _valid_row(fact, project)
-    support = _ids(fact.support_event_ids, 32)
+    support = validated_ids(fact.support_event_ids, 32)
     if not support and fact.source not in (MemorySource.USER_STATED, MemorySource.TOOL_OBSERVED):
         raise WithdrawalConflict("Fact support declaration unavailable.")
     successor = fact.superseded_by
@@ -265,14 +265,23 @@ def review_closure(
     inventory: DependencyInventory, requested_ids: Sequence[str]
 ) -> WithdrawalClosure:
     """Conservative declared closure over a caller-verified complete source snapshot."""
+    if not requested_ids:
+        raise WithdrawalConflict("Requested dependency record unavailable.")
+    return review_policy_inventory(inventory, requested_ids)
+
+
+def review_policy_inventory(
+    inventory: DependencyInventory, requested_ids: Sequence[str]
+) -> WithdrawalClosure:
+    """Validate complete inventory even when the retained authority has no decisions."""
     try:
         scope = WithdrawalScope.model_validate(inventory.scope)
     except ValidationError:
         raise WithdrawalConflict("Invalid inventory scope.") from None
     nodes = _inventory_nodes(inventory)
     graph = _graph(nodes)
-    requested = _ids(requested_ids, MAX_RECORDS)
-    if not requested or any(identity not in nodes for identity in requested):
+    requested = validated_ids(requested_ids, MAX_RECORDS)
+    if any(identity not in nodes for identity in requested):
         raise WithdrawalConflict("Requested dependency record unavailable.")
     affected = _affected(nodes, graph, requested)
     binding = [scope.model_dump(mode="json"), inventory.project]
