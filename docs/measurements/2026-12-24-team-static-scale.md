@@ -5,7 +5,7 @@ plus the roster/config change in this PR. Disposable synthetic identities and
 SQLite storage only, local cloud AMD EPYC, Python 3.12. No private dataset,
 external model, identity provider or shared account.
 
-## Measured
+## Historical measurements
 
 The integration test expands an already populated instance to 10,000 distinct
 static credentials, 2,048 configured spaces and 249,928 grant applications:
@@ -31,7 +31,20 @@ load test. The integration suite includes the reference parity test.
 
 The RSS is process high-water including test Python data, application and
 temporary database overhead; not per-agent allocation. These timings are
-single-run observations, not a throughput or tail-latency SLA.
+single-run observations, not a throughput or tail-latency SLA. The table records
+the earlier measurement run, not a claim that rerunning on any host yields
+those exact values. The reproduction below now emits every corresponding metric.
+
+### Reproduction check
+
+A fresh Linux/Python 3.12 synthetic check of the same implementation with
+the measurement-output changes below passed all three timed tests. It produced
+reload 678.0 ms, catalog total 1,400.5 ms, fresh instance 580.1 ms,
+CLI startup 774.3 ms, configuration 938,310 bytes, process peak 231,256 KiB,
+reference scan median/p95 518.30/1,032.73 µs, and indexed lookup median/p95
+3.19/65.02 µs. Configuration bytes can vary with the temporary storage path.
+The higher p95s illustrate host/run variation; neither run establishes a
+production latency bound.
 
 ## Invariants exercised
 
@@ -124,7 +137,31 @@ credential provisioning, rotation, and a storage/backup deployment review.
 
 ## Reproduce
 
-From the repository root in Morgan's development environment:
+From the repository root in Morgan's development environment, on Linux (where
+`ru_maxrss` is in KiB), run each timed test in a fresh process. The first
+command measures process high-water RSS for the large-roster test only, including
+pytest and application overhead. Its printed config size is the exact on-disk
+fixture size in bytes. The lookup test prints medians and nearest-rank p95
+(the 950th sorted observation of 1,000). Values vary with host and workload.
+
+```sh
+python - <<'PYTEST'
+import resource
+import pytest
+
+status = pytest.main([
+    "-q", "-s",
+    "tests/integration/test_team_enterprise_config.py::"
+    "test_enterprise_roster_reload_preserves_authorization_and_evidence",
+])
+print(f"peak_rss_kib={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}")
+raise SystemExit(status)
+PYTEST
+python -m pytest -q -s tests/integration/test_team_enterprise_config.py::test_cli_large_roster_restart_keeps_note
+python -m pytest -q -s tests/integration/test_team_enterprise_config.py::test_index_matches_reference_scan_at_large_roster
+```
+
+Full functional regressions (not isolated RSS measurements):
 
 ```sh
 python -m pytest -q -s tests/integration/test_team_enterprise_config.py

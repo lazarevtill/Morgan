@@ -162,7 +162,8 @@ async def test_enterprise_roster_reload_preserves_authorization_and_evidence(
         elapsed = (perf_counter() - started) * 1000
         print(
             f"roster={MAX_AGENTS} spaces={MAX_SPACES} "
-            f"reload_ms={reload_ms:.1f} catalog_total_ms={elapsed:.1f}"
+            f"reload_ms={reload_ms:.1f} catalog_total_ms={elapsed:.1f} "
+            f"config_bytes={cfg.stat().st_size}"
         )
         assert (await _evidence(api, env, [old, current])) == before
 
@@ -301,7 +302,11 @@ def test_index_matches_reference_scan_at_large_roster(tmp_path: Path) -> None:
         actual = service.principal(f"Bearer {candidate}")
         indexed.append((perf_counter() - started) * 1e6)
         assert actual == expected
-    print(f"scan_median_us={median(scans):.2f} indexed_median_us={median(indexed):.2f}")
+    # Nearest-rank p95 over exactly 1,000 samples (rank 950, one-based).
+    print(
+        f"scan_median_us={median(scans):.2f} scan_p95_us={sorted(scans)[949]:.2f} "
+        f"indexed_median_us={median(indexed):.2f} indexed_p95_us={sorted(indexed)[949]:.2f}"
+    )
     assert service.principal(f"Bearer {secrets.token_urlsafe(32)}") is None
 
 
