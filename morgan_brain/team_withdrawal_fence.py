@@ -1,13 +1,14 @@
 """Private local guarded exact read: not a team serving surface or delivery lease.
 
-No HTTP route, MCP tool, CLI, runtime configuration or normal memory path calls
-this module. It demonstrates one content read through MemoryGate on an authority-
-fenced, complete source snapshot; wider publication/restore/serving gates remain.
+The deliberately separate private exact-only ASGI experiment can call this module.
+No ordinary HTTP/MCP/CLI serving path invokes it. Wider publication, restore and
+transport fencing remain unimplemented.
 """
 
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -107,9 +108,13 @@ def _same_file(before: tuple[int, int], path: Path) -> None:
         raise WithdrawalConflict("Exact source changed during fenced read.")
 
 
-async def _one_source(
-    path: Path, request: LocalExactRead, selected: tuple[str, ...], state: WithdrawalState
-) -> EvidenceResult:
+async def _one_source[Rendered](
+    path: Path,
+    request: LocalExactRead,
+    selected: tuple[str, ...],
+    state: WithdrawalState,
+    render: Callable[[EvidenceResult], Rendered],
+) -> Rendered:
     with _open_source(path) as conn:
         before = conn.execute("PRAGMA data_version").fetchone()[0]
         with read_transaction(conn):
@@ -117,25 +122,27 @@ async def _one_source(
             hidden = _allowed(inventory, selected, state)
             result = await _materialize(conn, request, selected)
             _validate_result(result, selected, hidden, request.space)
+            rendered = render(result)
         # This connection-local counter changes on another connection's commit,
         # including writes/backup restoration in place. It cannot be a durable
         # restore generation or guard a later response serialization.
         if conn.execute("PRAGMA data_version").fetchone()[0] != before:
             raise WithdrawalConflict("Exact source changed during fenced read.")
-        return result
+        return rendered
 
 
-async def local_exact_read(
+async def local_exact_render[Rendered](
     storage: TeamStorage,
     request: LocalExactRead,
     authority: WithdrawalAuthority,
     expected: WithdrawalAnchor,
-) -> EvidenceResult:
-    """Read only in private local scope; never treat the result as an external permit.
+    render: Callable[[EvidenceResult], Rendered],
+) -> Rendered:
+    """Hold the local authority fence while a trusted caller renders exact evidence.
 
-    Holds the authority's writer fence across the actual source snapshot and
-    gate read. The caller must already be the trusted local operator. No model
-    or ordinary token is consulted. Refusal is all-or-nothing.
+    Rendering must be synchronous, with no network, provider or real async I/O.
+    Keep the source transaction through rendering and verify it again before
+    releasing the authority. This is not a response-transport lease.
     """
     selected = validated_ids(request.ids, 32)
     if not selected or (request.as_of is not None and request.as_of.utcoffset() is None):
@@ -145,10 +152,20 @@ async def local_exact_read(
             path = _verified_path(storage, request.space, expected)
             info = path.stat()
             before = (info.st_dev, info.st_ino)
-            result = await _one_source(path, request, selected, state)
+            rendered = await _one_source(path, request, selected, state, render)
             _same_file(before, _verified_path(storage, request.space, expected))
-            return result
+            return rendered
     except WithdrawalConflict:
         raise
     except (OSError, sqlite3.Error, ValidationError, ValueError, TypeError, RecursionError):
         raise WithdrawalConflict("Exact evidence unavailable.") from None
+
+
+async def local_exact_read(
+    storage: TeamStorage,
+    request: LocalExactRead,
+    authority: WithdrawalAuthority,
+    expected: WithdrawalAnchor,
+) -> EvidenceResult:
+    """Read only in private local scope; never treat the result as an external permit."""
+    return await local_exact_render(storage, request, authority, expected, lambda result: result)

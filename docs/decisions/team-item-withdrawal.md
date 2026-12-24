@@ -333,3 +333,40 @@ This stages a tested local exact-evidence boundary, not an integrated feature.
 No serving configuration is exposed; the release remains blocked by the full
 matrix above and the independent enrollment/retention, migration/backfill,
 performance and complete cross-surface acceptance gates.
+
+
+### Private authenticated exact-only ASGI experiment
+
+The separate internal `surfaces.team_private_exact.build_private_exact_app` is
+not the ordinary team service factory or a CLI/configuration option. A trusted local
+operator supplies a complete map of every configured space to an independent
+operator-private authority file outside the content directory and a separately
+retained expected scoped anchor. It has no enrollment/recovery fallback. Each
+request opens the authority anew, checks the ordinary token and read grant first,
+and uses the current anchored private exact fence. Missing, foreign, withdrawn,
+stale-authority, or incomplete evidence all receive a generic unavailability
+response; a mixed selection never returns a partial payload.
+
+The only registered route is exact evidence. Ranked recall, publication, handbook,
+catalog, and all other routes are absent: this mode must not call any provider,
+write content, or serve an accidental alternate disclosure route. The existing
+ordinary team app remains unchanged. Response bytes are constructed synchronously
+inside the authority and source read fences, and the source file and
+connection-local data version are checked again before admission. No transport
+I/O is awaited under those transactions. This improves the private read boundary,
+but is **not** a delivery lease; an admitted response could reach a client later.
+
+Synthetic two-space ASGI/SQLite regression exercises ordinary token/read-grant
+denial, exact original bytes from unrelated allowed records, withheld originals and
+declared derivatives, mixed/current/historical reads, missing and stale authority,
+absent write/recall routes, and quiescent restore of an actual older content backup
+without resetting authority. It verifies that those withheld IDs stay unavailable
+and the independent space remains readable.
+
+This prototype is deliberately not wire-enabled by the supported server. The
+operator must stop and drain all serving processes before authority changes,
+writes or restores, and must not run the legacy app against the protected
+deployment simultaneously. Shared admission/transport lease, operator enrollment
+and independently acknowledged authority retention, online restore/publication
+fences, ranked filtering, ordinary client integration, and performance/large-space
+validation remain release blockers. External copies are not recalled.
