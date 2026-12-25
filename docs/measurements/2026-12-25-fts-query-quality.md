@@ -242,7 +242,8 @@ directories below. The original full candidate working tree was not recorded
 as a commit at that initial run; the subsequent exact candidate was
 `02786b311e49902c38fb83fc699b71281916fb6c`, tree
 `31444e9c744dd1391009d90c63d3ee6b531de854`, based on
-`049a5df56f2eecd3fdfe8bb37d8375c961915605`. A fresh run in separate retained local checkouts matching those exact trees,
+`049a5df56f2eecd3fdfe8bb37d8375c961915605`. A fresh run in separate retained local checkouts
+matching those exact trees,
 with the same retained Python 3.12 development interpreter, used:
 
 ```sh
