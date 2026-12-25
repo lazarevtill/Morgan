@@ -109,6 +109,14 @@ verify_artifact_bundle(bundle, expected_sha256=anchor)
 The `morgan.artifact-full-observation.v2` response includes `source.namespace`,
 `source.observed_at`, `observation`, `observation_sha256`, `bundle_sha256`,
 `current_at_export`, `untrusted: true` and `execution_authorized: false`.
+The current observation metadata is also available without the Python SDK:
+use MCP `evidence(space, ids, portable_namespace=true)` or
+`morgan-team-client --space platform evidence ID --portable-namespace`.
+The option is explicit and cannot be combined with the historical `as_of`
+cutoff. The default exact-evidence response remains unchanged. These options
+use the same already-authorized evidence endpoint and do not grant transfer
+or execution authority.
+
 The portable reference is **(source.namespace, memory_id)**, not the local ID alone:
 independent deployments can produce identical local note IDs. The opaque namespace is a
 domain-separated SHA-256 of the server's existing deployment and space IDs, verified against
