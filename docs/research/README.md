@@ -16,6 +16,11 @@ making a new adoption decision.
 - [Memory sources](2026-11-06-personal-agent-memory/sources.json) and
   [runtime sources](2026-11-06-personal-agent-memory/sources-runtime.json): recorded source inventory.
 
+## Team-memory research — 2026-12-24
+
+- [Swarm evidence and acceptance plan](2026-12-24-shared-memory-swarm-evidence.md):
+  controlled evidence, explicit limits and the next matched workflow comparison.
+
 Current implementation is described by [architecture](../ARCHITECTURE.md) and the
 [decision index](../decisions/README.md). Morgan's own measurements are in the
 [evidence index](../measurements/README.md).
