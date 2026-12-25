@@ -311,7 +311,9 @@ def _run_action(client: TeamMemoryClient, args: argparse.Namespace) -> dict[str,
     if args.action == "decisions":
         return client.decisions(args.space, limit=args.limit)
     if args.action == "evidence":
-        return client.evidence(args.space, args.ids, as_of=args.as_of)
+        return client.evidence(
+            args.space, args.ids, as_of=args.as_of, portable_namespace=args.portable_namespace
+        )
     if args.action == "remember":
         return client.remember(
             args.space,
@@ -339,7 +341,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     remember.add_argument("--effective-at", metavar="ISO_TIME")
     evidence = actions.add_parser("evidence")
     evidence.add_argument("ids", nargs="+", metavar="MEMORY_ID")
-    evidence.add_argument("--as-of", metavar="ISO_TIME")
+    evidence_time = evidence.add_mutually_exclusive_group()
+    evidence_time.add_argument("--as-of", metavar="ISO_TIME")
+    evidence_time.add_argument(
+        "--portable-namespace",
+        action="store_true",
+        help="Include a verified namespace and server UTC cutoff for a current observation.",
+    )
     decisions = actions.add_parser("decisions")
     decisions.add_argument("--limit", type=int)
     recall = actions.add_parser("recall")
