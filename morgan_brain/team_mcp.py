@@ -49,11 +49,18 @@ class TeamToolError(RuntimeError):
     """What a client is told: never the server's own reply, which may hold stored text."""
 
 
-async def _ask(call: Callable[[], dict[str, object]]) -> dict[str, Any]:
+async def _ask(
+    call: Callable[[], dict[str, object]], *, portable_evidence: bool = False
+) -> dict[str, Any]:
     try:
         return await asyncio.to_thread(call)
     except TeamMemoryRequestError as exc:
         known = _MEANING.get(exc.status or 0)
+        if exc.status == 400 and portable_evidence:
+            known = (
+                "check the evidence IDs and omit as_of; an older server may not support "
+                "portable_namespace"
+            )
         raise TeamToolError(f"{exc} {known}." if known else str(exc)) from None
 
 
@@ -100,7 +107,8 @@ def build_server(client: TeamMemoryClient) -> FastMCP:
         qualifies exact IDs but is not permission to transfer the data.
         """
         found = await _ask(
-            lambda: client.evidence(space, ids, as_of=as_of, portable_namespace=portable_namespace)
+            lambda: client.evidence(space, ids, as_of=as_of, portable_namespace=portable_namespace),
+            portable_evidence=portable_namespace,
         )
         return {"untrusted": True, "notice": NOTICE, **found}
 

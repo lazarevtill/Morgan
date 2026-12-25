@@ -18,6 +18,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from morgan_brain import team_mcp
+from morgan_brain.surfaces import team_memory
 from morgan_brain.team_client import TeamMemoryClient
 
 DEMO = Path(__file__).resolve().parents[2] / "examples" / "team-memory" / "demo.py"
@@ -336,3 +337,52 @@ async def test_portable_evidence_opt_in_matches_sdk_and_cli(
     invalid = cli("--portable-namespace", "--as-of", "2026-01-01T00:00:00Z")
     assert invalid.returncode == 2
     assert not invalid.stdout
+
+
+async def test_portable_evidence_http_400_hint_is_scoped(
+    team: tuple[str, dict[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin, keys = team
+    sdk = TeamMemoryClient(origin, keys["local-demo"])
+    note = sdk.remember("platform", "Synthetic legacy note", request_id="legacy")
+    identity = str(note["memory_id"])
+    generic = (
+        "Team memory server returned HTTP 400. the server rejected the input: "
+        "check its size, times and any credential-like text."
+    )
+    hint = (
+        "Team memory server returned HTTP 400. check the evidence IDs and omit as_of; "
+        "an older server may not support portable_namespace."
+    )
+    async with connected(origin, MORGAN_TEAM_TOKEN=keys["local-demo"]) as session:
+        invalid = await refusal(
+            session, "evidence", space="platform", ids=["not valid"], portable_namespace=True
+        )
+        assert invalid.endswith(hint)
+        invalid = await refusal(session, "evidence", space="platform", ids=["not valid"])
+        assert invalid.endswith(generic)
+        invalid = await refusal(session, "recall", space="platform", query="")
+        assert invalid.endswith(generic)
+
+        original = team_memory._evidence_body
+
+        def old_evidence_body(data: Any) -> team_memory._Evidence:
+            # The legacy strict schema had only ids and as_of, rejecting extras with 400.
+            if isinstance(data, dict) and "portable_namespace" in data:
+                raise ValueError("synthetic private server validation detail")
+            return original(data)
+
+        monkeypatch.setattr(team_memory, "_evidence_body", old_evidence_body)
+        legacy = await call(session, "evidence", space="platform", ids=[identity])
+        assert legacy["records"][0]["text"] == "Synthetic legacy note"
+        refused = await refusal(
+            session, "evidence", space="platform", ids=[identity], portable_namespace=True
+        )
+        assert refused.endswith(hint)
+        assert "synthetic private server validation detail" not in refused
+
+    async with connected(origin, MORGAN_TEAM_TOKEN=keys["other-demo"]) as session:
+        denied = await refusal(
+            session, "evidence", space="platform", ids=[identity], portable_namespace=True
+        )
+        assert "no such permission" in denied and "portable_namespace" not in denied
