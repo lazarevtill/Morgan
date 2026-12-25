@@ -160,7 +160,7 @@ def _add_memory_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser
     _add_common(add_review_parser(sub))
 
     p_recall = sub.add_parser("recall", help="Search memory by meaning and by keyword.")
-    p_recall.add_argument("query", help="Search text.")
+    p_recall.add_argument("query", help="Focused search question, not the full agent prompt.")
     p_recall.add_argument("--top-k", type=int, default=8, help="Maximum results to return.")
     p_recall.add_argument("--effective-at", help="Timezone-aware ISO effective-time cutoff.")
     p_recall.add_argument(

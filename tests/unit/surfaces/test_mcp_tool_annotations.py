@@ -73,6 +73,12 @@ async def test_descriptions_say_when_to_use_a_tool_and_what_an_agent_must_know(s
         assert len(description) < 1300, name
     for name in ("recall", "evidence", "inspect_context", "facts"):
         assert "untrusted" in text[name].lower(), name
+    recall_description = " ".join(text["recall"].split())
+    assert (
+        "Pass a focused retrieval question, keeping names and exact identifiers."
+        in recall_description
+    )
+    assert "Omit unrelated agent instructions or chat history;" in recall_description
     assert "revises_event_ids=[OLD_ID]" in text["remember"]
     assert "Stores the exchange" in text["ask_morgan"]
     for field in ("section", "event_id", "start", "end", "quote", *SECTIONS):

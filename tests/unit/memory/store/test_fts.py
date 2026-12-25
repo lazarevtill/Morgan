@@ -48,3 +48,35 @@ def test_query_with_no_indexable_tokens_is_empty(tmp_path):
     idx = _idx(tmp_path)
     idx.add("a", "harbor", user_id="u")
     assert idx.search("!!! ???", user_id="u", top_k=5) == []
+
+
+def test_long_natural_query_preserves_terms_and_project_scope(tmp_path):
+    idx = _idx(tmp_path)
+    idx.add(
+        "a", "The release handbook names the violet lantern procedure.", user_id="u", project="a"
+    )
+    idx.add(
+        "b",
+        "Please refer to the relevant material in the release handbook.",
+        user_id="u",
+        project="a",
+    )
+    idx.add("other", "violet lantern procedure", user_id="u", project="b")
+    query = (
+        "Please review the relevant material in the release handbook and provide a clear summary "
+        "of the evidence, the relevant details, and what is known. "
+        'What is the "violet lantern" procedure?'
+    )
+    hits = idx.search(query, user_id="u", project="a", top_k=5)
+    assert "a" in hits
+    assert "other" not in hits
+
+
+def test_unicode61_recalls_accented_and_non_latin_terms(tmp_path):
+    idx = _idx(tmp_path)
+    idx.add("accent", "Le café est ouvert.", user_id="u")
+    idx.add("greek", "Το βιβλίο βρίσκεται στο ράφι.", user_id="u")
+    idx.add("cyrillic", "Папка содержит документ.", user_id="u")
+    assert idx.search("cafe", user_id="u", top_k=5) == ["accent"]
+    assert idx.search("βιβλίο", user_id="u", top_k=5) == ["greek"]
+    assert idx.search("документ", user_id="u", top_k=5) == ["cyrillic"]

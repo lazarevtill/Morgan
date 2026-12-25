@@ -32,6 +32,9 @@ Outside a repository the project is `personal`, and so is an MCP call that names
 
 - At the start of a task, recall what the task is about:
   `morgan recall "<topic>" --json` or `recall(query, project)`.
+- Pass a focused retrieval question with relevant names, dates and exact identifiers.
+  Do not paste unrelated agent instructions or chat history. For distinct topics, make
+  distinct recall calls in their appropriate contexts.
 - Before a design decision, and before working out something that may already be known.
 - `morgan facts --json` or `facts(project)` lists currently valid stored facts; inspect their source
   and support labels.
