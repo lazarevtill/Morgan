@@ -163,6 +163,11 @@ which belongs to which.
 `morgan recall QUERY --include-personal` searches the project and `personal`. Each result names
 its project.
 
+Use a focused retrieval question as `QUERY`, preserving names and exact identifiers. Do not
+use a whole system prompt or unrelated conversation history as the search string. Morgan
+does not automatically discard terms or rewrite the query. Separate unrelated topics into
+separate recall calls, preserving their intended scopes.
+
 ### JSON scope and recall status
 
 `remember` reports `project_defaulted: true` when no project was supplied and no repository was
