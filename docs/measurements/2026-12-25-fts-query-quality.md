@@ -222,3 +222,95 @@ non-regression is established.
 - Preserve the ability to benchmark a future opt-in latency/quality tradeoff
   behind an independently justified contract, but do not add that feature based
   on these data. The current default remains the reference.
+
+### Reproducing test validation
+
+The focused test selection, including the two added regression cases and MCP
+tool-description tests, is:
+
+```sh
+python -m pytest -q tests/unit/memory/store/test_fts.py \
+  tests/unit/surfaces/test_mcp_tool_annotations.py
+```
+
+The 15 tests also passed on a local checkout of the exact tree
+`5726cf58b8294f0c3280c801c059981f442f512b` associated with the published
+integrated candidate commit `26c0bd03a3e03a33f85e3fcba8826c8e4db14f21`.
+
+The retained initial broader-run logs and checkpoint identify the three suite
+directories below. The original full candidate working tree was not recorded
+as a commit at that initial run; the subsequent exact candidate was
+`02786b311e49902c38fb83fc699b71281916fb6c`, tree
+`31444e9c744dd1391009d90c63d3ee6b531de854`, based on
+`049a5df56f2eecd3fdfe8bb37d8375c961915605`. A fresh run in separate retained local checkouts matching those exact trees,
+with the same retained Python 3.12 development interpreter, used:
+
+```sh
+python -m pytest -q tests/unit/memory tests/unit/surfaces tests/memory_quality
+```
+
+| Run | Candidate passed / failed / skipped | Base passed / failed / skipped |
+| --- | --- | --- |
+| Initial retained logs | 881 / 34 / 3 | 879 / 34 / 3 |
+| Fresh run, exact old candidate and base | 883 / 32 / 3 | 881 / 32 / 3 |
+
+Both runs had identical failing-node sets between candidate and base. The two
+original temporary-directory project-detection tests passed in the fresh run;
+all 32 remaining failures were already present in the initial comparison.
+The fresh run did not disable tests. Neither comparison is a passing full
+suite or proof that these failures are harmless; the local proxy/optional
+dependency and provider mocks limit what can be concluded.
+
+Retained stdout/stderr log digests (SHA-256; logs include local paths and are
+not committed):
+
+| Run | Candidate | Base |
+| --- | --- | --- |
+| Initial | `d22b147be8f7bf759a7e796309faf91a5924338a2a31c4c0db4f1d04cdf7a0f0` | `f352c22b8ef62ac711635d1607dee5cdc7554f9122797215e0cf1628925d3768` |
+| Fresh | `29a686a5e06f4012b761b3e1354e13469f7a1002a8e3e16a7d3634cd5961f8ae` | `2431b9cfdbd02c2164a0496ded6053dc525dbb8d0de6840f15f83b649cc7cfae` |
+
+The sanitized initial failing-node list follows (repository-relative test IDs
+only). Hashing its lexically sorted UTF-8 IDs, one per line with a final newline,
+gives `0057c1e5ff7d3a223499f4e6d580ca9a8842c99e1d610efb118b5e898605b3ce`
+for both initial runs, and
+`eac3dabe47bbd078522455b8b8f14d7792f68e0b853a473ddb4a56e5ba4846d4`
+for both fresh runs after removing just
+`test_outside_a_repository_detect_project_returns_none` and
+`test_a_checkout_outside_any_repository_is_none`.
+
+```text
+tests/unit/memory/store/test_projects_table.py::test_consolidate_all_projects_skips_a_project_with_consolidate_disabled
+tests/unit/memory/test_checked_embedder.py::test_a_server_that_reorders_its_answers_still_passes_the_check
+tests/unit/memory/test_personal_project.py::test_outside_a_repository_detect_project_returns_none
+tests/unit/surfaces/test_classification.py::test_a_checkout_outside_any_repository_is_none
+tests/unit/surfaces/test_doctor.py::test_a_chat_server_that_is_down_does_not_hide_working_embeddings
+tests/unit/surfaces/test_doctor.py::test_an_embedding_server_that_is_down_is_reported_while_chat_answers
+tests/unit/surfaces/test_doctor.py::test_embeddings_are_probed_on_the_chat_server_when_they_fall_back_to_it
+tests/unit/surfaces/test_doctor_data_flow.py::test_no_key_appears_in_the_report_or_its_rendering
+tests/unit/surfaces/test_doctor_embedding_space.py::test_a_fingerprint_the_model_still_answers_matches
+tests/unit/surfaces/test_doctor_embedding_space.py::test_a_model_of_another_width_is_a_mismatch_by_width
+tests/unit/surfaces/test_doctor_embedding_space.py::test_a_same_width_model_that_answers_differently_is_a_mismatch
+tests/unit/surfaces/test_doctor_refused.py::test_a_200_that_is_not_json_is_refused_naming_the_endpoint
+tests/unit/surfaces/test_doctor_refused.py::test_a_200_with_too_few_vectors_is_refused_naming_the_endpoint
+tests/unit/surfaces/test_doctor_refused.py::test_a_401_from_the_chat_host_serving_embeddings_names_the_chat_key
+tests/unit/surfaces/test_doctor_refused.py::test_a_401_is_refused_and_names_the_key_the_request_carried
+tests/unit/surfaces/test_doctor_refused.py::test_a_404_is_refused_and_names_the_endpoint_setting
+tests/unit/surfaces/test_doctor_refused.py::test_a_501_on_the_embedding_probe_is_refused
+tests/unit/surfaces/test_doctor_refused.py::test_a_chat_endpoint_on_the_wrong_path_is_refused_by_its_own_setting
+tests/unit/surfaces/test_doctor_refused.py::test_a_slow_200_is_still_slow
+tests/unit/surfaces/test_doctor_refused.py::test_an_answer_a_retry_may_mend_is_slow_not_unreachable[429]
+tests/unit/surfaces/test_doctor_refused.py::test_an_answer_a_retry_may_mend_is_slow_not_unreachable[503]
+tests/unit/surfaces/test_doctor_slow_endpoint.py::test_a_host_that_misses_the_timeout_names_the_setting
+tests/unit/surfaces/test_doctor_slow_endpoint.py::test_a_slow_answer_prints_its_seconds_beside_the_setting_it_crossed
+tests/unit/surfaces/test_doctor_slow_endpoint.py::test_a_slow_host_is_slow_not_unreachable
+tests/unit/surfaces/test_doctor_vectors.py::test_a_clean_sample_reports_its_minimum
+tests/unit/surfaces/test_doctor_vectors.py::test_a_failed_sample_read_is_reported_as_what_it_was
+tests/unit/surfaces/test_doctor_vectors.py::test_a_nan_comparison_between_clients_counts_as_a_disagreement
+tests/unit/surfaces/test_doctor_vectors.py::test_a_zero_or_non_finite_vector_is_reported_failing_not_raised
+tests/unit/surfaces/test_doctor_vectors.py::test_one_wrong_row_is_named
+tests/unit/surfaces/test_doctor_vectors.py::test_the_audit_is_skipped_when_the_embedding_host_refused
+tests/unit/surfaces/test_doctor_vectors.py::test_the_stderr_notice_appears_and_stdout_stays_pure_json
+tests/unit/surfaces/test_doctor_vectors.py::test_two_clients_name_the_one_that_disagreed
+tests/unit/surfaces/test_doctor_vectors.py::test_vectors_writes_nothing
+tests/unit/surfaces/test_strict_surface.py::test_app_provider_constructor_failure_closes_memory_connection
+```
