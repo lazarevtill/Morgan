@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -68,6 +69,7 @@ async def test_colleague_handoff_scope_lineage_and_revision(tmp_path: Path) -> N
             assert sha256(old["text"].encode()).hexdigest() == old["content_sha256"]
             assert datetime.fromisoformat(observed["observed_at"]).utcoffset() == timedelta(0)
             sdk_observed = a.evidence("platform", [first], portable_namespace=True)
+            assert re.fullmatch(r"[0-9a-f]{64}", observed["namespace"]) is not None
             assert observed["namespace"] == sdk_observed["namespace"]
             assert observed["records"] == sdk_observed["records"]
             foreign = await call(b, "evidence", space="platform", ids=[private, "nonexistent-id"])
