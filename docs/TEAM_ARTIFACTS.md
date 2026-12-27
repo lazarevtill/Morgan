@@ -183,6 +183,42 @@ Unknown or duplicate selection IDs and incomplete full graphs are refused. A wit
 reference is not missing evidence, and the preview cannot reconstruct its bytes. As with full
 observations, callers must bound JSON input before parsing and reject duplicate object keys.
 
+### Revalidate a retained private selection
+
+Before relying on a previously retained current preview, a consumer can ask the
+same authorized source for the same root and selection again:
+
+```python
+from morgan_brain.team_context import revalidate_context_preview
+
+fresh = revalidate_context_preview(
+    client, "platform", selected,
+    expected_sha256=trusted_preview_sha256,
+    expected_namespace=trusted_namespace,
+)
+```
+
+The helper verifies the separately trusted old anchors before reading, refuses
+an originally historical preview, and obtains a fresh complete source
+observation through the caller's existing read grant. An agent credential is
+not proof of a human identity, and a preview grants no access to another space.
+The root, namespace,
+ordered reference identities, disclosure and revision states, and included
+exact bytes and digests must match; all references must still be active. An
+older observation cutoff is refused. Missing or denied reads and changed
+selections fail rather than substituting a newer revision. The original
+preview is unchanged. Fresh observation and full/preview digests are not
+required to equal the old ones; retain the fresh anchors separately.
+
+This is a read-time check of the selected content and declared reference
+identities, not a proof of unchanged withheld bytes or graph edges omitted
+from the old preview. It does not authorize a recipient, transfer, import,
+write, operation execution or delivery. The source can change, or a grant can
+be revoked, after the observed cutoff. It is not an independent durable
+rollback or item-withdrawal interlock; those require separate policy and
+serving/restore enforcement. Do not use it to claim continuing authorization
+or to recall already disclosed copies.
+
 **Actual human transfer remains a separate authorization boundary.** Even the root's
 text can contain sensitive derived content or private references, and minimal reference
 IDs or lifecycle states may themselves be sensitive. Do not send this preview to a

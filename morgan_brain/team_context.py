@@ -221,3 +221,45 @@ def verify_context_preview(
         or not compare_digest(digest, expected_sha256)
     ):
         raise ValueError("Context preview digest mismatch")
+
+
+def revalidate_context_preview(
+    client: TeamMemoryClient,
+    space: str,
+    preview: object,
+    *,
+    expected_sha256: str,
+    expected_namespace: str,
+) -> dict[str, object]:
+    """Reread the same private selection at its authorized source, never transfer it.
+
+    Reject stale or changed context rather than substituting newer revisions. The caller
+    retains fresh anchors separately; a successful observation is not a delivery or access
+    lease, nor proof of the withheld bytes that the original preview did not contain.
+    """
+    verify_context_preview(
+        preview, expected_sha256=expected_sha256, expected_namespace=expected_namespace
+    )
+    original = ContextPreview.model_validate(preview)
+    if not original.current_at_export:
+        raise ValueError("Context preview was not current")
+    result = preview_artifact_context(
+        client,
+        space,
+        original.root_id,
+        selected_ids=[item.memory_id for item in original.included[1:]],
+    )
+    fresh = ContextPreview.model_validate(result)
+    verify_context_preview(
+        result, expected_sha256=fresh.preview_sha256, expected_namespace=expected_namespace
+    )
+    if (
+        not fresh.current_at_export
+        or fresh.root_id != original.root_id
+        or fresh.references != original.references
+        or fresh.included != original.included
+        or datetime.fromisoformat(fresh.source.observed_at)
+        < datetime.fromisoformat(original.source.observed_at)
+    ):
+        raise ValueError("Context preview no longer matches current evidence")
+    return result
