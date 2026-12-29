@@ -288,7 +288,11 @@ async def resolve_closure(
             > config.max_input_bytes
         ):
             return EvidenceClosure(
-                list(records.values()), [], reads, fetched, "evidence_incomplete"
+                list(records.values()),
+                [],
+                reads,
+                fetched,
+                _closure_byte_refusal(candidates, records, effective_at, missing=missing),
             )
         pending = list(
             dict.fromkeys(
@@ -309,6 +313,34 @@ async def resolve_closure(
         fetched,
         None,
     )
+
+
+def _closure_byte_refusal(
+    candidates: list[Memory],
+    records: dict[str, Memory],
+    effective_at: datetime | None,
+    *,
+    missing: bool,
+) -> str:
+    """Only diagnose a pure budget refusal using the bounded evidence already read.
+
+    Do not fetch further support after exceeding the byte ceiling. An unresolved
+    frontier or rejected group makes evidence availability uncertain independently
+    of the budget; raising the budget may not solve that problem.
+    """
+    if missing or any(
+        record.revision_truncated or record.revision_state == "conflicted"
+        for record in records.values()
+    ):
+        return "evidence_incomplete"
+    if any(
+        identity not in records
+        for record in records.values()
+        for identity in [*record.support_event_ids, *record.eligible_leaf_ids]
+    ):
+        return "evidence_incomplete"
+    groups = _evidence_groups(candidates, records, effective_at)
+    return "input_budget_exceeded" if len(groups) == len(candidates) else "evidence_incomplete"
 
 
 def _evidence_groups(
@@ -372,9 +404,14 @@ async def pack_context(
 ) -> PackedContext:
     by_id = {record.id: record for record in closure.records}
     groups = list(closure.groups)
+    if not groups:
+        raise StrictContextError("evidence_incomplete")
     kept_history = list(history)
     calls = 1
-    while calls < config.max_counter_calls:
+    # If budget pressure removes every previously eligible evidence group, it is a
+    # budget refusal, not absence of evidence. Never count or generate a bare request
+    # after the last complete group has been removed.
+    while groups and calls < config.max_counter_calls:
         selected = [
             by_id[identity]
             for identity in dict.fromkeys(identity for group in groups for identity in group)
@@ -383,10 +420,8 @@ async def pack_context(
         if serialized_request_bytes(messages, counter.request) > config.max_input_bytes:
             if kept_history:
                 kept_history = []
-            elif groups:
-                groups = groups[: len(groups) // 2]
             else:
-                raise StrictContextError("input_budget_exceeded")
+                groups = groups[: len(groups) // 2]
             continue
         count = await count_request(
             counter.backend, messages, counter.request, counter.base_count.template_id
@@ -397,10 +432,8 @@ async def pack_context(
         # Drop history together, then complete evidence groups; recount the full request.
         if kept_history:
             kept_history = []
-        elif groups:
-            groups = groups[: len(groups) // 2]
         else:
-            break
+            groups = groups[: len(groups) // 2]
     raise StrictContextError("input_budget_exceeded")
 
 

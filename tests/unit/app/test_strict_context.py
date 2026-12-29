@@ -28,7 +28,7 @@ from morgan_brain.memory.errors import EvidenceChanged
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.memory.store.history import SessionHistoryStore
-from morgan_brain.models import Memory, Message, Role, TemporalFact
+from morgan_brain.models import Memory, MemoryStatus, Message, Role, TemporalFact
 from morgan_brain.providers.context import RequestCount, request_fingerprint
 from morgan_brain.providers.wire import ChatResult, ProviderRefused, ProviderUnreachable, Usage
 
@@ -234,15 +234,14 @@ async def test_whole_request_budget_at_limit_and_one_below_never_splits_group():
     )
     assert {record.id for record in packed.records} == {"source", "fact"}
     assert packed.count.input_tokens + 39 == exact.total_tokens
-    under = await pack_context(
-        closure,
-        counter=CountedRequest(backend, request, base),
-        history=[],
-        text="Tea?",
-        config=replace(exact, total_tokens=exact.total_tokens - 1),
-    )
-    assert under.records == []
-    assert under.count.input_tokens + 39 <= exact.total_tokens - 1
+    with pytest.raises(StrictContextError, match="input_budget_exceeded"):
+        await pack_context(
+            closure,
+            counter=CountedRequest(backend, request, base),
+            history=[],
+            text="Tea?",
+            config=replace(exact, total_tokens=exact.total_tokens - 1),
+        )
 
 
 @pytest.mark.parametrize("content", ["User prefers tea", "Пользователь предпочитает чай"])
@@ -782,3 +781,159 @@ async def test_strict_surface_contract_citations_resolve_after_restart(tmp_path,
 def test_strict_config_refuses_noninteger_scalar_limits(field, value):
     with pytest.raises(ValueError):
         StrictContextConfig(**{field: value})
+
+
+@pytest.mark.parametrize(
+    "case,reason,count_calls",
+    [
+        ("empty", "evidence_incomplete", 1),
+        ("bytes", "input_budget_exceeded", 1),
+        ("tokens", "input_budget_exceeded", 2),
+    ],
+)
+async def test_strict_no_evidence_distinct_from_budget_exceeded(case, reason, count_calls):
+    conn = open_db(":memory:")
+    backend = FakeExactBackend()
+    config = StrictContextConfig(
+        total_tokens=3000 if case == "tokens" else 10000,
+        max_input_bytes=4000 if case == "bytes" else 20000,
+    )
+    gate, _, chat = stack(conn, backend, config=config)
+    try:
+        if case != "empty":
+            await source(gate, content="Tea? " + "чай " * 1000)
+        before = conn.serialize()
+        with pytest.raises(StrictContextError) as caught:
+            await chat.ask_evidence(TurnRequest(user_id="owner", project="personal", text="Tea?"))
+        assert caught.value.reason == reason
+        assert not backend.generated
+        assert conn.serialize() == before
+        assert len(backend.counted) == count_calls  # no extra bare request after group removal
+    finally:
+        conn.close()
+
+
+async def test_oversized_metadata_bytes_distinct_from_no_evidence():
+    backend = FakeExactBackend()
+    config = StrictContextConfig(total_tokens=10000, max_input_bytes=4000)
+    request = strict_request("fake", config)
+    records = [
+        Memory(
+            id="source",
+            user_id="owner",
+            content="Tea",
+            source="user_stated",
+            cwd="я" * 4000,
+        )
+    ]
+    closure = EvidenceClosure(records, [["source"]], 1, ["source"], None)
+    base = await count_request(backend, render_messages([], [], "Tea?"), request)
+    with pytest.raises(StrictContextError, match="input_budget_exceeded"):
+        await pack_context(
+            closure,
+            counter=CountedRequest(backend, request, base),
+            history=[],
+            text="Tea?",
+            config=config,
+        )
+    assert len(backend.counted) == 1
+
+
+async def test_budget_can_keep_whole_first_group_and_drop_later_group():
+    backend = FakeExactBackend()
+    config = StrictContextConfig(total_tokens=10000, output_tokens=32, safety_tokens=7)
+    request = strict_request("fake", config)
+    records = [
+        Memory(id="source", user_id="owner", content="Tea", source="user_stated"),
+        Memory(id="large", user_id="owner", content="x" * 9000, source="user_stated"),
+    ]
+    closure = EvidenceClosure(records, [["source"], ["large"]], 1, ["source", "large"], None)
+    base = await count_request(backend, render_messages([], [], "Tea?"), request)
+    packed = await pack_context(
+        closure,
+        counter=CountedRequest(backend, request, base),
+        history=[],
+        text="Tea?",
+        config=config,
+    )
+    assert packed.records == records[:1]
+    assert packed.count.input_tokens + 39 <= config.total_tokens
+
+
+@pytest.mark.parametrize(
+    "case,expected_reads",
+    [
+        ("missing_same_fetch", 1),
+        ("missing_previous_fetch", 2),
+        ("truncated", 1),
+        ("conflicted", 1),
+        ("unfetched_support", 1),
+        ("ineligible_support", 2),
+        ("complete_eligible_support", 2),
+    ],
+)
+async def test_oversize_closure_preserves_evidence_ambiguity_without_extra_reads(
+    case, expected_reads
+):
+    from morgan_brain.memory.gate import EvidenceResult
+
+    # An exact-evidence reader fixture models already observed closure state. The
+    # test catches the reason independently of provider, embedding, and ranking.
+    large = "чай " * 1000
+    primary = Memory(id="root", user_id="owner", content="Tea", source="user_stated")
+    support = Memory(id="support", user_id="owner", content=large, source="user_stated")
+    candidates = [primary]
+    stored = {"root": primary}
+    if case == "missing_same_fetch":
+        primary.content = large
+        candidates.append(
+            Memory(id="missing", user_id="owner", content="Tea", source="user_stated")
+        )
+    elif case == "missing_previous_fetch":
+        primary.support_event_ids = ["support"]
+        candidates.append(
+            Memory(id="missing", user_id="owner", content="Tea", source="user_stated")
+        )
+        stored["support"] = support
+    elif case == "truncated":
+        primary.content = large
+        primary.revision_truncated = True
+    elif case == "conflicted":
+        primary.content = large
+        primary.revision_state = "conflicted"
+    elif case == "unfetched_support":
+        primary.content = large
+        primary.support_event_ids = ["support"]
+        stored["support"] = support
+    else:
+        primary.support_event_ids = ["support"]
+        if case == "ineligible_support":
+            support.status = MemoryStatus.QUARANTINED
+        stored["support"] = support
+
+    class Reader:
+        reads = 0
+
+        async def evidence(self, *, user_id, project, evidence_ids, effective_at):
+            self.reads += 1
+            return EvidenceResult(
+                user_id=user_id,
+                project=project,
+                requested_ids=evidence_ids,
+                records=[stored[i] for i in evidence_ids if i in stored],
+                missing_ids=[i for i in evidence_ids if i not in stored],
+            )
+
+    reader = Reader()
+    closure = await resolve_closure(
+        reader,
+        scope=EvidenceScope("owner", "personal"),
+        candidates=candidates,
+        config=StrictContextConfig(max_input_bytes=4000),
+        effective_at=NOW,
+    )
+    assert closure.groups == []
+    assert reader.reads == closure.reads == expected_reads
+    assert closure.abstention_reason == (
+        "input_budget_exceeded" if case == "complete_eligible_support" else "evidence_incomplete"
+    )
