@@ -1,9 +1,11 @@
-"""Internal, read-only declared dependency audit over one coherent team DB snapshot.
+"""Internal declared dependency audit over one coherent team DB snapshot.
 
 The local trusted caller specifies the exact deployment and space incarnation.
 This is private operator metadata only, not an access authorization, withdrawal
 decision, retained authority, transport lease or restore fence. No ordinary
-serving gate, provider, command or model uses this module.
+serving gate, provider, command or model uses this module. The separate private
+reservation path opens an existing database read-write only to reserve SQLite
+writers; it does not modify source content.
 """
 
 from __future__ import annotations
@@ -13,8 +15,8 @@ import math
 import os
 import sqlite3
 import stat
-from collections.abc import Iterator, Sequence
-from contextlib import closing, contextmanager
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -587,3 +589,69 @@ async def revalidate_withdrawal_source(
     if current != reviewed:
         raise WithdrawalConflict("Reviewed source observation changed.")
     return current
+
+
+@contextmanager
+def _open_reserved_source(path: Path) -> Iterator[sqlite3.Connection]:
+    # Do not open a source with a known rollback journal read-write: SQLite
+    # could otherwise try to recover it rather than only reserve it.
+    TeamStorage.verify_files(path)
+    _physical_budget(path)
+    if os.path.lexists(path.with_name(path.name + "-journal")):
+        raise WithdrawalConflict("Source rollback journal requires operator reconciliation.")
+    with closing(
+        sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=0.1)
+    ) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA trusted_schema=OFF")
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_SOURCE_ROW_BYTES)
+        # Acquire reservation before reading rows, then forbid source writes
+        # through this private connection as well.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute("PRAGMA query_only=ON")
+            if conn.execute("PRAGMA query_only").fetchone()[0] != 1:
+                raise WithdrawalConflict("Source reservation is not query-only.")
+            yield conn
+        finally:
+            conn.rollback()
+
+
+@asynccontextmanager
+async def _reserved_source(
+    storage: TeamStorage,
+    space: str,
+    expected: WithdrawalScope,
+    *,
+    requested: Sequence[str],
+) -> AsyncIterator[tuple[SourceObservation, tuple[int, int]]]:
+    """Private cooperative SQLite writer reservation, never a service or restore fence.
+
+    Open an existing source only, refuse known rollback journals, and do not set
+    journal mode or write source content. SQLite may manage WAL sidecars. The
+    caller must prove offline stop/drain independently; only SQLite writers on
+    this same file are serialized here.
+    """
+    selected = validated_ids(requested, MAX_RECORDS)
+    if not selected:
+        raise WithdrawalConflict("Requested dependency record unavailable.")
+    try:
+        scope = WithdrawalScope.model_validate(expected)
+        path = _verified_path(storage, space, scope)
+        before = path.stat()
+        with _open_reserved_source(path) as conn:
+            # No external I/O awaits while reserved; these store reads are
+            # SQLite-only, and the coordinator's other operations are synchronous.
+            inventory = await _inventory(conn, space, scope, exact_source=True)
+            closure = review_closure(inventory, selected)
+            reviewed = SourceObservation(closure, _content_digest(conn, inventory, closure))
+            _recheck_identity(storage, space, scope, before)
+            yield reviewed, (before.st_dev, before.st_ino)
+            # A restore can still replace the pathname. Do not return success
+            # if the check detects this, even after the other store's durable
+            # operation; that state requires reconciliation.
+            _recheck_identity(storage, space, scope, before)
+    except WithdrawalConflict:
+        raise
+    except (OSError, sqlite3.Error, ValidationError, ValueError, TypeError, RecursionError):
+        raise WithdrawalConflict("Source reservation unavailable or invalid.") from None
