@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import stat
 from collections.abc import AsyncIterator
@@ -623,4 +624,125 @@ async def test_source_observation_refuses_malformed_sql_scalar(team: Fixture):
     team.conn.execute("UPDATE memories SET client=? WHERE id=?", (b"bytes client", "source"))
     team.conn.commit()
     with pytest.raises(WithdrawalConflict, match="Invalid affected source value"):
+        await observe(team, "source")
+
+
+async def test_source_observation_refuses_multiple_sub_limit_fields_before_loader(
+    team: Fixture, monkeypatch: pytest.MonkeyPatch
+):
+    # Actual regression: SQLite accepts each 3 MiB field under its 4 MiB limit,
+    # while the aggregate exceeds the stated per-row budget.
+    team.conn.execute(
+        "UPDATE memories SET content=?,client=? WHERE id=?",
+        ("a" * (3 * 1024 * 1024), "b" * (3 * 1024 * 1024), "source"),
+    )
+    team.conn.commit()
+
+    def must_not_read(*args: object) -> list[Memory]:
+        raise AssertionError("Over-budget aggregate must not reach source loader")
+
+    monkeypatch.setattr(adapter, "_events", must_not_read)
+    with pytest.raises(WithdrawalConflict, match="row byte budget"):
+        await observe(team, "source")
+
+
+async def test_source_observation_checks_unrelated_event_and_fact_rows(
+    team: Fixture, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(adapter, "MAX_SOURCE_ROW_BYTES", 8192)
+    # This unrelated row is needed to establish complete declarations, even
+    # though its raw content would not appear in the affected digest.
+    for update, restore in (
+        (
+            (
+                "UPDATE memories SET content=?,client=? WHERE id=?",
+                ("x" * 5000, "y" * 5000, "unrelated"),
+            ),
+            (
+                "UPDATE memories SET content=?,client=? WHERE id=?",
+                ("Fictional planning note", "", "unrelated"),
+            ),
+        ),
+        (
+            ("UPDATE facts SET subject=?,object=? WHERE id=?", ("x" * 5000, "y" * 5000, "fact")),
+            ("UPDATE facts SET subject=?,object=? WHERE id=?", ("fictional", "ready", "fact")),
+        ),
+    ):
+        team.conn.execute(*update)
+        team.conn.commit()
+
+        def must_not_read(*args: object) -> list[Memory]:
+            raise AssertionError("Over-budget source scope must not reach any loader")
+
+        with monkeypatch.context() as m:
+            m.setattr(adapter, "_events", must_not_read)
+            with pytest.raises(WithdrawalConflict, match="row byte budget"):
+                await observe(team, "source")
+        team.conn.execute(*restore)
+        team.conn.commit()
+    assert await observe(team, "source")
+
+
+async def test_source_observation_bounds_utf8_bytes_with_embedded_nulls(
+    team: Fixture, monkeypatch: pytest.MonkeyPatch
+):
+    cap = 8192
+    monkeypatch.setattr(adapter, "MAX_SOURCE_ROW_BYTES", cap)
+    # Compute all existing non-payload scalar bytes independently. SQLite's
+    # canonical text conversion of the two numeric fields is explicit.
+    row = dict(team.conn.execute("SELECT * FROM memories WHERE id='source'").fetchone())
+    ordinary = sum(
+        len(v.encode("utf-8"))
+        for key, v in row.items()
+        if key not in {"content", "client", "importance", "instruction_like"} and isinstance(v, str)
+    )
+    numeric = team.conn.execute(
+        "SELECT length(CAST(importance AS BLOB))+length(CAST(instruction_like AS BLOB)) "
+        "FROM memories WHERE id='source'"
+    ).fetchone()[0]
+    content = "é\0" * 1000
+    # Keep 64 bytes below the explicit byte sum limit; SQLite implementation
+    # overhead may legitimately impose an even more conservative bound.
+    client = "z" * (cap - ordinary - numeric - len(content.encode("utf-8")) - 64)
+    team.conn.execute(
+        "UPDATE memories SET content=?,client=? WHERE id=?", (content, client, "source")
+    )
+    team.conn.commit()
+    assert await observe(team, "source")
+    team.conn.execute("UPDATE memories SET client=? WHERE id=?", (client + "z" * 65, "source"))
+    team.conn.commit()
+    with pytest.raises(WithdrawalConflict, match="row byte budget"):
+        await observe(team, "source")
+
+
+def test_source_row_bound_covers_all_exact_schema_columns():
+    for query, fields in (
+        (adapter._EVENT_OVERSIZE, adapter._EVENT_FIELDS),
+        (adapter._FACT_OVERSIZE, adapter._FACT_FIELDS),
+    ):
+        columns = re.findall(r"CAST\((\w+) AS BLOB\)", query)
+        assert len(columns) == len(fields) and set(columns) == set(fields)
+        assert query.count("LIMIT 1") == 1
+
+
+def test_source_row_bound_refuses_non_utf8_database():
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("PRAGMA encoding='UTF-16le'")
+        conn.execute("CREATE TABLE fixture (value TEXT)")
+        assert conn.execute("PRAGMA encoding").fetchone()[0] == "UTF-16le"
+        with pytest.raises(WithdrawalConflict, match="encoding"):
+            adapter._source_row_budget(conn)
+
+
+async def test_source_row_bound_checks_scope_before_scanning_content(
+    team: Fixture, monkeypatch: pytest.MonkeyPatch
+):
+    team.conn.execute("UPDATE memories SET project=? WHERE id=?", ("foreign", "unrelated"))
+    team.conn.commit()
+
+    def must_not_scan(*args: object) -> None:
+        raise AssertionError("Foreign rows must refuse before byte-size scan")
+
+    monkeypatch.setattr(adapter, "_source_row_budget", must_not_scan)
+    with pytest.raises(WithdrawalConflict, match="foreign source scope"):
         await observe(team, "source")

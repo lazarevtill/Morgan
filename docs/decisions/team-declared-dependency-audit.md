@@ -92,12 +92,22 @@ any changed complete declaration graph invalidates the bound preview.
 A later source schema must be explicitly reviewed before this encoding is
 extended.
 
-The existing physical/page/record/column limits still apply, and SQLite's
-length limit of 4 MiB applies before materializing a source row. Canonical
-framed input to the hash is capped at 64 MiB. Invalid stored SQL scalar types,
-missing/duplicate affected rows, unsupported columns, nonfinite numeric
-values and exceeded budgets refuse rather than return partial identity.
-These budgets do not measure exact Python or SQLite memory usage.
+The existing physical/page/record/column limits still apply. The source
+database must use UTF-8 encoding. Before loading any event or fact into the
+domain decoder, after scope and schema validation, fixed SQL queries check
+every row in the complete scope. Each row may contain at most 4 MiB of
+aggregate SQL value bytes: the sum of `length(CAST(value AS BLOB))`
+over all visible reviewed columns (NULL counts as zero; numeric values use
+SQLite's textual representation). This counts UTF-8 text including embedded
+NUL characters, not field character counts. A SQL-side limit returns only a
+refusal marker, not row data. SQLite's separate 4 MiB length limit catches
+oversized individual values and may impose a more conservative limit.
+Canonical framed input to the hash is capped at 64 MiB; its size is distinct
+from the raw value budget. Invalid stored SQL scalar types, missing/duplicate
+affected rows, unsupported columns, nonfinite numeric values and exceeded
+budgets refuse rather than return partial identity. These are logical input
+budgets, not measurements of physical row/storage size or exact Python and
+SQLite memory use.
 
 `revalidate_withdrawal_source(storage, space, reviewed)` independently reads
 the source again and compares the complete observation. A stale affected
