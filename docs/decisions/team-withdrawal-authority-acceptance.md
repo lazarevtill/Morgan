@@ -57,8 +57,11 @@ Stop and drain all serving and publishing processes, including provider work
 and response delivery, and verify admission remains closed across restart.
 If quiescence cannot be proved, do not acknowledge withdrawal. A preview must
 name the exact complete source observation and authority generation. Recheck
-its identities, declaration digest and affected closure before committing;
-bind the reviewed receipt to that observation, scope, predecessor and intent.
+its identities, declaration digest and affected closure before committing.
+Separately bind and verify an exact content observation digest over the reviewed
+source snapshot: the current declaration digest covers relationship metadata,
+not exact content bytes, and is insufficient to detect content-only changes.
+Bind the reviewed receipt to both digests, scope, predecessor and intent.
 
 ```mermaid
 flowchart TD
@@ -107,9 +110,14 @@ truncation. The existing graph limits do not automatically bound the
 authority journal. Measure and set authority limits separately before release.
 
 Admission must fail closed when policy, dependency index, generation or scope
-cannot be proved. Access must intersect eligible records with the complete
-closure before FTS, KNN, entity retrieval, limits, floors, fact selection and
-provider work. Do not resurrect a parent when a leaf is withheld. Apply the
+cannot be proved. Access must subtract the complete affected closure from
+otherwise eligible records before FTS, KNN, entity retrieval, limits, floors,
+fact selection and provider work. The exclusion set must cover all retained
+withdrawal decisions: selected identities, their revision/supersession
+families and transitive declared dependants. For example, if otherwise eligible
+records are `{a, b, c, d}` and the affected closure is `{a, b, c}`, only `{d}`
+may proceed to retrieval; the closure is never an allowlist. Do not resurrect
+a parent when a leaf is withheld. Apply the
 same policy to exact and historical evidence, ordinary getters, artifacts,
 publication, retries, SDK/MCP/HTTP/CLI and any Slack/export path. Reconciliation
 must not return withdrawn bytes or create a new active delivery.
@@ -171,8 +179,12 @@ foreign checkpoints, concurrent exact replay, replaced files, all input
 budgets and restore with a later valid checkpoint. Require unchanged private
 original bytes and no source content in errors. Before enabling serving, test
 all read/write/provider/transport paths with current and historical requests,
-corrections, multi-level declared derivatives and supported facts; compare
-unaffected ranking with its eligible-only counterfactual. Test old content
+corrections, multi-level declared derivatives and supported facts. Assert
+that the affected records never reach candidate ranking or providers, and
+that unrelated eligible records remain available; compare unaffected ranking
+with its eligible-only counterfactual. A content-only change that leaves
+the declaration digest unchanged must invalidate the reviewed observation.
+Test old content
 restore, restart, mixed allowed/withdrawn requests and concurrent admission;
 an unavailable policy must disclose nothing. Until both stages pass, keep
 withdrawal disabled and retain the current correction and diagnostic contracts.
