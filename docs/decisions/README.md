@@ -27,6 +27,7 @@ For setup, start with [wiring](../WIRING.md). For results, use the
 - [Private retained team withdrawal checkpoints](team-retained-checkpoint.md)
 - [Private SQLite withdrawal journal experiment](team-private-withdrawal-journal.md)
 - [Private source-bound withdrawal preparation and append](team-source-bound-journal.md)
+- [Withdrawal admission negative control](team-withdrawal-admission-negative-control.md)
 
 ## Model and reader contracts
 
