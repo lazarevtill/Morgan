@@ -593,3 +593,34 @@ async def test_source_digest_cap_and_unknown_schema_do_not_return_partial_identi
     monkeypatch.setattr(adapter, "_events", must_not_read)
     with pytest.raises(WithdrawalConflict, match="schema"):
         await observe(team, "source")
+
+
+@pytest.mark.parametrize(
+    ("value", "sql_type", "expected"),
+    [
+        (None, "TEXT", True),
+        ("note", "TEXT", True),
+        (b"note", "TEXT", False),
+        (1, "TEXT", False),
+        (1, "INTEGER", True),
+        (1.0, "INTEGER", False),
+        (True, "INTEGER", False),
+        (False, "REAL", False),
+        (1, "REAL", True),
+        (-0.0, "REAL", True),
+        (1.25, "REAL", True),
+        (float("inf"), "REAL", False),
+        (float("-inf"), "REAL", False),
+        (float("nan"), "REAL", False),
+        (1, "BLOB", False),
+    ],
+)
+def test_exact_source_sql_scalar_validation(value: object, sql_type: str, expected: bool):
+    assert adapter._valid_scalar(value, sql_type) is expected
+
+
+async def test_source_observation_refuses_malformed_sql_scalar(team: Fixture):
+    team.conn.execute("UPDATE memories SET client=? WHERE id=?", (b"bytes client", "source"))
+    team.conn.commit()
+    with pytest.raises(WithdrawalConflict, match="Invalid affected source value"):
+        await observe(team, "source")

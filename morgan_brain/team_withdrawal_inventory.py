@@ -9,6 +9,7 @@ serving gate, provider, command or model uses this module.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import stat
@@ -413,6 +414,22 @@ def _frame(value: object) -> bytes:
     return len(data).to_bytes(8, "big") + data
 
 
+def _valid_scalar(value: object, sql_type: str) -> bool:
+    # Native SQLite scalar values only. In Python bool extends int; do not
+    # accept it as a numeric value even if a fixture or adapter supplies one.
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return False
+    if sql_type == "TEXT":
+        return isinstance(value, str)
+    if sql_type == "INTEGER":
+        return isinstance(value, int)
+    if sql_type == "REAL":
+        return isinstance(value, (int, float)) and math.isfinite(value)
+    return False
+
+
 def _raw_frame(conn: sqlite3.Connection, identity: str, project: str, *, event: bool) -> bytes:
     query = (
         "SELECT * FROM memories WHERE id=? AND user_id=? AND project=? LIMIT 2"
@@ -427,14 +444,7 @@ def _raw_frame(conn: sqlite3.Connection, identity: str, project: str, *, event: 
     # affinities. Domain-model coercion/defaults are not an exact observation.
     fields = _EVENT_FIELDS if event else _FACT_FIELDS
     for name, sql_type in fields.items():
-        value = row[name]
-        if value is None:
-            continue
-        if (
-            (sql_type == "TEXT" and type(value) is not str)
-            or (sql_type == "INTEGER" and type(value) is not int)
-            or (sql_type == "REAL" and type(value) not in (int, float))
-        ):
+        if not _valid_scalar(row[name], sql_type):
             raise WithdrawalConflict("Invalid affected source value.")
     return _frame(["event" if event else "fact", {name: row[name] for name in fields}])
 
