@@ -1,0 +1,31 @@
+{
+  "before": [
+    {
+      "id": "second",
+      "score": 0.27555137872695923
+    },
+    {
+      "id": "first",
+      "score": 0.2736150622367859
+    }
+  ],
+  "after": [
+    {
+      "id": "second",
+      "score": 0.27555137872695923
+    },
+    {
+      "id": "first",
+      "score": 0.2736150622367859
+    }
+  ],
+  "foreign_exact_candidates": 96,
+  "dimension": 384,
+  "sqlite": "3.55.0",
+  "sqlite_vec": "0.1.9",
+  "onnxruntime": "1.23.2",
+  "tokenizers": "0.22.1",
+  "numpy": "2.5.5",
+  "model": "paraphrase-multilingual-MiniLM-L12-v2",
+  "model_pin": "docs/measurements/2026-12-team-handbook-full-corpora.json"
+}
