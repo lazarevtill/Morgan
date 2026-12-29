@@ -77,9 +77,15 @@ phases or after releasing the ASGI response. A later secure implementation may
 refuse service or suppress records; compare its recorded outcomes to the
 positive acceptance below, not to these negative observations.
 
-Final repeat: 2 probes passed in 3.03 s. The two JSON observation records,
-normalized as sorted compact JSON one record per line with terminal newline,
-have SHA-256 `84b8c4839460b86ba9be2be36d209f810ae675cc394c51a1b27ab0e23187278a`.
+Original measured repeat: 2 probes passed in 3.03 s. The fixture-lifecycle-only
+refactor at `bee6019fc01f4d9d60984926584e948e2b095ca3` (published as
+`b257a57c748b2b00d91b8716da99e10b062a1941`) independently reproduced the same
+normalized receipt; the local repeat passed 2 probes in 3.41 s. The actual two
+observation records from that repeat are preserved in
+[the measurement receipt](../measurements/2026-12-29-withdrawal-admission-negative-control.jsonl).
+Only constant classification labels, integer counts/statuses and booleans are
+present. The file is sorted compact JSON one record per line with terminal
+newline, SHA-256 `84b8c4839460b86ba9be2be36d209f810ae675cc394c51a1b27ab0e23187278a`.
 No timing or result is a production capacity or security guarantee.
 
 ## Next implementation gate: independent authority before protected admission
