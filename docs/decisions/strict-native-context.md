@@ -23,6 +23,15 @@ Group each derived record with its roots and every eligible branch needed for a 
 Quarantined/inactive/unsupported evidence cannot ground positive memory answers. Missing,
 truncated or unfit fork branches force explicit abstention before generation. Never select
 one branch as the current value. Budget pressure can drop complete nonconflicting groups.
+If the evidence byte ceiling prevents completing closure, or no complete eligible group
+remains within the serialized request/count budget, refuse with `input_budget_exceeded`,
+not `evidence_incomplete`. The latter still denotes absent or unavailable eligible evidence
+or incomplete closure for other reasons. A budget refusal does not prove there is no
+relevant memory; increasing an approved budget or selecting smaller complete sources may
+help. Neither refusal generates an answer or persists a turn. No request is counted after
+the last complete group is dropped. Successful partial packing retains the existing
+bounded prefix policy and response shape; the budget reports the actual request, not
+the number of omitted evidence groups.
 
 Structured answers have answer, evidence_ids and abstained. Validate unique supplied IDs,
 scoped current source availability and complete supplied trusted roots for a cited inference.

@@ -288,7 +288,7 @@ async def resolve_closure(
             > config.max_input_bytes
         ):
             return EvidenceClosure(
-                list(records.values()), [], reads, fetched, "evidence_incomplete"
+                list(records.values()), [], reads, fetched, "input_budget_exceeded"
             )
         pending = list(
             dict.fromkeys(
@@ -372,9 +372,14 @@ async def pack_context(
 ) -> PackedContext:
     by_id = {record.id: record for record in closure.records}
     groups = list(closure.groups)
+    if not groups:
+        raise StrictContextError("evidence_incomplete")
     kept_history = list(history)
     calls = 1
-    while calls < config.max_counter_calls:
+    # If budget pressure removes every previously eligible evidence group, it is a
+    # budget refusal, not absence of evidence. Never count or generate a bare request
+    # after the last complete group has been removed.
+    while groups and calls < config.max_counter_calls:
         selected = [
             by_id[identity]
             for identity in dict.fromkeys(identity for group in groups for identity in group)
@@ -383,10 +388,8 @@ async def pack_context(
         if serialized_request_bytes(messages, counter.request) > config.max_input_bytes:
             if kept_history:
                 kept_history = []
-            elif groups:
-                groups = groups[: len(groups) // 2]
             else:
-                raise StrictContextError("input_budget_exceeded")
+                groups = groups[: len(groups) // 2]
             continue
         count = await count_request(
             counter.backend, messages, counter.request, counter.base_count.template_id
@@ -397,10 +400,8 @@ async def pack_context(
         # Drop history together, then complete evidence groups; recount the full request.
         if kept_history:
             kept_history = []
-        elif groups:
-            groups = groups[: len(groups) // 2]
         else:
-            break
+            groups = groups[: len(groups) // 2]
     raise StrictContextError("input_budget_exceeded")
 
 
