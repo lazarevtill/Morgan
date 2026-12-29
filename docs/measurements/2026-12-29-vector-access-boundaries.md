@@ -36,8 +36,11 @@ write grants are independent, not per-record or per-author.
 
 ## Reproducible fixtures and observations
 
-Run from the repository root in an environment with the locked compatible
-runtime dependencies and test extras:
+Run from the repository root in a separate Python environment with the
+runtime dependencies and `dev` extra installed. For a fresh environment,
+`python -m pip install -e '.[dev]'` resolves the version ranges in
+`pyproject.toml`; it is not a locked dependency install. The measured run
+used an existing environment rather than installing new packages:
 
 ```sh
 python -m pytest -q tests/integration/test_vector_access_boundaries.py \
@@ -51,8 +54,13 @@ python -m pytest -q tests/integration/test_vector_access_boundaries.py \
 
 The panel passed **89/89** in 68.62 seconds on Python 3.12.16, pytest 9.2.0,
 SQLite 3.55.0 and sqlite-vec 0.1.9. Ruff 0.17.8 format/check passed the two
-new Python files. These results include the existing note, handbook, reranking
-and revocation regressions; they are not an all-repository test count. The new
+new Python files. The retained test environment has these direct dependency
+versions (not a transitive lockfile): pydantic 2.14.4, pydantic-settings
+2.16.4, httpx 0.29.0, httpx2 2.18.1, openai 3.74.1, structlog 26.1.0,
+mcp 1.30.0, starlette 1.11.2, uvicorn 0.58.0, pytest-asyncio 1.5.0,
+hypothesis 6.177.1, mypy 2.4.1 and bandit 1.9.4. These results include
+the existing note, handbook, reranking and revocation regressions; they are
+not an all-repository test count. The new
 five cases use real SQLite with sqlite-vec 0.1.9, and FTS5. The
 controlled-vector provider is a disposable loopback HTTP embedding fixture;
 the local hash backend is also deterministic, not a semantic model.
@@ -108,7 +116,8 @@ two permitted notes) with the repository's existing CPU ONNX helper:
 The 96 foreign vectors are exact copies of the resulting query embedding.
 
 ```sh
-python -m tests.benchmarks.vector_access_local_model /path/to/local/model
+python -m tests.benchmarks.vector_access_local_model /path/to/local/model \
+  > vector-access-local-model.json
 ```
 
 Optional ONNX Runtime, tokenizers and NumPy must already be available
@@ -121,8 +130,11 @@ ONNX Runtime 1.23.2, tokenizers 0.22.1, NumPy 2.5.5, 384 dimensions:
 | second | 0.27555137872695923 | 0.27555137872695923 |
 | first | 0.2736150622367859 | 0.2736150622367859 |
 
-Scores and order were exactly equal in this run. These small synthetic
-texts do not establish retrieval quality or population-level metrics.
+Scores and order were exactly equal in this run. The same command reran
+offline against reviewed integration commit `99a5ecff5b70509c8e511ac5778b500bf5d9314d`
+and reproduced both scores exactly; its unedited stdout is retained in
+[the JSON receipt](2026-12-29-vector-access-local-model.json). These small
+synthetic texts do not establish retrieval quality or population-level metrics.
 
 ## Limits and deployment decision
 
