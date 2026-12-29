@@ -87,12 +87,32 @@ Recall returns a `RecallOutcome`: the memories, `abstained`, and a `reason`, whi
 abstained, as `empty` (nothing in scope, not even a fact) or `declined` (the floor). Results
 come back with `too_few_to_judge`, `no_floor`, or `null` when the floor judged them and they
 answered. `keyword_only` marks a recall whose caller set `MemoryQuery.keyword_only`: nothing is
-embedded, no vector is read and no floor judges. Team memory sets it, and so does every recall
-under `MORGAN_EMBEDDING_BACKEND=none`. The `recall.done` line
+embedded, no vector is read and no floor judges. Team notes use it when no `note_embedding` is
+configured or when the configured embedding model is temporarily unavailable; configured,
+healthy note embedding uses hybrid retrieval. Every recall under
+`MORGAN_EMBEDDING_BACKEND=none` is also keyword-only. The `recall.done` line
 also carries the embedding's latency and outcome and the query's language.
 
 The fact budget reserves episodic slots when hits exist and `top_k` is at least two.
 At `top_k=1` the reservation rounds down to zero, so one fact can fill the only slot.
+
+## Access and ranking boundaries
+
+The local owner/project filters and eligible-event subquery constrain vector candidates inside
+sqlite-vec KNN, before the top-k; they do not authenticate the caller. FTS5 filters returned
+rows by owner/project too, but computes BM25 corpus statistics over the shared FTS table.
+Other owners or projects can therefore affect lexical and fused rank without returning a
+foreign row. Local `Scope` and author metadata are not per-record read ACLs; callers can
+explicitly request their owner's personal context or all projects.
+
+The [Team Memory service](TEAM_MEMORY.md) separately authenticates an agent's static credential
+and exact read/write grant before any scoped storage or model operation. Each space has its
+own database and handbook index, so another space does not enter its candidate list or shared
+FTS corpus statistics. A space reader can retrieve all readable rows of that space, not just
+its own authored rows. Use distinct spaces when different readers require distinct content;
+do not share a local single-owner MCP endpoint as a multi-tenant service. See the
+[vector access measurement](measurements/2026-12-29-vector-access-boundaries.md) for the
+implemented behavior, explicit counterexample and limitations.
 
 ## The embedding space
 
