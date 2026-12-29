@@ -288,7 +288,11 @@ async def resolve_closure(
             > config.max_input_bytes
         ):
             return EvidenceClosure(
-                list(records.values()), [], reads, fetched, "input_budget_exceeded"
+                list(records.values()),
+                [],
+                reads,
+                fetched,
+                _closure_byte_refusal(candidates, records, effective_at, missing=missing),
             )
         pending = list(
             dict.fromkeys(
@@ -309,6 +313,34 @@ async def resolve_closure(
         fetched,
         None,
     )
+
+
+def _closure_byte_refusal(
+    candidates: list[Memory],
+    records: dict[str, Memory],
+    effective_at: datetime | None,
+    *,
+    missing: bool,
+) -> str:
+    """Only diagnose a pure budget refusal using the bounded evidence already read.
+
+    Do not fetch further support after exceeding the byte ceiling. An unresolved
+    frontier or rejected group makes evidence availability uncertain independently
+    of the budget; raising the budget may not solve that problem.
+    """
+    if missing or any(
+        record.revision_truncated or record.revision_state == "conflicted"
+        for record in records.values()
+    ):
+        return "evidence_incomplete"
+    if any(
+        identity not in records
+        for record in records.values()
+        for identity in [*record.support_event_ids, *record.eligible_leaf_ids]
+    ):
+        return "evidence_incomplete"
+    groups = _evidence_groups(candidates, records, effective_at)
+    return "input_budget_exceeded" if len(groups) == len(candidates) else "evidence_incomplete"
 
 
 def _evidence_groups(
