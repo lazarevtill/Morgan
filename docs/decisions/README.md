@@ -22,6 +22,7 @@ For setup, start with [wiring](../WIRING.md). For results, use the
 - [Default chat stops at unresolved revision forks](default-chat-conflict-guard.md)
 - [Team memory: component boundary and implementation audit](team-memory-component-boundary.md)
 - [Team corrections preserve history; withdrawal is separate](team-correction-history.md)
+- [Private declared team dependency audit](team-declared-dependency-audit.md)
 
 ## Model and reader contracts
 
