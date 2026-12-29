@@ -24,6 +24,7 @@ For setup, start with [wiring](../WIRING.md). For results, use the
 - [Team corrections preserve history; withdrawal is separate](team-correction-history.md)
 - [Private declared team dependency audit](team-declared-dependency-audit.md)
 - [Team withdrawal: authority and recovery acceptance](team-withdrawal-authority-acceptance.md)
+- [Private retained team withdrawal checkpoints](team-retained-checkpoint.md)
 
 ## Model and reader contracts
 
