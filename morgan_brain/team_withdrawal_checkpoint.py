@@ -16,8 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from morgan_brain.team_withdrawal_types import WithdrawalConflict, WithdrawalScope
 
 try:
-    import fcntl
-except ImportError:  # POSIX-only private operator primitive
+    from morgan_brain.posix_locks import fcntl
+except ImportError:  # keep the optional module importable off POSIX
     fcntl = None  # type: ignore[assignment]
 
 MAX_BYTES = 1024 * 1024
@@ -165,8 +165,7 @@ def _open_file(directory: int, name: str, flags: int) -> int:
     except BaseException:
         os.close(fd)
         raise
-    else:
-        return fd
+    return fd
 
 
 def _read(directory: int) -> _Registry:

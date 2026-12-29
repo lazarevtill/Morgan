@@ -6,6 +6,8 @@ import json
 import multiprocessing
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -407,3 +409,36 @@ def test_private_storage_metadata_refuses(root: Path, damage: str) -> None:
         os.link(root / "retained.json", root / "another-link")
     with pytest.raises(WithdrawalConflict):
         RetainedCheckpoint(root, DEPLOYMENT)
+
+
+def test_shared_posix_seam_unavailable_refuses_without_creating_state(tmp_path: Path) -> None:
+    # A fresh interpreter simulates the shared seam's ImportError without altering
+    # the actual platform or the parent's imported modules.
+    script = """
+import sys
+from pathlib import Path
+sys.modules["morgan_brain.posix_locks"] = None
+from morgan_brain.team_withdrawal_checkpoint import RetainedCheckpoint, fcntl
+from morgan_brain.team_withdrawal_types import WithdrawalConflict
+assert fcntl is None
+root = Path(sys.argv[1])
+for operation in (
+    lambda: RetainedCheckpoint.provision(root, "a" * 32),
+    lambda: RetainedCheckpoint(root, "a" * 32),
+):
+    try:
+        operation()
+    except WithdrawalConflict:
+        pass
+    else:
+        raise AssertionError("unsupported platform accepted")
+assert not root.exists()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path / "unavailable")],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
