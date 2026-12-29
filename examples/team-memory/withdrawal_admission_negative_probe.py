@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -112,6 +113,32 @@ def _observe(origin, env, ids):
     }
 
 
+@dataclass(frozen=True)
+class _Authority:
+    coordinator: SourceBoundJournal
+    journal: PrivateWithdrawalJournal
+    checkpoint: RetainedCheckpoint
+    scope: WithdrawalScope
+
+    def require_pending(self, observed):
+        with pytest.raises(WithdrawalConflict):
+            self.checkpoint.verify(self.scope, observed=observed)
+
+    def require_committed(self, preview, observed):
+        _require(
+            self.journal.verify_committed(preview.intent) == observed, "Journal proof differed"
+        )
+
+    def finish(self, preview, observed):
+        self.require_committed(preview, observed)
+        self.checkpoint.advance(preview.intent, observed=observed)
+        self.checkpoint.acknowledge(preview.intent, observed=observed)
+        _require(
+            self.checkpoint.verify(self.scope, observed=observed) == observed.anchor,
+            "Checkpoint proof differed",
+        )
+
+
 def _private_stack(root):
     storage = TeamStorage(root / "store")
     ledger = storage.ledger()
@@ -119,7 +146,7 @@ def _private_stack(root):
     journal = PrivateWithdrawalJournal.provision(root / "journal", scope)
     checkpoint = RetainedCheckpoint.provision(root / "checkpoint", scope.deployment)
     checkpoint.enroll(scope, initial=journal.observe())
-    return (
+    return _Authority(
         SourceBoundJournal(storage, "platform", scope, journal, checkpoint),
         journal,
         checkpoint,
@@ -138,7 +165,32 @@ def _operator(deployment, *args):
     return result
 
 
-def test_measure_legacy_admission_gap(tmp_path: Path, capsys):
+@dataclass(frozen=True)
+class _LegacyFixture:
+    config: Path
+    env: dict[str, str]
+    deployment: Deployment
+    ids: dict[str, str]
+    backup: dict
+    before: dict
+
+    def observe(self):
+        with _serve(self.config, self.env) as (origin, _):
+            return _observe(origin, self.env, self.ids)
+
+    def restore(self):
+        return _operator(
+            self.deployment,
+            "restore",
+            "platform",
+            "--from",
+            self.backup["copy"],
+            "--into",
+            str(self.deployment.copies),
+        )
+
+
+def _legacy_fixture(tmp_path: Path, capsys):
     cfg, env = tmp_path / "team.json", _credentials()
     configuration = _baseline(tmp_path)
     configuration["agents"]["writer"]["grants"] = {"platform": ["read", "write"]}
@@ -163,9 +215,6 @@ def test_measure_legacy_admission_gap(tmp_path: Path, capsys):
         )
         before = _observe(origin, env, ids)
 
-    # The original service is stopped. Only disposable synthetic data and locally
-    # separate directories are used here; physical independence is not proved.
-    coordinator, journal, checkpoint, scope = _private_stack(tmp_path)
     _require(
         before["foreign_denial_status"] == 403 and before["foreign_control_visible"],
         "Baseline foreign scope control failed",
@@ -175,54 +224,48 @@ def test_measure_legacy_admission_gap(tmp_path: Path, capsys):
             before[name]["exact_selected"] and before[name]["control_visible"],
             "Baseline selected or unrelated control unavailable",
         )
+    return _LegacyFixture(cfg, env, deployment, ids, backup, before)
 
-    async def commit():
-        preview = await coordinator.preview(receipt_id="fixture-review", record_id=ids["source"])
-        _require(
-            set(preview.source.closure.affected_ids)
-            == {ids[k] for k in ("source", "derived", "correction")},
-            "Unexpected fixture closure",
-        )
-        receipt = await coordinator.prepare(preview)
-        observed = await coordinator.append(preview)
-        _require(await coordinator.prepare(preview) == receipt, "Prepared replay differed")
-        return preview, observed
 
-    preview, observed = asyncio.run(commit())
-    with pytest.raises(WithdrawalConflict):
-        checkpoint.verify(scope, observed=observed)
+async def _commit_legacy(authority, ids):
+    preview = await authority.coordinator.preview(
+        receipt_id="fixture-review", record_id=ids["source"]
+    )
+    _require(
+        set(preview.source.closure.affected_ids)
+        == {ids[k] for k in ("source", "derived", "correction")},
+        "Unexpected fixture closure",
+    )
+    receipt = await authority.coordinator.prepare(preview)
+    observed = await authority.coordinator.append(preview)
+    _require(await authority.coordinator.prepare(preview) == receipt, "Prepared replay differed")
+    return preview, observed
+
+
+def test_measure_legacy_admission_gap(tmp_path: Path, capsys):
+    fixture = _legacy_fixture(tmp_path, capsys)
+    # The original service is stopped. Only disposable synthetic data and locally
+    # separate directories are used here; physical independence is not proved.
+    authority = _private_stack(tmp_path)
+    preview, observed = asyncio.run(_commit_legacy(authority, fixture.ids))
+    authority.require_pending(observed)
     # Deliberate negative control: do not operate in this unsupported state in
     # production. The service does not consume this private retained record.
-    with _serve(cfg, env) as (origin, _):
-        pending = _observe(origin, env, ids)
-    _require(journal.verify_committed(preview.intent) == observed, "Journal proof differed")
-    checkpoint.advance(preview.intent, observed=observed)
-    checkpoint.acknowledge(preview.intent, observed=observed)
+    pending = fixture.observe()
+    authority.finish(preview, observed)
+    acknowledged = fixture.observe()
+    restored = fixture.restore()
     _require(
-        checkpoint.verify(scope, observed=observed) == observed.anchor, "Checkpoint proof differed"
-    )
-    with _serve(cfg, env) as (origin, _):
-        acknowledged = _observe(origin, env, ids)
-    restored = _operator(
-        deployment,
-        "restore",
-        "platform",
-        "--from",
-        backup["copy"],
-        "--into",
-        str(deployment.copies),
-    )
-    _require(
-        checkpoint.verify(scope, observed=journal.observe()) == observed.anchor,
+        authority.checkpoint.verify(authority.scope, observed=authority.journal.observe())
+        == observed.anchor,
         "Checkpoint changed after content restore",
     )
-    with _serve(cfg, env) as (origin, _):
-        restored_observation = _observe(origin, env, ids)
+    restored_observation = fixture.observe()
     print(
         json.dumps(
             {
                 "classification": "negative-control-not-admission",
-                "before": before,
+                "before": fixture.before,
                 "pending": pending,
                 "acknowledged": acknowledged,
                 "restored": restored_observation,
@@ -236,36 +279,46 @@ def test_measure_legacy_admission_gap(tmp_path: Path, capsys):
     )
 
 
+class _ResponsePause:
+    def __init__(self, app):
+        self.app = app
+        self.reached = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __call__(self, scope, receive, send):
+        async def paused_send(message):
+            if scope["path"].endswith("/evidence") and message["type"] == "http.response.start":
+                self.reached.set()
+                await self.release.wait()
+            await send(message)
+
+        await self.app(scope, receive, paused_send)
+
+
+async def _pause_fixture(client, env, root):
+    created = await client.post(
+        "/v1/spaces/platform/remember",
+        json={"text": "Synthetic pause"},
+        headers=_headers(env, "writer"),
+    )
+    _require(created.status_code == 201, "Synthetic source creation failed")
+    record = created.json()["memory_id"]
+    authority = _private_stack(root)
+    preview = await authority.coordinator.preview(receipt_id="pause-fixture", record_id=record)
+    return record, authority, preview
+
+
 @pytest.mark.asyncio
 async def test_measure_response_start_boundary(tmp_path: Path):
     cfg, env = tmp_path / "team.json", _credentials()
     _write(cfg, _baseline(tmp_path))
-    app = build_team_app(TeamMemory.from_file(cfg, env))
-    reached, release = asyncio.Event(), asyncio.Event()
-
-    async def paused_response(scope, receive, send):
-        async def paused_send(message):
-            if scope["path"].endswith("/evidence") and message["type"] == "http.response.start":
-                reached.set()
-                await release.wait()
-            await send(message)
-
-        await app(scope, receive, paused_send)
-
+    pause = _ResponsePause(build_team_app(TeamMemory.from_file(cfg, env)))
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=paused_response),
+        transport=httpx.ASGITransport(app=pause),
         base_url="http://127.0.0.1",
         trust_env=False,
     ) as client:
-        created = await client.post(
-            "/v1/spaces/platform/remember",
-            json={"text": "Synthetic pause"},
-            headers=_headers(env, "writer"),
-        )
-        _require(created.status_code == 201, "Synthetic source creation failed")
-        record = created.json()["memory_id"]
-        coordinator, journal, checkpoint, scope = _private_stack(tmp_path)
-        preview = await coordinator.preview(receipt_id="pause-fixture", record_id=record)
+        record, authority, preview = await _pause_fixture(client, env, tmp_path)
         task = asyncio.create_task(
             client.post(
                 "/v1/spaces/platform/evidence",
@@ -274,18 +327,15 @@ async def test_measure_response_start_boundary(tmp_path: Path):
             )
         )
         try:
-            await asyncio.wait_for(reached.wait(), timeout=5)
+            await asyncio.wait_for(pause.reached.wait(), timeout=5)
             # Intentionally unsupported overlap only in this disposable probe.
             # The legacy response already exists, but ASGI has not sent it.
-            await coordinator.prepare(preview)
-            observation = await coordinator.append(preview)
-            _require(
-                journal.verify_committed(preview.intent) == observation, "Journal proof differed"
-            )
-            with pytest.raises(WithdrawalConflict):
-                checkpoint.verify(scope, observed=observation)
+            await authority.coordinator.prepare(preview)
+            observation = await authority.coordinator.append(preview)
+            authority.require_committed(preview, observation)
+            authority.require_pending(observation)
         finally:
-            release.set()
+            pause.release.set()
             result = await asyncio.wait_for(task, timeout=5)
     returned = result.status_code == 200 and record in _ids(result.json(), "records")
     print(
