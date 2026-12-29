@@ -36,6 +36,11 @@ preview does not authenticate human review or consent.
 observation and require exact equality, including selected root, closure, scope,
 content and observed file identity. Prepare recomputes the deterministic journal
 intent from its actual prior and uses the existing retained preparation transition.
+After an exact append commits, a repeated prepare can return the same prepared
+receipt only after re-observing the source and verifying the exact pending intent,
+retained prior, and actual last journal entry with its recomputed chained hash. A
+copied next anchor alone is insufficient. An advanced or acknowledged receipt
+is not a prepared retry.
 Append verifies the exact pending intent and calls the existing journal's atomic
 append or exact pending replay. Neither advances nor acknowledges the retained
 checkpoint. Both refuse forged/changed metadata, wrong scope, changed affected

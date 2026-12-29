@@ -114,6 +114,17 @@ class SourceBoundJournal:
         if preview.source != source or preview.file_identity != identity:
             raise _refuse()
 
+    def _require_pending(self, intent: ReviewedIntent) -> None:
+        entry = self._checkpoint.inspect(self._scope)
+        if (
+            entry.retired
+            or entry.current != intent.prior
+            or entry.pending is None
+            or entry.pending.phase != "prepared"
+            or entry.pending.intent != intent
+        ):
+            raise _refuse()
+
     async def prepare(self, preview: SourceBoundPreview) -> Receipt:
         """Revalidate and retain only the exact current prior and source under reservation."""
         intent = self._intent(preview)
@@ -122,16 +133,24 @@ class SourceBoundJournal:
         ) as (source, identity):
             self._match(preview, source, identity)
             observed = self._actual_journal()
-            if observed.anchor != intent.prior:
-                raise _refuse()
-            # Recompute next against the actual journal, not a supplied anchor.
-            planned = self._journal.plan(
-                receipt_id=intent.receipt_id,
-                record_id=intent.record_id,
-                declaration_sha256=source.closure.preview_sha256,
-                content_sha256=source.content_sha256,
-            )
-            if planned != intent:
+            if observed.anchor == intent.prior:
+                # Recompute next against the actual journal, not a supplied anchor.
+                planned = self._journal.plan(
+                    receipt_id=intent.receipt_id,
+                    record_id=intent.record_id,
+                    declaration_sha256=source.closure.preview_sha256,
+                    content_sha256=source.content_sha256,
+                )
+                if planned != intent:
+                    raise _refuse()
+            elif observed.anchor == intent.next_anchor:
+                # Only reconcile the exact already-retained prepared intent.
+                # The actual chain and checkpoint lookup bind the replay;
+                # never plan a new receipt from the committed anchor.
+                self._require_pending(intent)
+                if self._journal._verify_committed(intent) != observed:
+                    raise _refuse()
+            else:
                 raise _refuse()
             receipt = self._checkpoint.prepare(intent, observed=observed)
             if receipt.phase != "prepared":
@@ -146,19 +165,9 @@ class SourceBoundJournal:
         ) as (source, identity):
             self._match(preview, source, identity)
             observed = self._actual_journal()
-            entry = self._checkpoint.inspect(self._scope)
-            if (
-                entry.retired
-                or entry.current != intent.prior
-                or observed.anchor not in (intent.prior, intent.next_anchor)
-            ):
+            if observed.anchor not in (intent.prior, intent.next_anchor):
                 raise _refuse()
-            if (
-                entry.pending is None
-                or entry.pending.phase != "prepared"
-                or entry.pending.intent != intent
-            ):
-                raise _refuse()
+            self._require_pending(intent)
             # append itself verifies the exact pending intent and deterministic
             # journal chain again inside its separate write transaction.
             return self._journal.append(intent, self._checkpoint)

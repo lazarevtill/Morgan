@@ -68,6 +68,7 @@ async def test_actual_source_preview_prepare_append_and_replay(
     observed = await coordinator.append(preview)
     assert observed.anchor == preview.intent.next_anchor
     assert await coordinator.append(preview) == observed
+    assert await coordinator.prepare(preview) == receipt
     assert checkpoint.inspect(team.scope).pending.intent == preview.intent
     assert checkpoint.inspect(team.scope).current == initial.anchor
     assert contents(team) == before and team.conn.total_changes == changes
@@ -418,3 +419,93 @@ async def test_uncertain_identity_after_committed_append_retains_pending(
     finally:
         ledger.write_bytes(saved)
         ledger.chmod(0o600)
+
+
+async def test_prepare_after_append_requires_exact_source_and_retained_pending(
+    team: Fixture, tmp_path: Path
+):
+    coordinator, journal, checkpoint = stack(team, tmp_path)
+    initial = journal.observe()
+    missing_pending = RetainedCheckpoint.provision(tmp_path / "stale", team.scope.deployment)
+    missing_pending.enroll(team.scope, initial=initial)
+    preview = await coordinator.preview(receipt_id="review", record_id="source")
+    alternate = journal.plan(
+        receipt_id="alternate-receipt",
+        record_id=preview.intent.record_id,
+        declaration_sha256=preview.intent.declaration_sha256,
+        content_sha256=preview.intent.content_sha256,
+    )
+    receipt = await coordinator.prepare(preview)
+    observed = await coordinator.append(preview)
+    assert await coordinator.prepare(preview) == receipt
+
+    stale = bound.SourceBoundJournal(team.storage, "platform", team.scope, journal, missing_pending)
+    with pytest.raises(WithdrawalConflict):
+        await stale.prepare(preview)
+    assert missing_pending.inspect(team.scope).pending is None
+    missing_pending.prepare(alternate, observed=initial)
+    with pytest.raises(WithdrawalConflict):
+        await stale.prepare(preview)
+    assert missing_pending.inspect(team.scope).pending.intent == alternate
+    for changed in (
+        {"receipt_id": "other-receipt"},
+        {"prior": preview.intent.next_anchor},
+        {"content_sha256": "b" * 64},
+    ):
+        forged = replace(preview, intent=preview.intent.model_copy(update=changed))
+        with pytest.raises(WithdrawalConflict):
+            await coordinator.prepare(forged)
+    assert checkpoint.inspect(team.scope).pending.intent == preview.intent
+    assert journal.observe() == observed
+
+    team.conn.execute("UPDATE facts SET object=? WHERE id=?", ("changed after append", "fact"))
+    team.conn.commit()
+    with pytest.raises(WithdrawalConflict):
+        await coordinator.prepare(preview)
+    assert checkpoint.inspect(team.scope).current == initial.anchor
+    assert checkpoint.inspect(team.scope).pending.intent == preview.intent
+    assert journal.observe() == observed
+
+
+async def test_prepare_after_append_does_not_reopen_advanced_or_acknowledged_receipt(
+    team: Fixture, tmp_path: Path
+):
+    coordinator, journal, checkpoint = stack(team, tmp_path)
+    preview = await coordinator.preview(receipt_id="review", record_id="source")
+    await coordinator.prepare(preview)
+    observed = await coordinator.append(preview)
+    checkpoint.advance(preview.intent, observed=observed)
+    with pytest.raises(WithdrawalConflict):
+        await coordinator.prepare(preview)
+    assert checkpoint.inspect(team.scope).pending.phase == "advanced"
+    checkpoint.acknowledge(preview.intent, observed=observed)
+    with pytest.raises(WithdrawalConflict):
+        await coordinator.prepare(preview)
+    assert checkpoint.inspect(team.scope).pending is None
+    assert checkpoint.inspect(team.scope).current == observed.anchor
+    assert journal.observe() == observed
+
+
+async def test_prepare_refuses_different_retained_intent_with_copied_committed_anchor(
+    team: Fixture, tmp_path: Path
+):
+    coordinator, journal, checkpoint = stack(team, tmp_path)
+    initial = journal.observe()
+    preview = await coordinator.preview(receipt_id="review", record_id="source")
+    await coordinator.prepare(preview)
+    observed = await coordinator.append(preview)
+    original_before = checkpoint.inspect(team.scope)
+    alternate = RetainedCheckpoint.provision(tmp_path / "alternate", team.scope.deployment)
+    alternate.enroll(team.scope, initial=initial)
+    forged = replace(preview, intent=preview.intent.model_copy(update={"receipt_id": "forged"}))
+    alternate.prepare(forged.intent, observed=initial)
+    retained_before = alternate.inspect(team.scope)
+    stale = bound.SourceBoundJournal(team.storage, "platform", team.scope, journal, alternate)
+    with pytest.raises(WithdrawalConflict):
+        await stale.prepare(forged)
+    assert alternate.inspect(team.scope) == retained_before
+    with pytest.raises(WithdrawalConflict):
+        await stale.append(forged)
+    assert alternate.inspect(team.scope) == retained_before
+    assert journal.observe() == observed
+    assert checkpoint.inspect(team.scope) == original_before
