@@ -340,6 +340,19 @@ class PrivateWithdrawalJournal:
         """Recompute the actual bounded chain; no proof of current policy by itself."""
         return self._state().observation
 
+    def verify_committed(self, intent: ReviewedIntent) -> JournalObservation:
+        """Private operator read-only proof of the exact last committed journal intent."""
+        try:
+            intent = ReviewedIntent.model_validate(intent)
+            if intent.scope != self._scope or intent.next_anchor != _next(intent):
+                raise _refuse()
+            state = self._state()
+            if state.observation.anchor != intent.next_anchor or state.entries[-1:] != (intent,):
+                raise _refuse()
+        except (OSError, sqlite3.Error, ValueError, TypeError, ValidationError, RecursionError):
+            raise _refuse() from None
+        return state.observation
+
     def plan(
         self, *, receipt_id: str, record_id: str, declaration_sha256: str, content_sha256: str
     ) -> ReviewedIntent:
