@@ -340,8 +340,8 @@ class PrivateWithdrawalJournal:
         """Recompute the actual bounded chain; no proof of current policy by itself."""
         return self._state().observation
 
-    def _verify_committed(self, intent: ReviewedIntent) -> JournalObservation:
-        """Verify the exact last committed intent from a bounded journal snapshot."""
+    def verify_committed(self, intent: ReviewedIntent) -> JournalObservation:
+        """Private operator read-only proof of the exact last committed journal intent."""
         try:
             intent = ReviewedIntent.model_validate(intent)
             if intent.scope != self._scope or intent.next_anchor != _next(intent):

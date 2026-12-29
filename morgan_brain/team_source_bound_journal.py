@@ -148,7 +148,7 @@ class SourceBoundJournal:
                 # The actual chain and checkpoint lookup bind the replay;
                 # never plan a new receipt from the committed anchor.
                 self._require_pending(intent)
-                if self._journal._verify_committed(intent) != observed:
+                if self._journal.verify_committed(intent) != observed:
                     raise _refuse()
             else:
                 raise _refuse()
