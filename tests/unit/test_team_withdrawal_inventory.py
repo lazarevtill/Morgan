@@ -414,3 +414,182 @@ async def test_nonregular_registry_refuses_without_blocking(
         ledger.unlink()
         ledger.write_bytes(saved)
         ledger.chmod(0o600)
+
+
+async def observe(team: Fixture, *requested: str) -> adapter.SourceObservation:
+    return await adapter.observe_withdrawal_source(
+        team.storage, "platform", team.scope, requested=requested
+    )
+
+
+async def test_source_observation_binds_affected_contents_and_not_unrelated_text(
+    team: Fixture, monkeypatch: pytest.MonkeyPatch
+):
+    async def must_not_embed(*args: object) -> list[float]:
+        raise AssertionError("Source observation must not embed")
+
+    monkeypatch.setattr(FakeEmbedder, "embed", must_not_embed)
+    unchanged_file = team.path.read_bytes()
+    unchanged_changes = team.conn.total_changes
+    original = await observe(team, "source")
+    assert set(original.closure.affected_ids) == {"source", "derived", "fact"}
+    assert len(original.content_sha256) == 64
+    assert original == await observe(team, "source")
+    assert "Fictional" not in repr(original)
+    assert team.path.read_bytes() == unchanged_file
+    assert team.conn.total_changes == unchanged_changes
+    assert await observe(team, "source", "fact") == await observe(team, "fact", "source")
+    prior_normalized = adapter.EpisodicStore(team.conn, initialize=False).get("source")
+    for query, params in (
+        ("UPDATE memories SET content=? WHERE id=?", ("changed unrelated", "unrelated")),
+        ("UPDATE memories SET entities=? WHERE id=?", ("[ ]", "source")),
+        ("UPDATE facts SET object=? WHERE id=?", ("changed dependent fact", "fact")),
+    ):
+        before = await observe(team, "source")
+        team.conn.execute(query, params)
+        team.conn.commit()
+        after = await observe(team, "source")
+        assert after.closure == before.closure
+        if params[-1] == "unrelated":
+            assert after.content_sha256 == before.content_sha256
+        else:
+            assert after.content_sha256 != before.content_sha256
+        if params[-1] == "source":
+            assert (
+                adapter.EpisodicStore(team.conn, initialize=False).get("source") == prior_normalized
+            )
+
+
+async def test_source_observation_uses_one_snapshot_across_graph_and_raw_values(
+    team: Fixture, monkeypatch: pytest.MonkeyPatch
+):
+    old = await observe(team, "source")
+    facts = adapter._facts
+
+    async def change_during_read(conn: sqlite3.Connection, project: str):
+        team.conn.execute("UPDATE memories SET content=? WHERE id=?", ("next", "source"))
+        team.conn.commit()
+        return await facts(conn, project)
+
+    monkeypatch.setattr(adapter, "_facts", change_during_read)
+    assert old == await observe(team, "source")
+    monkeypatch.setattr(adapter, "_facts", facts)
+    new = await observe(team, "source")
+    assert new.closure == old.closure
+    assert new.content_sha256 != old.content_sha256
+
+
+async def test_source_observation_restore_recreates_old_observation_not_authority(team: Fixture):
+    old = await observe(team, "source")
+    snapshot = team.path.parent / "content-copy.db"
+    with closing(sqlite3.connect(snapshot)) as copy:
+        team.conn.backup(copy)
+    team.conn.execute("UPDATE memories SET content=? WHERE id=?", ("new", "source"))
+    team.conn.commit()
+    new = await observe(team, "source")
+    assert new.content_sha256 != old.content_sha256
+    with closing(sqlite3.connect(snapshot)) as copy:
+        copy.backup(team.conn)
+    assert old == await observe(team, "source")
+    assert new != await observe(team, "source")
+    with pytest.raises(WithdrawalConflict, match="observation changed"):
+        await adapter.revalidate_withdrawal_source(team.storage, "platform", new)
+
+
+async def test_source_observation_refuses_empty_foreign_unknown_schema_and_large_rows(
+    team: Fixture, monkeypatch: pytest.MonkeyPatch
+):
+    with pytest.raises(WithdrawalConflict):
+        await observe(team)
+    with pytest.raises(WithdrawalConflict):
+        await observe(team, "missing")
+    foreign = WithdrawalScope(deployment="a" * 32, space_id="b" * 32)
+    with pytest.raises(WithdrawalConflict):
+        await adapter.observe_withdrawal_source(
+            team.storage, "platform", foreign, requested=("source",)
+        )
+    monkeypatch.setattr(adapter, "MAX_SOURCE_ROW_BYTES", 4096)
+    team.conn.execute("UPDATE memories SET content=? WHERE id=?", ("x" * 8192, "source"))
+    team.conn.commit()
+    with pytest.raises(WithdrawalConflict):
+        await observe(team, "source")
+    team.conn.execute("UPDATE memories SET content=? WHERE id=?", ("ok", "source"))
+    team.conn.execute("ALTER TABLE memories ADD COLUMN unreviewed TEXT")
+    team.conn.commit()
+    with pytest.raises(WithdrawalConflict, match="schema"):
+        await observe(team, "source")
+
+
+async def test_source_revalidation_refuses_stale_and_wrong_space(team: Fixture):
+    old = await observe(team, "source")
+    assert await adapter.revalidate_withdrawal_source(team.storage, "platform", old) == old
+    updated = TeamArtifact(
+        kind="distill",
+        title="Planning",
+        text="Different dependent content",
+        origin="fixture",
+        source_ids=["source"],
+    ).encode()
+    team.conn.execute("UPDATE memories SET content=? WHERE id=?", (updated, "derived"))
+    team.conn.commit()
+    new = await observe(team, "source")
+    assert new.closure == old.closure
+    assert new.content_sha256 != old.content_sha256
+    with pytest.raises(WithdrawalConflict, match="observation changed"):
+        await adapter.revalidate_withdrawal_source(team.storage, "platform", old)
+    with pytest.raises(WithdrawalConflict):
+        await adapter.revalidate_withdrawal_source(team.storage, "sales", new)
+    assert await adapter.revalidate_withdrawal_source(team.storage, "platform", new) == new
+
+
+async def test_foreign_row_is_refused_and_independent_space_is_unaffected(
+    team: Fixture, tmp_path: Path
+):
+    reviewed = await observe(team, "source")
+    separate_path = team.storage.database("sales")
+    other_id = team.storage.ledger().spaces["sales"].id
+    other_scope = WithdrawalScope(deployment=team.scope.deployment, space_id=other_id)
+    with closing(open_db(str(separate_path))) as conn:
+        module = build_memory_module(conn, embedder=FakeEmbedder(dim=4), dim=4, clock=lambda: NOW)
+        await MemoryGate(module).store(
+            note("source", "Sales content").model_copy(update={"project": "sales"})
+        )
+    another = await adapter.observe_withdrawal_source(
+        team.storage, "sales", other_scope, requested=("source",)
+    )
+    assert another.content_sha256 != reviewed.content_sha256
+    with pytest.raises(WithdrawalConflict):
+        await adapter.revalidate_withdrawal_source(team.storage, "sales", reviewed)
+    separate = TeamStorage.prepare(tmp_path / "separate", frozenset({"platform"}))
+    separate_path = separate.database("platform")
+    with closing(open_db(str(separate_path))) as conn:
+        module = build_memory_module(conn, embedder=FakeEmbedder(dim=4), dim=4, clock=lambda: NOW)
+        await MemoryGate(module).store(note("source", "Independent content"))
+    # Same slug and record id are not the reviewed incarnation.
+    with pytest.raises(WithdrawalConflict):
+        await adapter.revalidate_withdrawal_source(separate, "platform", reviewed)
+    assert (
+        await adapter.revalidate_withdrawal_source(team.storage, "platform", reviewed) == reviewed
+    )
+    team.conn.execute("UPDATE memories SET project=? WHERE id=?", ("foreign", "unrelated"))
+    team.conn.commit()
+    with pytest.raises(WithdrawalConflict, match="foreign source scope"):
+        await observe(team, "source")
+
+
+async def test_source_digest_cap_and_unknown_schema_do_not_return_partial_identity(
+    team: Fixture, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(adapter, "MAX_SOURCE_DIGEST_BYTES", 1)
+    with pytest.raises(WithdrawalConflict, match="digest budget"):
+        await observe(team, "source")
+    monkeypatch.undo()
+    team.conn.execute("ALTER TABLE memories ADD COLUMN unreviewed TEXT")
+    team.conn.commit()
+
+    def must_not_read(*args: object) -> list[Memory]:
+        raise AssertionError("Schema must be reviewed before materializing payloads")
+
+    monkeypatch.setattr(adapter, "_events", must_not_read)
+    with pytest.raises(WithdrawalConflict, match="schema"):
+        await observe(team, "source")

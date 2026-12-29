@@ -15,6 +15,7 @@ import stat
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -30,6 +31,7 @@ from morgan_brain.team_withdrawal_graph import (
     MAX_RECORDS,
     DependencyInventory,
     WithdrawalClosure,
+    review_closure,
     review_policy_inventory,
     validated_ids,
 )
@@ -40,6 +42,60 @@ from morgan_brain.team_withdrawal_types import WithdrawalConflict, WithdrawalSco
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 MAX_REGISTRY_BYTES = 1024 * 1024
 MAX_SCHEMA_COLUMNS = 256
+# Separate boundaries for the exact logical observation, not physical DB hashing.
+SOURCE_SCHEMA_VERSION = 11
+MAX_SOURCE_ROW_BYTES = 4 * 1024 * 1024
+MAX_SOURCE_DIGEST_BYTES = 64 * 1024 * 1024
+
+# The current source schemas may have different column order after migration.
+# Require all and only the reviewed fields, including SQL type and visibility.
+_EVENT_TEXT = frozenset(
+    [
+        "id",
+        "user_id",
+        "project",
+        "kind",
+        "source",
+        "content",
+        "entities",
+        "created_at",
+        "origin_kind",
+        "client",
+        "session_id",
+        "cwd",
+        "author_id",
+        "scope",
+        "status",
+        "recorded_at",
+        "revises_event_ids",
+        "revision_root_id",
+    ]
+)
+_FACT_TEXT = frozenset(
+    [
+        "id",
+        "user_id",
+        "project",
+        "subject",
+        "predicate",
+        "object",
+        "source",
+        "valid_from",
+        "valid_to",
+        "superseded_by",
+        "last_confirmed",
+        "author_id",
+        "scope",
+        "recorded_at",
+        "support_event_ids",
+    ]
+)
+_EVENT_FIELDS = {
+    **dict.fromkeys(_EVENT_TEXT, "TEXT"),
+    "importance": "REAL",
+    "instruction_like": "INTEGER",
+}
+_FACT_FIELDS = {**dict.fromkeys(_FACT_TEXT, "TEXT"), "confidence": "REAL"}
 
 
 @dataclass(frozen=True)
@@ -48,6 +104,14 @@ class InventoryPreview:
     closure: WithdrawalClosure
     event_count: int
     fact_count: int
+
+
+@dataclass(frozen=True)
+class SourceObservation:
+    """Private affected source identity, not a permit or a monotonic checkpoint."""
+
+    closure: WithdrawalClosure
+    content_sha256: str
 
 
 def _bounded_ledger(storage: TeamStorage) -> _Ledger:
@@ -320,3 +384,134 @@ async def inspect_declared_dependencies(
     except (OSError, sqlite3.Error, ValidationError, ValueError, TypeError, RecursionError):
         raise WithdrawalConflict("Inventory snapshot unavailable or invalid.") from None
     return InventoryPreview(scope, closure, inventory.event_count, inventory.fact_count)
+
+
+def _exact_fields(conn: sqlite3.Connection) -> None:
+    if code_version() != SOURCE_SCHEMA_VERSION:
+        raise WithdrawalConflict("Unsupported source observation schema version.")
+    for rows, expected in (
+        (conn.execute("PRAGMA table_xinfo(memories)"), _EVENT_FIELDS),
+        (conn.execute("PRAGMA table_xinfo(facts)"), _FACT_FIELDS),
+    ):
+        columns = rows.fetchmany(MAX_SCHEMA_COLUMNS + 1)
+        if (
+            len(columns) != len(expected)
+            or any(row["hidden"] != 0 for row in columns)
+            or {row["name"]: row["type"].upper() for row in columns} != expected
+        ):
+            raise WithdrawalConflict("Unsupported source observation schema.")
+
+
+def _frame(value: object) -> bytes:
+    # JSON scalar values preserve strings (including original serialized JSON
+    # fields), NULLs, integer/real distinctions and finite float round trips.
+    # Do not accept BLOBs or nonfinite floats masquerading as schema values.
+    raw = json.dumps(
+        value, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":")
+    )
+    data = raw.encode("ascii")
+    return len(data).to_bytes(8, "big") + data
+
+
+def _raw_frame(conn: sqlite3.Connection, identity: str, project: str, *, event: bool) -> bytes:
+    query = (
+        "SELECT * FROM memories WHERE id=? AND user_id=? AND project=? LIMIT 2"
+        if event
+        else "SELECT * FROM facts WHERE id=? AND user_id=? AND project=? LIMIT 2"
+    )
+    rows = conn.execute(query, (identity, "team", project)).fetchmany(2)
+    if len(rows) != 1:
+        raise WithdrawalConflict("Affected source row unavailable.")
+    row = rows[0]
+    # Validate dynamic types as SQLite permits malformed rows even with declared
+    # affinities. Domain-model coercion/defaults are not an exact observation.
+    fields = _EVENT_FIELDS if event else _FACT_FIELDS
+    for name, sql_type in fields.items():
+        value = row[name]
+        if value is None:
+            continue
+        if (
+            (sql_type == "TEXT" and type(value) is not str)
+            or (sql_type == "INTEGER" and type(value) is not int)
+            or (sql_type == "REAL" and type(value) not in (int, float))
+        ):
+            raise WithdrawalConflict("Invalid affected source value.")
+    return _frame(["event" if event else "fact", {name: row[name] for name in fields}])
+
+
+def _content_digest(
+    conn: sqlite3.Connection, inventory: DependencyInventory, closure: WithdrawalClosure
+) -> str:
+    if not conn.in_transaction:
+        raise WithdrawalConflict("Source observation requires one read transaction.")
+    digest = sha256(b"morgan.withdrawal.content.v1\0")
+    header = _frame(
+        [
+            SOURCE_SCHEMA_VERSION,
+            closure.scope.model_dump(mode="json"),
+            closure.project,
+            closure.preview_sha256,
+        ]
+    )
+    digest.update(header)
+    total = len(header)
+    event_ids = {row.id for row in inventory.events}
+    for identity in closure.affected_ids:
+        data = _raw_frame(conn, identity, closure.project, event=identity in event_ids)
+        total += len(data)
+        if total > MAX_SOURCE_DIGEST_BYTES:
+            raise WithdrawalConflict("Source observation digest budget exceeded.")
+        digest.update(data)
+    return digest.hexdigest()
+
+
+async def observe_withdrawal_source(
+    storage: TeamStorage,
+    space: str,
+    expected: WithdrawalScope,
+    *,
+    requested: Sequence[str],
+) -> SourceObservation:
+    """Bind declared closure and exact affected event/fact SQL values privately.
+
+    Requires an independently trusted local operator; no caller authority,
+    serving fence, disclosure, append or restore protection is established.
+    """
+    selected = validated_ids(requested, MAX_RECORDS)
+    if not selected:
+        raise WithdrawalConflict("Requested dependency record unavailable.")
+    try:
+        scope = WithdrawalScope.model_validate(expected)
+        path = _verified_path(storage, space, scope)
+        before = path.stat()
+        with _open_source(path) as conn, read_transaction(conn):
+            conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_SOURCE_ROW_BYTES)
+            # Validate physical/page budget and identity before exact schema
+            # inspection; check exact schema before materializing content rows.
+            _validate_snapshot(conn, space, scope)
+            _exact_fields(conn)
+            inventory = await _inventory(conn, space, scope)
+            closure = review_closure(inventory, selected)
+            digest = _content_digest(conn, inventory, closure)
+        _recheck_identity(storage, space, scope, before)
+    except WithdrawalConflict:
+        raise
+    except (OSError, sqlite3.Error, ValidationError, ValueError, TypeError, RecursionError):
+        raise WithdrawalConflict("Source observation unavailable or invalid.") from None
+    return SourceObservation(closure, digest)
+
+
+async def revalidate_withdrawal_source(
+    storage: TeamStorage, space: str, reviewed: SourceObservation
+) -> SourceObservation:
+    """Re-observe exact selected content; cannot authenticate a review or hold a fence."""
+    if not isinstance(reviewed, SourceObservation) or not isinstance(
+        reviewed.closure, WithdrawalClosure
+    ):
+        raise WithdrawalConflict("Source observation unavailable or invalid.")
+    current = await observe_withdrawal_source(
+        storage, space, reviewed.closure.scope, requested=reviewed.closure.requested_ids
+    )
+    if current != reviewed:
+        raise WithdrawalConflict("Reviewed source observation changed.")
+    return current
