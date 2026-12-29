@@ -57,6 +57,15 @@ operation, never roll it back. An uncertain prepared intent stays pending
 until operator recovery; there is no API to silently abandon it or to reopen
 serving. A retired scope retains its history.
 
+If enrollment fails after the registry replacement but before its directory
+flush, the new incarnation may already be visible. Do not retry enrollment:
+an existing incarnation must still refuse a second enrollment. Independently
+reverify the matching journal's scope and genesis anchor, then call
+`verify(scope, observed=genesis_observation)` to re-establish the directory
+flush boundary. If the exact enrollment is absent, retired, pending or disagrees
+with that observation, stop for operator reconciliation instead of inferring
+or recreating a genesis.
+
 The implementation uses one canonical JSON registry with a persistent private
 nonblocking exclusive file lock, checked regular-file and directory identities,
 bounded read, and write-to-private-temporary-file, file flush, atomic replace
@@ -87,7 +96,9 @@ missing and retired scope refusal, same-anchor foreign observations, bounded
 malformed data, duplicate keys, symlink and FIFO refusal, process-level lock
 contention, and crashes immediately before/after atomic replace at all three
 phases. A synthetic directory-flush error prevents success even if the
-replacement is visible; an exact retry re-establishes durability. Old journal
+replacement is visible; an exact retry re-establishes durability. The enrollment
+flush-failure test separately verifies duplicate refusal and recovery through
+the exact genesis observation. Old journal
 against current checkpoint and older checkpoint against current journal refuse;
 joint rollback of both is explicitly outside the guarantee. No actual journal
 or content database, agent, model, service or private data participates.

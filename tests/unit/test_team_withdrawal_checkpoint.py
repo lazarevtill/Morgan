@@ -6,6 +6,7 @@ import json
 import multiprocessing
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -374,8 +375,6 @@ def test_directory_flush_failure_and_safe_idempotent_reconciliation(
             raise OSError("synthetic flush failure")
         original(fd)
 
-    import stat
-
     monkeypatch.setattr(os, "fsync", fail_directory)
     # The state can have been replaced, even though durable acknowledgement failed.
     with pytest.raises(WithdrawalConflict):
@@ -442,3 +441,48 @@ assert not root.exists()
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_uncertain_enrollment_requires_exact_genesis_verification(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = RetainedCheckpoint(root, DEPLOYMENT)
+    scope = WithdrawalScope(deployment=DEPLOYMENT, space_id="d" * 32)
+    original = os.fsync
+
+    def fail_directory(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("synthetic enrollment flush failure")
+        original(fd)
+
+    monkeypatch.setattr(os, "fsync", fail_directory)
+    with pytest.raises(WithdrawalConflict):
+        c.enroll(scope, initial=obs(scope=scope))
+    assert c.inspect(scope).current == START
+    persisted = (root / "retained.json").read_bytes()
+    with pytest.raises(WithdrawalConflict):
+        c.enroll(scope, initial=obs(scope=scope))
+    with pytest.raises(WithdrawalConflict):
+        c.verify(scope, observed=obs(scope=scope))
+
+    flushes = []
+
+    def flush(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            flushes.append(fd)
+        original(fd)
+
+    monkeypatch.setattr(os, "fsync", flush)
+    with pytest.raises(WithdrawalConflict):
+        c.enroll(scope, initial=obs(scope=scope))
+    with pytest.raises(WithdrawalConflict):
+        c.verify(scope, observed=obs(SECOND, scope))
+    with pytest.raises(WithdrawalConflict):
+        c.verify(scope, observed=obs(Anchor(generation=0, head="f" * 64), scope))
+    with pytest.raises(WithdrawalConflict):
+        c.verify(scope, observed=obs(scope=A))
+    assert not flushes
+    assert c.verify(scope, observed=obs(scope=scope)) == START
+    assert len(flushes) == 1
+    assert (root / "retained.json").read_bytes() == persisted
+    assert c.verify(B, observed=obs(scope=B)) == START
