@@ -25,6 +25,7 @@ For setup, start with [wiring](../WIRING.md). For results, use the
 - [Private declared team dependency audit](team-declared-dependency-audit.md)
 - [Team withdrawal: authority and recovery acceptance](team-withdrawal-authority-acceptance.md)
 - [Private retained team withdrawal checkpoints](team-retained-checkpoint.md)
+- [Private SQLite withdrawal journal experiment](team-private-withdrawal-journal.md)
 
 ## Model and reader contracts
 
