@@ -30,8 +30,9 @@ coincides with missing, truncated, conflicted, unfetched or ineligible evidence,
 `evidence_incomplete`; the byte ceiling still stops further reads immediately. This
 conservative diagnosis does not claim that increasing the budget alone would fix an
 ambiguous closure. A pure budget refusal does not prove there is no relevant memory;
-increasing an approved budget or selecting smaller complete sources may help. Neither refusal generates an answer or persists a turn. No request is counted after
-the last complete group is dropped. Successful partial packing retains the existing
+increasing an approved budget or selecting smaller complete sources may help. Neither
+refusal generates an answer or persists a turn. No request is counted after the last
+complete group is dropped. Successful partial packing retains the existing
 bounded prefix policy and response shape; the budget reports the actual request, not
 the number of omitted evidence groups.
 
