@@ -62,16 +62,25 @@ class UncertainOutcome(RuntimeError):
 
 
 class Reader(Protocol):
-    def current(self, scope: WithdrawalScope) -> State: ...
+    def current(self, scope: WithdrawalScope) -> State:
+        """Inspect the current scoped test state, not a serving permit."""
+        ...
 
 
 class Operator(Reader, Protocol):
-    def enroll(self, scope: WithdrawalScope, initial: Anchor) -> State: ...
-    def cas(self, command: Command) -> Outcome: ...
+    def enroll(self, scope: WithdrawalScope, initial: Anchor) -> State:
+        """Explicitly enroll a new scope with a closed candidate state."""
+        ...
+
+    def cas(self, command: Command) -> Outcome:
+        """Apply an exact revision command or return its historical receipt."""
+        ...
 
 
 class FaultControlledOperator(Operator, Protocol):
-    def fail_once(self, cut: Literal["before", "after"]) -> None: ...
+    def fail_once(self, cut: Literal["before", "after"]) -> None:
+        """Inject a single synthetic unknown-outcome failure at the cutpoint."""
+        ...
 
 
 def _refuse():
