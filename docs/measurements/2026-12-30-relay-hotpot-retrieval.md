@@ -112,7 +112,7 @@ authorize evidence delivery.
 
 ## Results
 
-All three full author runs completed 253/253 questions in each lane, with identical
+All four full author runs completed 253/253 questions in each lane, with identical
 ordered per-question relevant-rank arrays and successful synthetic scope
 controls. The initial exploratory run did not freeze its exact runner and
 measured late-proxy rerank time separately; it is retained for the quality
@@ -126,16 +126,26 @@ basis above, before adding this report.
 [exploratory receipt](2026-12-30-relay-hotpot-exploratory.json)
 (SHA-256 `79167491ef1e7b8dfe1dee0d5b8b650bf657c129e75314771d4ab2151c50000c`).
 
-The current runner uses explicit public artifact checksum metadata in
+The third runner added explicit public artifact checksum metadata in
 standard digest/filename order, with all pinned checksum values unchanged.
-Its actual third run used SHA-256
+That run used SHA-256
 `88ed2f82190f30954a821b617a1a6f780d7f790e63b662a6d956c58fba5b7afc`
 (Git blob `5717e8542b3ab97b2715590510a622899cc56bf8`), same core basis.
-[Current-run numeric receipt](2026-12-30-relay-hotpot-checksum-recheck.json),
+[Third-run numeric receipt](2026-12-30-relay-hotpot-checksum-recheck.json),
 SHA-256 `811f10180f7645af4019848f66265b0275c41d22523d2d77c5216ec3a7c3dc17`,
 has exactly the same 253 ordered per-question records, non-timing retrieval
 metrics, storage payload sizes, and scope controls as the second receipt.
 
+The fourth (current) runner separates corpus preparation, ingestion, ranking,
+recording, and measurement into typed structures and bounded helpers. It
+preserves artifact pins, scopes, algorithm and measurement boundaries. Its
+actual run used SHA-256
+`c27f4082b455cbe0bd1d679f6b775ff9c80220482afc9d89ac10dbb62f54fc38`
+(Git blob `194902708416265d78456fa5ae8ce5e395efa800`), same core basis.
+[Current-run numeric receipt](2026-12-30-relay-hotpot-refactor-recheck.json),
+SHA-256 `c4313932e81185bc7526d7e2d97834f1ed791b418421dea76b6b7a022c937d21`,
+has the same ordered per-query records, non-timing retrieval metrics,
+storage payload sizes, and scope controls as the third receipt.
 
 | Path | Recall@5 | All support@5 | Recall@20 | All support@20 | MRR@20 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -159,6 +169,7 @@ Second-run timing and resource observations (not the current runner):
 | Morgan hybrid | 117.30 / 151.81 | 137.16 | 119.27 / 153.55 |
 | Pooled cosine | 7.49 / 10.28 | 21.07 | 9.29 / 12.42 |
 | Conditional late proxy | 12.42 / 17.31 | 30.06 | 14.36 / 19.71 |
+
 Local Linux CPU, Python 3.12.16, NumPy 2.5.5, ONNX Runtime 1.23.2,
 tokenizers 0.22.1. Encoder startup 0.151 s; corpus encoding 39.762 s;
 actual sequential Morgan stores with cached embeddings 31.982 s.
@@ -169,13 +180,21 @@ Whole experiment peak process RSS 1,447,280,640 bytes on Linux, not a
 separate per-lane RSS measurement. Timings are single-process observations;
 rank first-query timings are not fresh process/model cold starts.
 
-Current-run rank p50/p95 ms: keyword 64.21/88.74, hybrid 115.38/149.39,
+Third-run rank p50/p95 ms: keyword 64.21/88.74, hybrid 115.38/149.39,
 pooled cosine 7.15/9.91, late proxy 11.79/17.01. Semantic encode plus rank
 p50/p95 ms: hybrid 117.13/151.13, cosine 8.76/12.22, late proxy 13.37/18.87.
 Encoder startup 0.218 s, corpus encoding 40.461 s, actual stores 27.469 s;
 query encoding p50/p95 1.69/2.43 ms; peak process RSS 1,447,141,376 bytes.
 These are independent observations, not a performance change from checksum
-metadata; the current-run receipt contains the first-rank timings as well.
+metadata; the third-run receipt contains the first-rank timings as well.
+
+Current-run rank p50/p95 ms: keyword 72.38/94.53, hybrid 128.64/165.85,
+pooled cosine 8.13/12.18, late proxy 13.62/19.82. Semantic encode plus rank
+p50/p95 ms: hybrid 130.54/167.90, cosine 10.05/14.24, late proxy 15.51/22.50.
+Encoder startup 0.208 s, corpus encoding 44.135 s, actual stores 32.873 s;
+query encoding p50/p95 1.84/3.01 ms; peak process RSS 1,441,034,240 bytes.
+The measured storage sizes remain identical. These are separate observations,
+not a causal estimate of refactoring overhead.
 
 Paired changes in the number of gold documents retrieved:
 

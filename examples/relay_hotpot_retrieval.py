@@ -11,6 +11,7 @@ import resource
 import statistics
 import sys
 import time
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -134,7 +135,7 @@ class Encoder:
             for h, m, sp in zip(hidden, mask, special, strict=True)
         ]
         if not np.isfinite(pooled).all() or any(
-            not len(t) or not np.isfinite(t).all() for t in tokens
+            len(t) == 0 or not np.isfinite(t).all() for t in tokens
         ):
             raise ValueError("Nonfinite or empty embeddings")
         return pooled, tokens, mask.sum(1).tolist()
@@ -163,7 +164,8 @@ def build_dense(encoder, documents):
     return np.stack(pooled), tokens, lengths, time.perf_counter() - started
 
 
-async def store(gate, identity, content, *, owner=OWNER, project=PROJECT, revises=None):
+async def store(gate, identity, content, *, scope=(OWNER, PROJECT), revises=None):
+    owner, project = scope
     await gate.store(
         Memory(
             id=identity,
@@ -201,8 +203,12 @@ async def scope_controls(encoder):
     try:
         await store(gate, "old", "Fixture fruit monthly amount ten.")
         await store(gate, "new", "Fixture fruit monthly amount twenty.", revises=["old"])
-        await store(gate, "foreign", "Fixture fruit monthly amount twenty.", owner="foreign")
-        await store(gate, "other", "Fixture fruit monthly amount twenty.", project="unrelated")
+        await store(
+            gate, "foreign", "Fixture fruit monthly amount twenty.", scope=("foreign", PROJECT)
+        )
+        await store(
+            gate, "other", "Fixture fruit monthly amount twenty.", scope=(OWNER, "unrelated")
+        )
         before = await rank(gate, "Fixture fruit monthly amount", False)
         if "new" not in before or {"old", "foreign", "other"} & set(before):
             raise ValueError("Correction/scope control failed")
@@ -291,12 +297,39 @@ def timings(elapsed):
     }
 
 
-async def main(data, model):
-    documents, queries, selection, exclusions = inputs(data)
+@dataclass
+class Corpus:
+    documents: list[tuple[str, str]]
+    queries: list[tuple[str, str, set[str]]]
+    selection: str
+    exclusions: dict[str, int]
+
+
+@dataclass
+class DenseBank:
+    ids: list[str]
+    pooled: np.ndarray
+    words: list[np.ndarray]
+    counts: dict[str, int]
+    full_counts: dict[str, int]
+    build_time: float
+
+
+LANES = ("keyword", "hybrid", "cosine", "late_proxy")
+
+
+@dataclass
+class QueryResults:
+    lanes: dict[str, list[tuple[list[str], set[str]]]] = field(
+        default_factory=lambda: {mode: [] for mode in LANES}
+    )
+    times: dict[str, list[float]] = field(default_factory=lambda: {mode: [] for mode in LANES})
+    qtimes: list[float] = field(default_factory=list)
+    per_query: list[dict] = field(default_factory=list)
+
+
+def prepare_bank(encoder, model, documents):
     ids = [i for i, _ in documents]
-    cold = time.perf_counter()
-    encoder = Encoder(model)
-    startup = time.perf_counter() - cold
     tokenizer = Tokenizer.from_file(str(model / "tokenizer.json"))
     tokenizer.no_truncation()
     tokenizer.no_padding()
@@ -305,88 +338,129 @@ async def main(data, model):
         for identity, content in documents
     }
     pooled, tokens, lengths, build_time = build_dense(encoder, documents)
-    conn = open_db(":memory:")
-    gate = MemoryGate(build_memory_module(conn, embedder=encoder, dim=384, clock=lambda: NOW))
+    return DenseBank(
+        ids, pooled, tokens, dict(zip(ids, lengths, strict=True)), full_counts, build_time
+    )
+
+
+async def ingest_corpus(gate, documents):
     start = time.perf_counter()
-    for i, content in documents:
-        await store(gate, i, content)
+    for identity, content in documents:
+        await store(gate, identity, content)
     ingest = time.perf_counter() - start
     print("actual Morgan store completed", file=sys.stderr, flush=True)
-    lanes = {mode: [] for mode in ("keyword", "hybrid", "cosine", "late_proxy")}
-    times = {mode: [] for mode in lanes}
-    qtimes = []
-    per_query = []
-    counts = dict(zip(ids, lengths, strict=True))
+    return ingest
+
+
+async def rank_query(gate, encoder, bank, question, results):
+    start = time.perf_counter()
+    q, words, _ = encoder.encode([question])
+    encoder.cache[question] = q[0]
+    results.qtimes.append(time.perf_counter() - start)
+    start = time.perf_counter()
+    indices = order(bank.pooled @ q[0], bank.ids, CANDIDATES)
+    rankings = {"cosine": [bank.ids[i] for i in indices[:20]]}
+    results.times["cosine"].append(time.perf_counter() - start)
+    start = time.perf_counter()
+    rankings["late_proxy"] = late_rank(words[0], bank.words, indices, bank.ids)
+    results.times["late_proxy"].append(time.perf_counter() - start + results.times["cosine"][-1])
+    for mode in ("keyword", "hybrid"):
+        start = time.perf_counter()
+        rankings[mode] = await rank(gate, question, mode == "keyword")
+        results.times[mode].append(time.perf_counter() - start)
+    return rankings
+
+
+def record_query(results, bank, query, rankings):
+    identity, _, gold = query
+    for mode, ranking in rankings.items():
+        if any(i not in bank.counts for i in ranking):
+            raise ValueError("Forbidden or unindexed result")
+        results.lanes[mode].append((ranking, gold))
+    results.per_query.append(
+        {
+            "question_id": identity,
+            "gold_count": len(gold),
+            "whole_budget_relevant_count": {
+                m: len(set(whole_prefix(r, bank.full_counts)[0]) & gold)
+                for m, r in rankings.items()
+            },
+            "relevant_ranks": {
+                m: [i for i, d in enumerate(r, 1) if d in gold] for m, r in rankings.items()
+            },
+        }
+    )
+
+
+async def measure_queries(gate, encoder, bank, queries):
+    results = QueryResults()
+    for query in queries:
+        rankings = await rank_query(gate, encoder, bank, query[1], results)
+        record_query(results, bank, query, rankings)
+    return results
+
+
+async def evaluate(encoder, bank, corpus):
+    conn = open_db(":memory:")
     try:
-        for identity, question, gold in queries:
-            start = time.perf_counter()
-            q, words, _ = encoder.encode([question])
-            encoder.cache[question] = q[0]
-            qtimes.append(time.perf_counter() - start)
-            start = time.perf_counter()
-            indices = order(pooled @ q[0], ids, CANDIDATES)
-            rankings = {"cosine": [ids[i] for i in indices[:20]]}
-            times["cosine"].append(time.perf_counter() - start)
-            start = time.perf_counter()
-            rankings["late_proxy"] = late_rank(words[0], tokens, indices, ids)
-            times["late_proxy"].append(time.perf_counter() - start + times["cosine"][-1])
-            for mode in ("keyword", "hybrid"):
-                start = time.perf_counter()
-                rankings[mode] = await rank(gate, question, mode == "keyword")
-                times[mode].append(time.perf_counter() - start)
-            for mode, ranking in rankings.items():
-                if any(i not in counts for i in ranking):
-                    raise ValueError("Forbidden or unindexed result")
-                lanes[mode].append((ranking, gold))
-            per_query.append(
-                {
-                    "question_id": identity,
-                    "gold_count": len(gold),
-                    "whole_budget_relevant_count": {
-                        m: len(set(whole_prefix(r, full_counts)[0]) & gold)
-                        for m, r in rankings.items()
-                    },
-                    "relevant_ranks": {
-                        m: [i for i, d in enumerate(r, 1) if d in gold] for m, r in rankings.items()
-                    },
-                }
-            )
+        gate = MemoryGate(build_memory_module(conn, embedder=encoder, dim=384, clock=lambda: NOW))
+        ingest = await ingest_corpus(gate, corpus.documents)
+        results = await measure_queries(gate, encoder, bank, corpus.queries)
         db_bytes = (
             conn.execute("PRAGMA page_count").fetchone()[0]
             * conn.execute("PRAGMA page_size").fetchone()[0]
         )
     finally:
         conn.close()
+    return ingest, results, db_bytes
+
+
+def measurements(bank, results):
+    return {
+        "query_encode": timings(results.qtimes),
+        "metrics": {
+            k: stats(v, results.times[k], bank.counts, bank.full_counts)
+            for k, v in results.lanes.items()
+        },
+        "semantic_end_to_end_ms": {
+            mode: timings([a + b for a, b in zip(results.times[mode], results.qtimes, strict=True)])
+            for mode in ("cosine", "hybrid", "late_proxy")
+        },
+    }
+
+
+async def main(data, model):
+    corpus = Corpus(*inputs(data))
+    cold = time.perf_counter()
+    encoder = Encoder(model)
+    startup = time.perf_counter() - cold
+    bank = prepare_bank(encoder, model, corpus.documents)
+    ingest, results, db_bytes = await evaluate(encoder, bank, corpus)
     report = {
         "corpus_original": 12715,
         "queries_original": 256,
-        "corpus_included": len(documents),
-        "queries_included": len(queries),
-        "selection_sha256": selection,
-        "exclusions": exclusions,
+        "corpus_included": len(corpus.documents),
+        "queries_included": len(corpus.queries),
+        "selection_sha256": corpus.selection,
+        "exclusions": corpus.exclusions,
         "whole_source_budget_wordpieces": TEXT_BUDGET,
-        "all_queries_gold_count_gt1": sum(len(g) > 1 for _, _, g in queries),
+        "all_queries_gold_count_gt1": sum(len(g) > 1 for _, _, g in corpus.queries),
         "encoder_model": "paraphrase-MiniLM-L3-v2",
         "encoder_startup_s": startup,
-        "embedding_build_s": build_time,
+        "embedding_build_s": bank.build_time,
         "python": sys.version.split()[0],
         "numpy": np.__version__,
         "onnxruntime": ort.__version__,
         "morgan_index_s": ingest,
         "morgan_db_bytes": db_bytes,
-        "cosine_vectors_bytes": pooled.nbytes,
-        "late_proxy_token_bytes": sum(t.nbytes for t in tokens),
-        "query_encode": timings(qtimes),
-        "metrics": {k: stats(v, times[k], counts, full_counts) for k, v in lanes.items()},
-        "semantic_end_to_end_ms": {
-            mode: timings([a + b for a, b in zip(times[mode], qtimes, strict=True)])
-            for mode in ("cosine", "hybrid", "late_proxy")
-        },
+        "cosine_vectors_bytes": bank.pooled.nbytes,
+        "late_proxy_token_bytes": sum(t.nbytes for t in bank.words),
+        **measurements(bank, results),
         "scope_controls": await scope_controls(encoder),
         "process_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
         if sys.platform == "linux"
         else None,
-        "per_query": per_query,
+        "per_query": results.per_query,
         "model_answer_accuracy": None,
         "relay_lm_executed": False,
     }
