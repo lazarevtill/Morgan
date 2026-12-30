@@ -112,7 +112,7 @@ authorize evidence delivery.
 
 ## Results
 
-All four full author runs completed 253/253 questions in each lane, with identical
+All five full author runs completed 253/253 questions in each lane, with identical
 ordered per-question relevant-rank arrays and successful synthetic scope
 controls. The initial exploratory run did not freeze its exact runner and
 measured late-proxy rerank time separately; it is retained for the quality
@@ -136,16 +136,27 @@ SHA-256 `811f10180f7645af4019848f66265b0275c41d22523d2d77c5216ec3a7c3dc17`,
 has exactly the same 253 ordered per-question records, non-timing retrieval
 metrics, storage payload sizes, and scope controls as the second receipt.
 
-The fourth (current) runner separates corpus preparation, ingestion, ranking,
+The fourth runner separates corpus preparation, ingestion, ranking,
 recording, and measurement into typed structures and bounded helpers. It
 preserves artifact pins, scopes, algorithm and measurement boundaries. Its
 actual run used SHA-256
 `c27f4082b455cbe0bd1d679f6b775ff9c80220482afc9d89ac10dbb62f54fc38`
 (Git blob `194902708416265d78456fa5ae8ce5e395efa800`), same core basis.
-[Current-run numeric receipt](2026-12-30-relay-hotpot-refactor-recheck.json),
+[Fourth-run numeric receipt](2026-12-30-relay-hotpot-refactor-recheck.json),
 SHA-256 `c4313932e81185bc7526d7e2d97834f1ed791b418421dea76b6b7a022c937d21`,
 has the same ordered per-query records, non-timing retrieval metrics,
 storage payload sizes, and scope controls as the third receipt.
+
+The fifth (current) runner moves quiet logging to executable entry points,
+including both SciFact examples, so importing research helpers cannot change
+other code's logging configuration. CLI benchmark logging and the safety
+screen remain unchanged. Its actual run used SHA-256
+`a4499c0035813ceb17bfde8a4b3205ecf49f6f07df9a03a5cf36852c561903f3`
+(Git blob `6ed7f6161a7721c1dea920290f83fbedd847c989`), same core basis.
+[Current-run numeric receipt](2026-12-30-relay-hotpot-import-recheck.json),
+SHA-256 `a8ff71c65ace8966e95cf7925a6cee500f5a7ddd8e4a6e69f6272401a58d7c9f`,
+has the same ordered per-query records, non-timing retrieval metrics,
+storage payload sizes, and scope controls as the fourth receipt.
 
 | Path | Recall@5 | All support@5 | Recall@20 | All support@20 | MRR@20 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -188,13 +199,21 @@ query encoding p50/p95 1.69/2.43 ms; peak process RSS 1,447,141,376 bytes.
 These are independent observations, not a performance change from checksum
 metadata; the third-run receipt contains the first-rank timings as well.
 
-Current-run rank p50/p95 ms: keyword 72.38/94.53, hybrid 128.64/165.85,
+Fourth-run rank p50/p95 ms: keyword 72.38/94.53, hybrid 128.64/165.85,
 pooled cosine 8.13/12.18, late proxy 13.62/19.82. Semantic encode plus rank
 p50/p95 ms: hybrid 130.54/167.90, cosine 10.05/14.24, late proxy 15.51/22.50.
 Encoder startup 0.208 s, corpus encoding 44.135 s, actual stores 32.873 s;
 query encoding p50/p95 1.84/3.01 ms; peak process RSS 1,441,034,240 bytes.
 The measured storage sizes remain identical. These are separate observations,
 not a causal estimate of refactoring overhead.
+
+Current-run rank p50/p95 ms: keyword 69.97/92.90, hybrid 121.07/159.09,
+pooled cosine 7.92/11.40, late proxy 12.92/19.09. Semantic encode plus rank
+p50/p95 ms: hybrid 123.26/160.79, cosine 9.76/13.88, late proxy 14.75/22.36.
+Encoder startup 0.183 s, corpus encoding 41.439 s, actual stores 30.718 s;
+query encoding p50/p95 1.80/2.85 ms; peak process RSS 1,441,157,120 bytes.
+Storage sizes remain identical; these are separate observations rather than
+an estimate of the effect of moving logging configuration.
 
 Paired changes in the number of gold documents retrieved:
 

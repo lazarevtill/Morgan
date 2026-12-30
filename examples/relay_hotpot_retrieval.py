@@ -44,7 +44,6 @@ LIMIT = 128
 CANDIDATES = 50
 TEXT_BUDGET = 1024
 SELECTION = "2e98e216365760c692c3fec65461cf142a4c3da74ec5983a904fac479a2d24d0"
-structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
 
 
 def verify(directory, hashes):
@@ -468,6 +467,7 @@ async def main(data, model):
 
 
 if __name__ == "__main__":
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path)
     parser.add_argument("model", type=Path)

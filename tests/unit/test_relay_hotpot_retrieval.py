@@ -1,6 +1,8 @@
 """Research helper only; optional local encoder dependencies, no model/data downloads."""
 
 import importlib
+import subprocess
+import sys
 
 import pytest
 
@@ -47,3 +49,37 @@ def test_evidence_metric_and_timing():
     assert result["whole_source_budget_recall"] == 0.5
     assert result["whole_source_budget_all_support"] == 0
     assert result["whole_source_budget_mean_used"] == 600
+
+
+def test_research_import_preserves_info_recall_logging():
+    # A fresh interpreter reproduces pytest collection, not a cached module import.
+    code = """
+import asyncio
+import logging
+import structlog
+from structlog.testing import capture_logs
+
+wrapper = structlog.make_filtering_bound_logger(logging.INFO)
+structlog.configure(wrapper_class=wrapper)
+import examples.relay_hotpot_retrieval
+import examples.scifact_hybrid_recall
+assert structlog.get_config()['wrapper_class'] is wrapper
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import MemoryQuery
+
+async def recall():
+    conn = open_db(':memory:')
+    try:
+        module = build_memory_module(conn, embedder=FakeEmbedder(dim=16), dim=16)
+        with capture_logs() as logs:
+            await module.recall(MemoryQuery(user_id='fixture', project='scope', text='fruit'))
+        assert sum(entry['event'] == 'recall.done' for entry in logs) == 1
+    finally:
+        conn.close()
+
+asyncio.run(recall())
+"""
+    subprocess.run([sys.executable, "-B", "-c", code], check=True, timeout=30)
