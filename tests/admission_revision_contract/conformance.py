@@ -204,6 +204,36 @@ class _OpeningPending(MemoryReference):
         return super()._next(state, command)
 
 
+class _MutatingRefusal(MemoryReference):
+    """Intentionally corrupt state while rejecting a mismatched receipt."""
+
+    def cas(self, command):
+        try:
+            return super().cas(command)
+        except WithdrawalConflict:
+            if command.action == "retire" and command.operation_id == "close":
+                with self._lock:
+                    state = self._lookup(command.scope)
+                    self._states[command.scope.space_id] = replace(
+                        state, phase="retired", revision=state.revision + 1
+                    )
+            raise
+
+
+class _RewindingReplay(MemoryReference):
+    """Intentionally rewind a retired scope on exact historical prepare replay."""
+
+    def cas(self, command):
+        receipt = super().cas(command)
+        with self._lock:
+            state = self._lookup(command.scope)
+            if state.phase == "retired" and command.action == "prepare":
+                self._states[command.scope.space_id] = replace(
+                    state, revision=receipt.committed_revision
+                )
+        return receipt
+
+
 def _journal_fixture(tmp_path):
     scope = WithdrawalScope(deployment="a" * 32, space_id="b" * 32)
     journal = PrivateWithdrawalJournal.provision(tmp_path / "journal", scope)
@@ -224,29 +254,35 @@ def _initial(adapter: Operator, scope, anchor):
     assert start == State(scope, 0, anchor, "closed"), "Enrollment must start closed"
     with pytest.raises(WithdrawalConflict):
         adapter.enroll(scope, anchor)
+    assert adapter.current(scope) == start, "Duplicate enrollment refusal changed state"
     return start
 
 
 def _same_anchor_cas(adapter: Operator, scope, initial):
     _initial(adapter, scope, initial)
     opened = Command("open", scope, 0, "open-candidate")
-    assert adapter.cas(opened).committed_revision == 1, "Open candidate must advance revision"
+    assert adapter.cas(opened) == Outcome(opened, 1), "Open candidate receipt differs"
+    assert adapter.current(scope) == State(scope, 1, initial, "open-candidate")
     closed = Command("close", scope, 1, "close")
     receipt = adapter.cas(closed)
+    assert receipt == Outcome(closed, 2), "Close receipt differs"
     current = adapter.current(scope)
     assert current == State(scope, 2, initial, "closed"), "Close must fence same journal generation"
     with pytest.raises(WithdrawalConflict):
         adapter.cas(Command("stale-open", scope, 0, "open-candidate"))
-    assert adapter.cas(opened).committed_revision == 1, "Historical replay receipt changed"
+    assert adapter.current(scope) == current, "Stale command refusal changed state"
+    assert adapter.cas(opened) == Outcome(opened, 1), "Historical replay receipt changed"
+    assert adapter.current(scope) == current, "Historical opening receipt changed state"
     assert adapter.cas(closed) == receipt and adapter.current(scope) == current, (
         "Exact replay must not reopen or advance current state"
     )
     with pytest.raises(WithdrawalConflict):
         adapter.cas(replace(closed, action="retire"))
+    assert adapter.current(scope) == current, "Mismatched receipt refusal changed state"
 
 
 def _pending_gate(adapter: Operator, scope, initial, intent):
-    _initial(adapter, scope, initial)
+    start = _initial(adapter, scope, initial)
     command = Command("prepare", scope, 0, "prepare", intent)
     for mismatch in (
         intent.model_copy(update={"scope": scope.model_copy(update={"space_id": "f" * 32})}),
@@ -254,11 +290,14 @@ def _pending_gate(adapter: Operator, scope, initial, intent):
     ):
         with pytest.raises(WithdrawalConflict):
             adapter.cas(replace(command, intent=mismatch))
+        assert adapter.current(scope) == start, "Mismatched prepare refusal changed state"
     prepared = adapter.cas(command)
+    assert prepared == Outcome(command, 1), "Prepare receipt differs"
     state = adapter.current(scope)
     assert state == State(scope, 1, initial, "pending", intent), "Pending must close admission"
     with pytest.raises(WithdrawalConflict):
         adapter.cas(Command("open-pending", scope, 1, "open-candidate"))
+    assert adapter.current(scope) == state, "Pending open refusal changed state"
     with pytest.raises(WithdrawalConflict):
         adapter.cas(
             Command(
@@ -269,22 +308,27 @@ def _pending_gate(adapter: Operator, scope, initial, intent):
                 intent.model_copy(update={"receipt_id": "other"}),
             )
         )
+    assert adapter.current(scope) == state, "Mismatched completion refusal changed state"
     assert adapter.cas(command) == prepared and adapter.current(scope) == state, (
         "Pending replay changed state"
     )
-    adapter.cas(Command("complete", scope, 1, "complete", intent))
+    completed = Command("complete", scope, 1, "complete", intent)
+    assert adapter.cas(completed) == Outcome(completed, 2), "Complete receipt differs"
     assert adapter.current(scope) == State(scope, 2, intent.next_anchor, "closed"), (
         "Completion must not reopen admission"
     )
-    adapter.cas(Command("retire", scope, 2, "retire"))
-    assert adapter.current(scope).phase == "retired", "Retirement did not persist"
+    retirement = Command("retire", scope, 2, "retire")
+    assert adapter.cas(retirement) == Outcome(retirement, 3), "Retirement receipt differs"
+    retired = adapter.current(scope)
+    assert retired == State(scope, 3, intent.next_anchor, "retired"), "Retirement did not persist"
     with pytest.raises(WithdrawalConflict):
         adapter.enroll(scope, initial)
+    assert adapter.current(scope) == retired, "Retired enrollment refusal changed state"
     with pytest.raises(WithdrawalConflict):
         adapter.cas(Command("retired-open", scope, 3, "open-candidate"))
-    assert adapter.cas(command) == prepared and adapter.current(scope).phase == "retired", (
-        "Historical replay must not reopen retired scope"
-    )
+    assert adapter.current(scope) == retired, "Retired open refusal changed state"
+    assert adapter.cas(command) == prepared, "Historical prepared receipt changed"
+    assert adapter.current(scope) == retired, "Historical replay must not change retired state"
 
 
 def _competing_cas(adapter: Operator, scope, initial):
@@ -307,11 +351,16 @@ def _competing_cas(adapter: Operator, scope, initial):
     assert sum(receipt is not None for receipt in results) == 1, (
         "Competing CAS did not have exactly one winner"
     )
-    assert adapter.current(scope).revision == 1, "Competing CAS advanced twice"
+    winner = next(receipt for receipt in results if receipt is not None)
+    assert winner.committed_revision == 1 and winner.command in commands
+    phase = "closed" if winner.command.action == "close" else "open-candidate"
+    assert adapter.current(scope) == State(scope, 1, initial, phase), (
+        "Competing CAS state differs from winner"
+    )
 
 
 def _foreign_and_absent(adapter: Operator, scope, initial):
-    _initial(adapter, scope, initial)
+    start = _initial(adapter, scope, initial)
     for other in (
         scope.model_copy(update={"deployment": "e" * 32}),
         scope.model_copy(update={"space_id": "f" * 32}),
@@ -320,6 +369,9 @@ def _foreign_and_absent(adapter: Operator, scope, initial):
             adapter.current(other)
         with pytest.raises(WithdrawalConflict):
             adapter.cas(Command("foreign", other, 0, "open-candidate"))
+        assert adapter.current(scope) == start, "Foreign or absent command refusal changed state"
+        with pytest.raises(WithdrawalConflict):
+            adapter.current(other)
     foreign = scope.model_copy(update={"deployment": "e" * 32})
     with pytest.raises(WithdrawalConflict):
         adapter.enroll(foreign, initial)
@@ -328,11 +380,14 @@ def _foreign_and_absent(adapter: Operator, scope, initial):
     )
     # Explicitly enroll a second synthetic scope; its state remains independent.
     other = scope.model_copy(update={"space_id": "f" * 32})
-    adapter.enroll(other, initial)
+    assert adapter.enroll(other, initial) == State(other, 0, initial, "closed")
     first = Command("first-scope", scope, 0, "open-candidate")
-    adapter.cas(first)
+    assert adapter.cas(first) == Outcome(first, 1)
+    opened = adapter.current(scope)
+    assert opened == State(scope, 1, initial, "open-candidate")
     with pytest.raises(WithdrawalConflict):
         adapter.cas(replace(first, scope=other))
+    assert adapter.current(scope) == opened, "Cross-scope replay changed first authority"
     assert adapter.current(other) == State(other, 0, initial, "closed"), (
         "Cross-scope replay changed authority"
     )
@@ -344,8 +399,11 @@ def _uncertain(adapter: FaultControlledOperator, scope, initial):
     adapter.fail_once("before")
     with pytest.raises(UncertainOutcome):
         adapter.cas(first)
-    assert adapter.current(scope).revision == 0, "Before CAS fault modified state"
-    adapter.cas(first)
+    assert adapter.current(scope) == State(scope, 0, initial, "closed"), (
+        "Before CAS fault modified state"
+    )
+    assert adapter.cas(first) == Outcome(first, 1), "Before CAS retry receipt differs"
+    assert adapter.current(scope) == State(scope, 1, initial, "closed")
     second = Command("lost-after", scope, 1, "close")
     adapter.fail_once("after")
     with pytest.raises(UncertainOutcome):
@@ -366,7 +424,8 @@ def _uncertain(adapter: FaultControlledOperator, scope, initial):
     assert adapter.current(scope) == State(scope, 3, initial, "open-candidate"), (
         "Unexpected uncertain marker"
     )
-    adapter.cas(Command("reconcile-close", scope, 3, "close"))
+    close = Command("reconcile-close", scope, 3, "close")
+    assert adapter.cas(close) == Outcome(close, 4)
     assert adapter.cas(tentative) == Outcome(tentative, 3), "Historical uncertain receipt changed"
     assert adapter.current(scope) == State(scope, 4, initial, "closed"), (
         "Historical uncertain receipt reopened marker"
@@ -396,6 +455,18 @@ def test_conformance_rejects_broken_adapters(tmp_path):
         _pending_gate(_OpeningPending(scope.deployment), scope, initial, intent)
 
 
+def test_conformance_rejects_mutating_refusal(tmp_path):
+    scope, initial, _intent = _journal_fixture(tmp_path)
+    with pytest.raises(AssertionError, match="Mismatched receipt refusal changed state"):
+        _same_anchor_cas(_MutatingRefusal(scope.deployment), scope, initial)
+
+
+def test_conformance_rejects_rewinding_replay(tmp_path):
+    scope, initial, intent = _journal_fixture(tmp_path)
+    with pytest.raises(AssertionError, match="Historical replay must not change retired state"):
+        _pending_gate(_RewindingReplay(scope.deployment), scope, initial, intent)
+
+
 def test_content_only_restore_keeps_admission_revision_in_test_adapter(tmp_path, capsys):
     # Actual disposable content backup/restore; separate in-memory reference is
     # not a persisted independent authority or a protected restore gate.
@@ -415,3 +486,4 @@ def test_content_only_restore_keeps_admission_revision_in_test_adapter(tmp_path,
     assert adapter.current(scope) == before, "Content-only restore altered separate test authority"
     with pytest.raises(WithdrawalConflict):
         adapter.cas(Command("stale-reopen-after-restore", scope, 0, "open-candidate"))
+    assert adapter.current(scope) == before, "Stale post-restore refusal changed authority"
