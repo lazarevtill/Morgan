@@ -32,6 +32,7 @@ make those private artifacts available to a fresh clone.
 | [Team notes on LongMemEval-S](2026-12-22-team-notes-longmemeval.md) | 470 English questions through the note store: keywords alone against three local embedding models, and which survive a restart. |
 | [Keyword evidence on LongMemEval-S](2026-12-24-longmemeval-retrieval.md) | All 500 English questions through the handbook's keyword ranker, and 60 through the note store; finds evidence, does not judge answers. |
 | [Hindsight-inspired bounded retrieval](2026-12-29-hindsight-style-retrieval.md) | Frozen 32-case public ablation with equal allocated candidate slots and strict serialized context budget; graph proxy loses to hybrid; temporal parser inactive. |
+| [ReLay-inspired HotpotQA evidence](2026-12-30-relay-hotpot-retrieval.md) | Actual Morgan keyword/hybrid vs two fixed local retrieval baselines on 253 held-out queries; no ReLay reader or default change. |
 | [Explicit entity expansion](2026-12-29-explicit-entity-expansion.md) | Same-budget 60-case public LongMemEval comparison: no evidence gain, higher cost; research archive, not adopted. |
 | [FTS5 query quality](2026-12-25-fts-query-quality.md) | 3,904 public queries; long-query and fixed-vector fusion ablations; retain the default compiler. |
 | [Keyword evidence on SciFact](2026-12-scifact-keyword-retrieval.md) | 158 scientific claims against 4,401 abstracts; keyword recall equals plain SQLite FTS5. |
