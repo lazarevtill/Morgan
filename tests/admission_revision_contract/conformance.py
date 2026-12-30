@@ -204,6 +204,20 @@ class _OpeningPending(MemoryReference):
         return super()._next(state, command)
 
 
+class _DiscardingPending(MemoryReference):
+    """Intentionally discard a pending withdrawal on close or retirement."""
+
+    def __init__(self, deployment_id: str, action: Action):
+        super().__init__(deployment_id)
+        self._action = action
+
+    def _next(self, state, command):
+        if state.pending is not None and command.action == self._action:
+            phase = "closed" if command.action == "close" else "retired"
+            return replace(state, phase=phase, revision=state.revision + 1, pending=None)
+        return super()._next(state, command)
+
+
 class _MutatingRefusal(MemoryReference):
     """Intentionally corrupt state while rejecting a mismatched receipt."""
 
@@ -295,9 +309,11 @@ def _pending_gate(adapter: Operator, scope, initial, intent):
     assert prepared == Outcome(command, 1), "Prepare receipt differs"
     state = adapter.current(scope)
     assert state == State(scope, 1, initial, "pending", intent), "Pending must close admission"
-    with pytest.raises(WithdrawalConflict):
-        adapter.cas(Command("open-pending", scope, 1, "open-candidate"))
-    assert adapter.current(scope) == state, "Pending open refusal changed state"
+    denied: tuple[Action, ...] = ("open-candidate", "close", "retire")
+    for action in denied:
+        with pytest.raises(WithdrawalConflict):
+            adapter.cas(Command(f"{action}-pending", scope, 1, action))
+        assert adapter.current(scope) == state, f"Pending {action} refusal changed state"
     with pytest.raises(WithdrawalConflict):
         adapter.cas(
             Command(
@@ -453,6 +469,13 @@ def test_conformance_rejects_broken_adapters(tmp_path):
         _competing_cas(_IgnoringCAS(scope.deployment), scope, initial)
     with pytest.raises(pytest.fail.Exception):
         _pending_gate(_OpeningPending(scope.deployment), scope, initial, intent)
+
+
+@pytest.mark.parametrize("action", ["close", "retire"])
+def test_conformance_rejects_discarding_pending(tmp_path, action):
+    scope, initial, intent = _journal_fixture(tmp_path)
+    with pytest.raises(pytest.fail.Exception):
+        _pending_gate(_DiscardingPending(scope.deployment, action), scope, initial, intent)
 
 
 def test_conformance_rejects_mutating_refusal(tmp_path):
