@@ -117,6 +117,11 @@ cutoff. The default exact-evidence response remains unchanged. These options
 use the same already-authorized evidence endpoint and do not grant transfer
 or execution authority.
 
+Each exact evidence request reads space identity, schema and records in
+[one SQLite snapshot](decisions/team-evidence-snapshot.md). A correction committed after
+the identity read can first appear on the next request, even if the server selects the
+portable cutoff a moment later.
+
 The portable reference is **(source.namespace, memory_id)**, not the local ID alone:
 independent deployments can produce identical local note IDs. The opaque namespace is a
 domain-separated SHA-256 of the server's existing deployment and space IDs, verified against

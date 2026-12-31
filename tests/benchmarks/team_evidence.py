@@ -308,7 +308,8 @@ async def service(root, seed, arm):
 def score(seed, blocks):
     assert len(blocks) == 2 and all(len(arm) == PAIRS for arm in blocks)
     assert all(
-        len(row) == 128 and all(type(n) is int and n > 0 for n in row)
+        len(row) == 128
+        and all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in row)
         for arm in blocks
         for row in arm
     )

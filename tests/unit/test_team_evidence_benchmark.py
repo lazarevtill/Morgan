@@ -124,3 +124,10 @@ def test_optimized_python_rejected():
         [sys.executable, "-O", str(study.SCRIPT)], capture_output=True, text=True
     )
     assert result.returncode != 0 and "Assertions are required" in result.stderr
+
+
+def test_reject_boolean_observation():
+    times = blocks(lambda *_: 80)
+    times[0][0][0] = True
+    with pytest.raises(AssertionError):
+        study.score(study.DEV, times)
