@@ -13,9 +13,11 @@ retrieval path in the published comparisons regressed on raw-utterance questions
 
 from __future__ import annotations
 
+from contextlib import closing
 from unittest.mock import patch
 
 import pytest
+from pydantic import ValidationError
 
 from morgan_brain.composition import build_memory_module
 from morgan_brain.memory import module
@@ -101,6 +103,17 @@ async def test_only_facts_placed_beside_episodics_are_projected(gate):
     assert fact.support_state == "unsupported"
     exact = await gate.evidence(user_id="u", project="p", evidence_ids=["legacy"])
     assert exact.records == [fact]
+
+
+async def test_nonmatching_current_fact_still_requires_valid_confidence():
+    with closing(open_db(":memory:")) as conn:
+        gate = MemoryGate(build_memory_module(conn, embedder=None, dim=16))
+        await _add_facts(gate, 1, subject="harbor")
+        await _add_facts(gate, 1)
+        conn.execute("UPDATE facts SET confidence=1.5 WHERE subject='unrelated0'")
+        conn.commit()
+        with pytest.raises(ValidationError, match="confidence"):
+            await gate.recall(MemoryQuery(user_id="u", project="p", text="harbor", top_k=1))
 
 
 async def test_a_fact_sharing_no_content_word_is_never_placed(gate):
