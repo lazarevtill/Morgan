@@ -41,6 +41,7 @@ make those private artifacts available to a fresh clone.
 | [FTS5 query quality](2026-12-25-fts-query-quality.md) | 3,904 public queries; long-query and fixed-vector fusion ablations; retain the default compiler. |
 | [Accented keyword queries](2026-12-31-accented-queries/README.md) | Decomposed Spanish and Turkish exact names improved from 452 to 534 first hits in 534 searches. Direct SQLite tied. All 539 word-boundary checks passed. |
 | [Keyword evidence on SciFact](2026-12-scifact-keyword-retrieval.md) | 158 scientific claims against 4,401 abstracts; keyword recall equals plain SQLite FTS5. |
+| [Cited sentences on SciFact](2026-12-31-rationale-budget/README.md) | Combining two ranks recovered 95 of 158 complete claims within 2,048 bytes. The strongest simple control got 92 and raw fusion tied Morgan. |
 | [Russian/English team notes](2026-12-23-team-notes-bilingual.md) | 76 synthetic questions through team HTTP: with and without a reranker, both language directions, late answers at 128, 256 and 512 tokens, corrections and unanswerable questions. |
 | [September baseline](2026-09-phase0-baseline.md) | Original deterministic/live retrieval, fingerprint and archive-floor measurements. |
 | [Historical retrieval summary](historical-retrieval-summary.md) | Earlier bundled-probe table and real-archive 0.6B ablation/floor results; raw 0.6B artifacts unavailable. |
