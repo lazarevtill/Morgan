@@ -38,7 +38,7 @@ B remained a control on confirmation. The two CPUs used the same host and inputs
 
 ## Workload sensitivity and parity
 
-Operators can check whether long queries and complete misses explain the gain. Removing
+Operators can check whether long queries and unseen terms explain the gain. Removing
 both groups leaves 48 calls per block. Each row shows median large block times in ms
 for all 64 calls, followed by two ways of comparing C with A.
 
