@@ -1,3 +1,5 @@
+import pytest
+
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.memory.store.fts import FtsIndex, to_match_query
 
@@ -70,6 +72,40 @@ def test_long_natural_query_preserves_terms_and_project_scope(tmp_path):
     hits = idx.search(query, user_id="u", project="a", top_k=5)
     assert "a" in hits
     assert "other" not in hits
+
+
+def test_decomposed_accent_finds_the_whole_word_without_matching_fragments(tmp_path):
+    idx = _idx(tmp_path)
+    idx.add("city", "München", user_id="u")
+    idx.add("prefix", "Mu", user_id="u")
+    idx.add("suffix", "nchen", user_id="u")
+    idx.add("other", "Mu\u0308nchen", user_id="u", project="other")
+    assert idx.search("Mu\u0308nchen", user_id="u", top_k=5) == ["city"]
+
+
+@pytest.mark.parametrize("query", ["Cafe\u0301_Paris", "Cafe_\u0301Paris"])
+def test_accent_beside_underscore_keeps_both_alternatives(tmp_path, query):
+    idx = _idx(tmp_path)
+    idx.add("cafe", "Cafe near station", user_id="u")
+    idx.add("both", "Cafe in Paris", user_id="u")
+    idx.add("paris", "Paris", user_id="u")
+    assert set(idx.search(query, user_id="u", top_k=5)) == {"cafe", "both", "paris"}
+
+
+def test_underscore_compatibility_applies_only_to_its_own_term():
+    assert to_match_query("Cafe_Paris") == '"Cafe_Paris"'
+    assert to_match_query("Cafe\u0301_Paris Mu\u0308nchen run_id") == (
+        '"Cafe" OR "_Paris" OR "Mu\u0308nchen" OR "run_id"'
+    )
+
+
+def test_only_supported_marks_continue_words_and_never_start_them():
+    assert to_match_query("\u0308 \u0323") == ""
+    assert to_match_query("\u0308a\u0323\u0302b\u0305c") == '"a\u0323\u0302b" OR "c"'
+
+
+def test_compiler_keeps_hangul_spelling_quoted_operators_and_repetition():
+    assert to_match_query('가, "OR" \u1100\u1161 가') == '"가" OR "OR" OR "\u1100\u1161" OR "가"'
 
 
 def test_unicode61_recalls_accented_and_non_latin_terms(tmp_path):

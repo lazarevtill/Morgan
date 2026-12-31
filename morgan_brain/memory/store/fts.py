@@ -21,7 +21,13 @@ from morgan_brain.memory.store.db import write_transaction
 from morgan_brain.memory.store.tables import Erasure, ProjectColumn
 from morgan_brain.models import PERSONAL_PROJECT, MemoryStatus, Scope
 
-_TOKEN = re.compile(r"\w+", re.UNICODE)
+# unicode61 accepts these combining diacritics inside a word. Keep them with
+# the preceding letter so a decomposed accent cannot create two OR alternatives.
+_TOKEN = re.compile(
+    r"\w[\w\u0300-\u0304\u0306-\u030c\u030f\u0311\u031b"
+    r"\u0323-\u0328\u032d\u032e\u0330\u0331]*",
+    re.UNICODE,
+)
 
 #: ``fts_memories`` as this code creates it. ``status``, ``scope`` and ``author_id`` follow
 #: ``content`` rather than precede it, so ``content`` keeps the column index it had. Migration
@@ -42,9 +48,14 @@ _CREATE_FTS_MEMORIES = """CREATE VIRTUAL TABLE IF NOT EXISTS fts_memories USING 
 
 def to_match_query(text: str) -> str:
     """Turn arbitrary user text into a safe FTS5 MATCH expression (OR over quoted tokens)."""
-    tokens = _TOKEN.findall(text)
-    if not tokens:
-        return ""
+    tokens = []
+    for token in _TOKEN.findall(text):
+        # SQLite splits at underscores. Keep the original word boundaries here
+        # so joining across an accent cannot turn OR alternatives into a phrase.
+        if "_" in token:
+            tokens.extend(re.findall(r"\w+", token))
+        else:
+            tokens.append(token)
     return " OR ".join('"' + t.replace('"', '""') + '"' for t in tokens)
 
 
