@@ -1,4 +1,4 @@
-"""Measure complete SciFact rationales in 2,048 UTF-8 bytes. See the rationale-budget protocol."""
+"""Compare parent-first sentence packing to all 14 arms in the rationale-budget study."""
 
 import argparse
 import asyncio
@@ -31,13 +31,15 @@ from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind
 
 ARCHIVE = "11c621288d41ac144d29b13b0f8503b3820b7d6e8b1f6ff24dff335c196d76be"
 DEV_IDS = "9c8b461d4efe31a3c69471503b9a4e05437395cfd99617c79fd274c01adf1cde"
+M_DEV = "2387bf94c83d8c2be6805855fc1b767603313c618fca62918a0b7acee557483f"
 SCOPE = {"user_id": "benchmark", "project": "scifact"}
 BUDGET = 2048
-ARMS = ["empty", "global"] + [
-    f"{parent}_{policy}"
-    for parent in ("native_fts", "distinct_fts", "morgan")
-    for policy in ("whole", "lead", "matching", "fusion")
+PARENTS = ("native_fts", "distinct_fts", "morgan")
+CONTROLS = ["empty", "global"] + [
+    f"{parent}_{policy}" for parent in PARENTS for policy in ("whole", "lead", "matching", "fusion")
 ]
+ARMS = CONTROLS + [f"{parent}_parent_first" for parent in PARENTS]
+CANDIDATE = ARMS.index("morgan_parent_first")
 COLUMNS = [
     "complete",
     "rationalized_docs",
@@ -214,6 +216,7 @@ async def rankings(db, gate, query, texts):
 def orders(sentences, parents, bodies):
     yield []
     yield sentences
+    parent_first = []
     for docs in parents:
         rank = {d: i for i, d in enumerate(docs, 1)}
         assert len(rank) == len(docs) <= 20
@@ -227,6 +230,9 @@ def orders(sentences, parents, bodies):
         ]
         yield [r[-1] for r in matched]
         yield [r[-1] for r in sorted(matched)]
+        # Stable sort preserves the unique global sentence ordinal within each parent.
+        parent_first.append([r[-1] for r in sorted(matched, key=lambda r: r[2])])
+    yield from parent_first
 
 
 def pack(order, bodies, encoded):
@@ -311,6 +317,14 @@ async def evaluate(db, gate, texts, bodies, cohort):
     return rows, [h.hexdigest() for h in manifests]
 
 
+def check_controls(rows, hashes):
+    """Match both M development receipts, including every unannotated request."""
+    n = len(CONTROLS)
+    original = [{**r, "arms": r["arms"][:n]} for r in rows]
+    data = [CONTROLS, COLUMNS, original, hashes[:n]]
+    assert digest(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()) == M_DEV
+
+
 def summary(rows):
     if not rows:
         return {"count": 0}
@@ -328,8 +342,10 @@ def summary(rows):
             "cap_skips": sum(capped),
         }
         if docs:
+            changes = [r["arms"][CANDIDATE][0] - v for r, v in zip(rows, complete, strict=True)]
             stats[arm].update(
                 complete=sum(complete) / len(rows),
+                morgan_parent_first_wins_ties_losses=[changes.count(x) for x in (1, 0, -1)],
                 per_document=sum(covered) / docs,
                 source_recall=mean(s / r["documents"] for s, r in zip(sources, rows, strict=True)),
                 source_mrr=mean(1 / n if n else 0 for n in first),
@@ -339,23 +355,19 @@ def summary(rows):
 
 
 def comparison(rows):
-    candidate = ARMS.index("morgan_fusion")
-    raw = [i for i, arm in enumerate(ARMS) if arm.endswith("_fusion") and i != candidate]
-    controls = [i for i, arm in enumerate(ARMS) if not arm.endswith("_fusion")]
+    controls = range(len(CONTROLS))
+    raw = range(len(CONTROLS), CANDIDATE)
     counts = defaultdict(lambda: [0] * (len(ARMS) + 1))
     recalls = [Fraction() for _ in ARMS]
-    wins, losses = Counter(), Counter()
     for row in rows:
         block = counts[row["component"]]
         block[-1] += 1
         for i, outcome in enumerate(row["arms"]):
             block[i] += outcome[0]
             recalls[i] += Fraction(outcome[2], row["documents"])
-            wins[i] += row["arms"][candidate][0] > outcome[0]
-            losses[i] += row["arms"][candidate][0] < outcome[0]
 
     def gain(totals, rivals):
-        return Fraction(totals[candidate] - max(totals[i] for i in rivals), totals[-1])
+        return Fraction(totals[CANDIDATE] - max(totals[i] for i in rivals), totals[-1])
 
     population = list(counts.values())
     rng = random.Random(301)  # noqa: S311 - frozen bootstrap seed
@@ -370,7 +382,7 @@ def comparison(rows):
         distribution.sort()
         low, high = distribution[249], distribution[9749]
         delta = gain([sum(col) for col in zip(*population, strict=True)], rivals)
-        recall = (recalls[candidate] - max(recalls[i] for i in rivals)) / len(rows)
+        recall = (recalls[CANDIDATE] - max(recalls[i] for i in rivals)) / len(rows)
         return {
             "passed": delta >= Fraction(5, 100) and low > 0 and recall >= Fraction(-2, 100),
             "complete_delta": float(delta),
@@ -380,9 +392,6 @@ def comparison(rows):
 
     return {
         "components": len(population),
-        "morgan_fusion_wins_ties_losses": {
-            a: [wins[i], len(rows) - wins[i] - losses[i], losses[i]] for i, a in enumerate(ARMS)
-        },
         "policy": judge(controls, samples[0]),
         "specific": judge(raw, samples[1]),
     }
@@ -396,10 +405,13 @@ async def measure(path, holdout):
         ready = perf_counter()
         rows, hashes = await evaluate(db, gate, texts, bodies, cohort)
         end = perf_counter()
+    if not holdout:
+        check_controls(rows, hashes)
     annotated = [r for r in rows if r["documents"]]
     return {
         **meta,
         "archive_sha256": ARCHIVE,
+        "m_dev_sha256": M_DEV,
         "documents": len(texts),
         "stage": "holdout" if holdout else "dev",
         "seed": 301,
@@ -451,6 +463,8 @@ def main():
         assert prior["stage"] == "dev" and prior["policy"]["passed"]
         assert prior["archive_sha256"] == ARCHIVE and prior["runner_sha256"] == script
         assert prior["revision"] == head
+        assert prior["m_dev_sha256"] == M_DEV and prior["outcome_columns"] == COLUMNS
+        check_controls(prior["rows"], prior["package_sha256"])
         annotated = [r for r in prior["rows"] if r["documents"]]
         assert digest(json.dumps([r["id"] for r in annotated]).encode()) == DEV_IDS
         assert prior["arm_order"] == ARMS and prior["policy"] == comparison(annotated)["policy"]
