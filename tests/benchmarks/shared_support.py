@@ -249,7 +249,8 @@ def score(labels, blocks):
     assert Counter(labels) == GROUPS and len(blocks) == 2
     assert all(len(arm) == PAIRS for arm in blocks)
     assert all(
-        len(row) == len(labels) * PASSES and all(type(t) is int and t > 0 for t in row)
+        len(row) == len(labels) * PASSES
+        and all(isinstance(t, int) and not isinstance(t, bool) and t > 0 for t in row)
         for arm in blocks
         for row in arm
     )

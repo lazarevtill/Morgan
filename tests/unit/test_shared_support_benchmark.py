@@ -26,3 +26,10 @@ def test_cluster_tail_guard_is_independent_of_all_calls():
     assert result["guards"]["all_p95"]
     assert not result["guards"]["cluster_p95"]
     assert not result["passed"]
+
+
+def test_invalid_observation_cannot_pass_as_one_nanosecond():
+    labels = [name for name, count in GROUPS.items() for _ in range(count)]
+    malformed = [True, *([100] * 239)]
+    with pytest.raises(AssertionError):
+        score(labels, [[[100] * 240] * 8, [malformed] * 8])

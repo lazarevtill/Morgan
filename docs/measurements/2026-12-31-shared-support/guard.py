@@ -18,9 +18,13 @@ from morgan_brain.memory.store.db import open_db, read_transaction
 from morgan_brain.models import Memory, TemporalFact
 from pydantic import ValidationError
 
-if not __debug__:
-    raise SystemExit("Run with assertions enabled")
-assert Path(production.__file__).resolve().is_relative_to(Path.cwd())
+
+def require(ok, check):
+    if not ok:
+        raise AssertionError(check)
+
+
+require(Path(production.__file__).resolve().is_relative_to(Path.cwd()), "wrong checkout")
 structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
 T = datetime(2026, 10, 1, tzinfo=UTC)
 
@@ -70,8 +74,8 @@ errors = []
 
 async def read(g, ids, i=0, u="u", p="p"):
     result = await g.evidence(user_id=u, project=p, evidence_ids=ids, effective_at=t(i))
-    assert result.requested_ids == list(dict.fromkeys(ids))
-    assert all((r.user_id, r.project) == (u, p) for r in result.records)
+    require(result.requested_ids == list(dict.fromkeys(ids)), "requested ID order")
+    require(all((r.user_id, r.project) == (u, p) for r in result.records), "owner or project")
     checks.append(
         [
             result.requested_ids,
@@ -86,7 +90,7 @@ async def reject(label, g, ids, exc, part=""):
     try:
         await read(g, ids)
     except exc as e:
-        assert part in str(e)
+        require(part in str(e), "refusal reason")
         errors.append((label, type(e).__name__))
     else:
         raise AssertionError(label)
@@ -121,18 +125,24 @@ conflict = "conflicted_support"
 async def batch(g, i, expected, branch=None):
     ids = wanted + ([] if branch is None else ["left1", "left2", "left"])
     r = await read(g, ids, i)
-    assert r.missing_ids == ["unknown", "v-event", "v-fact", "q-event", "q-fact"]
-    assert [z.id for z in r.records] == [x for x in dict.fromkeys(ids) if x not in r.missing_ids]
+    require(
+        r.missing_ids == ["unknown", "v-event", "v-fact", "q-event", "q-fact"],
+        "foreign or unknown ID list",
+    )
+    require(
+        [z.id for z in r.records] == [x for x in dict.fromkeys(ids) if x not in r.missing_ids],
+        "returned ID order",
+    )
     for z in r.records:
         if z.id in pairs:
-            assert z.support_event_ids == pairs[z.id]
-            assert z.support_state == (expected if "a" in pairs[z.id] else cur), z
+            require(z.support_event_ids == pairs[z.id], "support lineage")
+            require(z.support_state == (expected if "a" in pairs[z.id] else cur), "current state")
         elif z.id in ("left1", "left2"):
-            assert z.support_state == branch, z
+            require(z.support_state == branch, "branch state")
         elif z.id == "direct":
-            assert z.support_state == "intrinsic"
+            require(z.support_state == "intrinsic", "intrinsic source")
         elif z.id == "infer":
-            assert z.support_state == "unsupported"
+            require(z.support_state == "unsupported", "unsupported source")
     return r
 
 
@@ -160,18 +170,28 @@ async def main(path):
         with patch.object(RevisionResolver, "support_state", count):
             first = await batch(g, 0, cur)
         print("Resolved facts", calls)
-        assert calls in (
-            list(pairs) + ["direct", "infer"],
-            [k for k in pairs if k not in ("copy", "b2")] + ["direct", "infer"],
+        require(
+            calls
+            in (
+                list(pairs) + ["direct", "infer"],
+                [k for k in pairs if k not in ("copy", "b2")] + ["direct", "infer"],
+            ),
+            "support checks",
         )
-        assert len((await read(g, ["ab"] * 32)).records) == 1
-        assert len((await read(g, ["absent" + str(i) for i in range(32)])).missing_ids) == 32
+        require(len((await read(g, ["ab"] * 32)).records) == 1, "duplicate IDs at limit")
+        require(
+            len((await read(g, ["absent" + str(i) for i in range(32)])).missing_ids) == 32,
+            "distinct IDs at limit",
+        )
         await reject("33", g, ["ab"] * 33, ValueError, "1 to 32")
         await reject("blank", g, ["ab", " "], ValueError, "nonempty")
         with read_transaction(a):
-            assert first == await batch(g, 1, cur)
+            require(first == await batch(g, 1, cur), "first read in transaction")
             await event(wr, "left", 1, ["a"])
-            assert a.in_transaction and first == await batch(g, 1, cur)
+            require(
+                a.in_transaction and first == await batch(g, 1, cur),
+                "caller snapshot after concurrent write",
+            )
         await batch(g, 1, old)
         for key in ["left1", "left2"]:
             await fact(g, key, ["left", "b"], 1)
@@ -211,12 +231,12 @@ async def main(path):
         ]:
             a.execute("BEGIN IMMEDIATE")
             try:
-                assert a.execute(sql).rowcount == 1
+                require(a.execute(sql).rowcount == 1, "invalid fixture row count")
                 await reject(label, g, ids, err, part)
-                assert a.in_transaction
+                require(a.in_transaction, "caller transaction after refusal")
             finally:
                 a.rollback()
-            assert past == await batch(g, 0, cur)
+            require(past == await batch(g, 0, cur), "rollback after refusal")
         for other in ["v-event", "q-event", "unknown"]:
             a.execute("BEGIN IMMEDIATE")
             try:
@@ -225,17 +245,20 @@ async def main(path):
                     (json.dumps(["b", other]),),
                 )
                 r = await read(g, ["ab", "copy", "b1", "b2"])
-                assert [z.support_state for z in r.records] == [cur, cur, old, old]
-                assert a.in_transaction
+                require(
+                    [z.support_state for z in r.records] == [cur, cur, old, old],
+                    "inactive foreign or missing supports",
+                )
+                require(a.in_transaction, "caller transaction after foreign support")
             finally:
                 a.rollback()
-            assert past == await batch(g, 0, cur)
+            require(past == await batch(g, 0, cur), "rollback after foreign support")
 
     ctx = open_evidence_context(path)
     with closing(ctx.conn):
         for i, st in [(3, old), (1, cur), (2, conflict)]:
-            assert await batch(ctx.gate, i, old, st) == truth[i]
-        assert await batch(ctx.gate, 0, cur) == past
+            require(await batch(ctx.gate, i, old, st) == truth[i], "restart state at cutoff")
+        require(await batch(ctx.gate, 0, cur) == past, "restart historical state")
     with closing(open_db(str(path))) as conn:
         g = gate(conn)
         conn.execute("VACUUM INTO ?", (str(snap),))
@@ -244,13 +267,18 @@ async def main(path):
     with closing(ctx.conn):
         ids = wanted + ["left1", "left2", "left", "right", "merged"]
         gone = await read(ctx.gate, ids, 3)
-        assert not gone.records and gone.missing_ids == list(dict.fromkeys(ids))
+        require(
+            not gone.records and gone.missing_ids == list(dict.fromkeys(ids)), "scoped deletion"
+        )
         for prefix, u, p in [("q", "u", "q"), ("v", "v", "p")]:
             r = await read(ctx.gate, [prefix + "-fact", prefix + "-event", "ab"], u=u, p=p)
-            assert r.missing_ids == ["ab"] and r.records[0].support_state == cur
+            require(
+                r.missing_ids == ["ab"] and r.records[0].support_state == cur,
+                "neighboring scope after deletion",
+            )
     ctx = open_evidence_context(snap)
     with closing(ctx.conn):
-        assert await batch(ctx.gate, 2, old, conflict) == truth[2]
+        require(await batch(ctx.gate, 2, old, conflict) == truth[2], "pre-deletion snapshot")
     print(
         len(checks),
         "full reads",
