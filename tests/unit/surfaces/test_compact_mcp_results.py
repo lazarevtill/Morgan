@@ -13,6 +13,7 @@ import pytest
 from morgan_brain.composition import build_memory_context
 from morgan_brain.models import Memory, MemorySource, TemporalFact
 from morgan_brain.surfaces.cli.commands import cmd_recall
+from morgan_brain.surfaces.cli.payloads import compact_facts
 from morgan_brain.surfaces.mcp_server import build_server
 
 LONG = "harbor " * 400
@@ -92,6 +93,44 @@ async def test_facts_are_bounded_with_a_count_of_the_rest(settings_for_tmp):
     assert (len(found["facts"]), found["remaining"]) == (2, 4)
     assert found["facts"][0]["subject"] == "s9" and found["facts"][0]["truncated"] is True
     assert (await server.call_tool("facts", {"project": "p"}))["remaining"] == 0
+
+
+async def test_facts_limit_keeps_the_newer_instant_across_offsets(settings_for_tmp):
+    ctx = build_memory_context(settings_for_tmp)
+    try:
+        await ctx.gate.upsert_fact(
+            _fact(1), now=datetime.fromisoformat("2025-08-21T18:00:00+09:00")
+        )
+        await ctx.gate.upsert_fact(_fact(2, LONG), now=datetime(2025, 8, 21, 10, tzinfo=UTC))
+    finally:
+        ctx.conn.close()
+    found = await build_server(settings_for_tmp).call_tool("facts", {"project": "p", "limit": 1})
+    assert (len(found["facts"]), found["remaining"]) == (1, 1)
+    newest = found["facts"][0]
+    assert newest["subject"] == "s2" and newest["recorded_at"] == "2025-08-21T10:00:00+00:00"
+    assert newest["truncated"] is True
+
+
+def test_facts_order_preserves_ties_extreme_dates_and_original_offsets():
+    times = {
+        "missing": None,
+        "earliest": "0001-01-01T00:00:00+14:00",
+        "legacy": "2025-08-21T10:00:00",
+        "same": "2025-08-21T15:45:00+05:45",
+        "later": "2025-08-21T07:00:00.000001-03:00",
+        "latest": "9999-12-31T23:59:59.999999-12:00",
+        "also_missing": None,
+    }
+    rows = [{"id": key, "recorded_at": stamp, "object": "x"} for key, stamp in times.items()]
+    found = compact_facts({"facts": rows}, limit=len(rows))
+    expected = ["latest", "later", "legacy", "same", "earliest", "missing", "also_missing"]
+    assert [f["id"] for f in found["facts"]] == expected
+    assert [f.get("recorded_at") for f in found["facts"]] == [times[key] for key in expected]
+
+
+def test_facts_reject_malformed_recording_time():
+    with pytest.raises(ValueError):
+        compact_facts({"facts": [{"recorded_at": "invalid", "object": "x"}]}, limit=1)
 
 
 async def test_cli_json_keeps_every_field_and_the_whole_text(settings_for_tmp):
