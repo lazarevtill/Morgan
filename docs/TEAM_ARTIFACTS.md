@@ -219,6 +219,49 @@ rollback or item-withdrawal interlock; those require separate policy and
 serving/restore enforcement. Do not use it to claim continuing authorization
 or to recall already disclosed copies.
 
+### Private review from the command line
+
+The opt-in module command uses the same SDK and wire format. With your existing
+`MORGAN_TEAM_URL` and `MORGAN_TEAM_TOKEN` or `MORGAN_TEAM_TOKEN_FILE` configuration,
+select explicit source IDs and review the output privately. No new server route or MCP tool
+is installed. For example, in a shell with a private review directory:
+
+```sh
+umask 077
+python -m morgan_brain.team_context_cli preview --space platform \
+  --root "$ROOT_ID" --select "$SOURCE_ID" > preview.json
+```
+
+The root is always included; omit `--select` for root-only, or repeat it for more sources.
+The command reads the bounded complete graph **inside the trusted source client** before
+projecting it. Withheld source bodies are not printed. The selected root, source text and
+reference metadata may still be sensitive or include credentials in historical records;
+this is not a content redactor. Do not put results in agent logs, a shared directory or a
+remote processor. Shell redirection controls file permissions; the module does not create
+or manage private files. Use a new private file rather than replacing a retained observation.
+
+For a previously reviewed selection, obtain `EXPECTED_SHA` and `EXPECTED_NAMESPACE` from
+separately retained trusted anchors, not by re-hashing the untrusted preview. Verify offline
+or request a new observation at the explicit source:
+
+```sh
+python -m morgan_brain.team_context_cli verify \
+  --expected-sha256 "$EXPECTED_SHA" --expected-namespace "$EXPECTED_NAMESPACE" < preview.json
+python -m morgan_brain.team_context_cli revalidate --space platform \
+  --expected-sha256 "$EXPECTED_SHA" --expected-namespace "$EXPECTED_NAMESPACE" \
+  < preview.json > fresh-preview.json
+```
+
+`verify` requires no configured endpoint or credentials and prints only `{"valid":true}`.
+It checks an integrity record, not the present lifecycle or disclosure rights. `revalidate`
+checks the retained anchors before resolving credentials or sending a source request and
+returns the same private preview schema with a fresh cutoff. Keep the previous reviewed
+selection and anchor until a human has reviewed the new one. All three commands use UTF-8
+JSON; retained input is bounded (4 MiB plus 128 bytes for explicit digest and framing),
+with duplicate keys and malformed input refused. Operation errors produce no JSON on stdout
+and no input text or credentials in the diagnostic; exit status is nonzero. These are read
+operations, never transfer, import, model-processing, write or execution authorization.
+
 **Actual human transfer remains a separate authorization boundary.** Even the root's
 text can contain sensitive derived content or private references, and minimal reference
 IDs or lifecycle states may themselves be sensitive. Do not send this preview to a
