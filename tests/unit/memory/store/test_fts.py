@@ -1,3 +1,5 @@
+import pytest
+
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.memory.store.fts import FtsIndex, to_match_query
 
@@ -79,6 +81,22 @@ def test_decomposed_accent_finds_the_whole_word_without_matching_fragments(tmp_p
     idx.add("suffix", "nchen", user_id="u")
     idx.add("other", "Mu\u0308nchen", user_id="u", project="other")
     assert idx.search("Mu\u0308nchen", user_id="u", top_k=5) == ["city"]
+
+
+@pytest.mark.parametrize("query", ["Cafe\u0301_Paris", "Cafe_\u0301Paris"])
+def test_accent_beside_underscore_keeps_both_alternatives(tmp_path, query):
+    idx = _idx(tmp_path)
+    idx.add("cafe", "Cafe near station", user_id="u")
+    idx.add("both", "Cafe in Paris", user_id="u")
+    idx.add("paris", "Paris", user_id="u")
+    assert set(idx.search(query, user_id="u", top_k=5)) == {"cafe", "both", "paris"}
+
+
+def test_underscore_compatibility_applies_only_to_its_own_term():
+    assert to_match_query("Cafe_Paris") == '"Cafe_Paris"'
+    assert to_match_query("Cafe\u0301_Paris Mu\u0308nchen run_id") == (
+        '"Cafe" OR "_Paris" OR "Mu\u0308nchen" OR "run_id"'
+    )
 
 
 def test_only_supported_marks_continue_words_and_never_start_them():

@@ -48,9 +48,14 @@ _CREATE_FTS_MEMORIES = """CREATE VIRTUAL TABLE IF NOT EXISTS fts_memories USING 
 
 def to_match_query(text: str) -> str:
     """Turn arbitrary user text into a safe FTS5 MATCH expression (OR over quoted tokens)."""
-    tokens = _TOKEN.findall(text)
-    if not tokens:
-        return ""
+    tokens = []
+    for token in _TOKEN.findall(text):
+        # SQLite splits at underscores. Keep the original word boundaries here
+        # so joining across an accent cannot turn OR alternatives into a phrase.
+        if "_" in token:
+            tokens.extend(re.findall(r"\w+", token))
+        else:
+            tokens.append(token)
     return " OR ".join('"' + t.replace('"', '""') + '"' for t in tokens)
 
 
