@@ -200,7 +200,7 @@ def observations(rows, baseline=False):
     results = []
     for i, (schedule, units, trace, selected) in enumerate(rows):
         assert len(schedule) == len(units) == 5 + (i // 5) % 2
-        assert all(type(n) is int and n > 0 for n in units)
+        assert all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in units)
         assert schedule.startswith("0") and "0" not in schedule[1:]
         assert all(units[int(x)] == size for x, size in zip(schedule, units, strict=True))
         distinct = "".join(x for j, x in enumerate(schedule) if j == 0 or x != schedule[j - 1])
@@ -209,7 +209,11 @@ def observations(rows, baseline=False):
         assert units[0] <= remaining
         fitting = {x for x in schedule[1:] if units[int(x)] <= remaining}
         target = next((x for x in schedule if x in fitting), "0")
-        fallback = next((x for x in schedule[1:3] + schedule[-1] if x in fitting), "0")
+        probes = schedule[1:3] + schedule[-1]
+        # Call one is the base. Stop at the first admissible probe, even for nonmonotone costs.
+        fallback, fallback_calls = next(
+            ((x, call) for call, x in enumerate(probes, start=2) if x in fitting), ("0", 4)
+        )
         assert not fitting.intersection(trace[1:-1])
         assert selected == (trace[-1] if trace[-1] in fitting else "0")
         assert selected != "0" or len(trace) == 4
@@ -220,6 +224,8 @@ def observations(rows, baseline=False):
                 "feasible": int(target != "0"),
                 "matched": int(selected == target != "0"),
                 "fallback": int(fallback == target != "0"),
+                "fallback_admissions": int(fallback != "0"),
+                "fallback_calls": fallback_calls,
                 "calls": len(trace),
                 "repeated": int(len(set(trace)) < len(trace)),
                 "infeasible_refusals": int(target == "0"),

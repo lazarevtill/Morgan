@@ -48,6 +48,17 @@ def test_not_enough_to_beat_main_when_fallback_does_better():
     assert result["guards"] and not result["passed"]
 
 
+def test_fallback_calls_include_base_and_nonreference_admissions():
+    rows, _ = synthetic(0)
+    rows[1] = ["01234", [1000, 9000, 8000, 2900, 2100], "0123", "3"]
+    rows[2] = ["01234", [1000, 4000, 3500, 3000, 2100], "01", "1"]
+    rows[3] = ["01234", [1000, 9000, 3900, 8100, 2100], "012", "2"]
+    results = study.observations(rows, baseline=True)[:4]
+    assert [r["fallback"] for r in results] == [0, 0, 1, 1]
+    assert [r["fallback_admissions"] for r in results] == [0, 1, 1, 1]
+    assert [r["fallback_calls"] for r in results] == [4, 4, 2, 3]
+
+
 def test_rejects_infeasible_admission_and_unscheduled_probe():
     _, rows = synthetic(48)
     rows[1][3] = "3"
