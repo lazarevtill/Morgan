@@ -37,7 +37,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
@@ -46,7 +46,8 @@ from weakref import WeakKeyDictionary
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.session import ServerSession
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.types import ContentBlock, TextContent, ToolAnnotations
+from pydantic import TypeAdapter
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -164,6 +165,28 @@ READ_ONLY_TOOLS: tuple[str, ...] = tuple(
 )
 
 _ToolFn = Callable[..., Awaitable[dict[str, Any]]]
+_READ_SERIALIZER = TypeAdapter(dict[str, Any]).serializer
+
+
+class _CompactMCP(FastMCP):
+    """Compact the text copy of a read while retaining both SDK validation stages."""
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> Sequence[ContentBlock] | dict[str, Any]:
+        result = await super().call_tool(name, arguments)
+        # FastMCP 1.30 returns (blocks, validated dictionary) for these tools.
+        # Keep the pair so the transport still validates the output schema.
+        if name in READ_ONLY_TOOLS and isinstance(result, tuple) and len(result) == 2:
+            blocks, data = result
+            if (
+                isinstance(blocks, list)
+                and len(blocks) == 1
+                and isinstance(blocks[0], TextContent)
+                and isinstance(data, dict)
+            ):
+                blocks[0].text = _READ_SERIALIZER.to_json(data).decode()
+        return result
 
 
 @dataclass
@@ -266,7 +289,7 @@ def build_server(settings: Settings | None = None) -> MorganMcpServer:
     passes the one it built for its own flags.
     """
     settings = settings if settings is not None else settings_for("mcp")
-    mcp = FastMCP("morgan")
+    mcp = _CompactMCP("morgan")
     session_id = _SessionIds()
 
     async def remember(

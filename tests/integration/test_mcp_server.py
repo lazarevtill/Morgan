@@ -79,6 +79,42 @@ async def test_facts_and_ask_morgan_are_project_scoped_from_the_argument(tmp_pat
     assert out["project"] == "acme"
 
 
+async def test_only_mcp_reads_compact_the_text_of_the_same_scoped_result(tmp_path):
+    server = build_server(Settings(data_dir=str(tmp_path), embedding_backend="none"))
+    body = 'Crossing 🌐 "этаж"  \t\\lane\nsecond line'
+    scope = {"project": "atlas", "effective_at": "2026-01-02T00:00:00Z"}
+    ids = ["visible", "foreign", "absent"]
+    await server.call_tool(
+        "remember", {**scope, "project": "other", "text": "outside-only", "event_id": "foreign"}
+    )
+    async with create_connected_server_and_client_session(server.mcp) as session:
+        write = await session.call_tool(
+            "remember", {**scope, "text": body, "event_id": "visible", "source": "user_stated"}
+        )
+        assert not write.isError and "\n" in write.content[0].text
+        assert json.loads(write.content[0].text) == write.structuredContent
+        for name, args in (
+            ("evidence", {**scope, "ids": ids}),
+            ("inspect_context", {**scope, "ids": ids}),
+            ("recall", {**scope, "query": "Crossing"}),
+            ("facts", {"project": "atlas"}),
+        ):
+            direct = await server.call_tool(name, args)
+            result = await session.call_tool(name, args)
+            assert not result.isError and len(result.content) == 1
+            text = result.content[0].text
+            assert text == json.dumps(direct, ensure_ascii=False, separators=(",", ":"))
+            assert json.loads(text) == result.structuredContent
+            assert "outside-only" not in text
+            if name == "evidence":
+                assert direct["missing_ids"] == ["foreign", "absent"]
+                assert [row["content"] for row in direct["results"]] == [body]
+
+        refusal = await session.call_tool("recall", {"query": "Crossing", "top_k": 0})
+        assert refusal.isError and refusal.structuredContent is None
+        assert "top_k must be between" in refusal.content[0].text
+
+
 async def test_a_model_that_did_not_write_the_space_reaches_the_client_as_its_message(tmp_path):
     """Through the SDK's own request handling: what a client receives is the result the server
     turns ``EmbeddingSpaceMismatch`` into -- its message, never a traceback."""
