@@ -125,7 +125,7 @@ scores unchanged. CPU 4 ran the initial comparison, CPU 9 the independent compar
 
 The commands use the latest candidate. Set `head` to the original candidate above to reproduce
 the first comparison. Run each split serially. Confirm only after a local development pass.
-No running server, model, account or persistent key is needed. The temporary files contain synthetic notes.
+No server, model, account or persistent key is needed. The temporary notes are synthetic.
 The guard checks the 17 fixed responses against SHA-256
 `79db3b4f3418c4767ca3b5918ba9b5d58b91718711ee2b8f0d43f127ee316fc6`.
 
@@ -191,3 +191,19 @@ the primary calls. The last column gives the reduction in median total time at w
 
 The unmodified-clock guard reproduced the fixed digest. The read during a concurrent
 commit still returned the old snapshot and the next read still saw the new record.
+
+## Local clock and test coverage
+
+Reviewers checking recovery behavior should separate host-clock failures from the controlled
+timing runs. In a local Linux run at `49fa314`, 2,851 tests passed, 15 failed, seven were
+skipped and eight failed during setup. The scratch interpreter lacked pip and ensurepip.
+One wheel test and eight bundle setup errors concerned packaging. Of the other 14 tests,
+13 passed on each of main and `620fc53` in a paired rerun. The two failing cases differed.
+[GitHub Linux](https://github.com/lazarevtill/Morgan/actions/runs/52993025013/job/164080148215)
+passed 2,874 tests with seven skips on `49fa314`.
+
+In a separate panel at `6cd0dd0`, 140 of 141 tests passed locally. The CLI revalidation
+check refused a preview. A single isolated rerun passed on both main and this revision.
+In a paired control, both refused observations one microsecond or six seconds earlier and
+accepted equal or later observations. The failed run did not record those timestamps.
+A backwards step is a possible explanation. Keep the original refusal and require clean CI.
