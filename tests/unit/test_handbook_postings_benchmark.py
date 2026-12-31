@@ -72,6 +72,14 @@ def rounds(b=800, d=720):
     return [{"A": row(900), "B": row(b), "D": row(d)} for _ in range(12)]
 
 
+@pytest.mark.parametrize("invalid", [True, 0, -1, 1.5, "1"])
+def test_measurements_require_positive_integers(invalid):
+    row = rounds()[0]["D"]
+    row["times_ns"]["big"][0] = invalid
+    with pytest.raises(AssertionError):
+        study.metrics(row)
+
+
 def test_inclusive_twenty_and_ten_percent_and_no_switch():
     exact = study.score(rounds())
     assert exact["selected"] == "D" and exact["passed"]

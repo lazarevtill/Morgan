@@ -314,13 +314,17 @@ def worker(source, manifest, probes, indices):
     return {"times_ns": costs, "rss_kib": rss, "checks": checks}
 
 
+def positive_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def metrics(row):
     ns, rss = row["times_ns"], row["rss_kib"]
     values = {k: ns[k] for k in ("startup", "cold", "one_shot")}
-    assert all(type(n) is int and n > 0 for n in values.values()) and ns["cold"] >= ns["startup"]
+    assert all(positive_int(n) for n in values.values()) and ns["cold"] >= ns["startup"]
     for space in SPACES:
         times = ns[space]
-        assert len(times) == 64 and all(type(t) is int and t > 0 for t in times)
+        assert len(times) == 64 and all(positive_int(t) for t in times)
         values[space] = sum(times)
         for p in (50, 95, 99):
             values[f"{space}_p{p}"] = sorted(times)[(64 * p - 1) // 100]
@@ -328,7 +332,7 @@ def metrics(row):
         values[group] = sum(ns["big"][j::8])
     values["without_long_unseen"] = values["big"] - values["long"] - values["unseen"]
     peaks = [rss[k] for k in (*STAGES, "final")]
-    assert all(type(n) is int and n > 0 for n in peaks) and peaks == sorted(peaks)
+    assert all(positive_int(n) for n in peaks) and peaks == sorted(peaks)
     return values
 
 
