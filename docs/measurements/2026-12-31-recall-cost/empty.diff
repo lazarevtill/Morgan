@@ -1,0 +1,29 @@
+diff --git a/morgan_brain/memory/revisions.py b/morgan_brain/memory/revisions.py
+index cb62c864778a5154f9f6f86dc6911f13f0242ae3..9c3cf88254bef21344e22dbd5913ee6afc3db98d 100644
+--- a/morgan_brain/memory/revisions.py
++++ b/morgan_brain/memory/revisions.py
+@@ -112,4 +112,5 @@ class RevisionResolver:
+                         link.value AS parent_id
+                     FROM activated AS child, json_each(child.revises_event_ids) AS link
++                    WHERE child.revises_event_ids <> '[]'
+                 )
+                 SELECT candidate.id FROM activated AS candidate
+diff --git a/tests/unit/memory/test_revision_rank_eligibility.py b/tests/unit/memory/test_revision_rank_eligibility.py
+index 4a0868c7c55e51e8b9ae978847dc39ccf74c2270..54d9f16a9fda256915b6e71d57461fed4150fee9 100644
+--- a/tests/unit/memory/test_revision_rank_eligibility.py
++++ b/tests/unit/memory/test_revision_rank_eligibility.py
+@@ -1,4 +1,5 @@
+ """Revision eligibility must precede real SQLite vector/FTS limits and the floor."""
+
++import sqlite3
+ from datetime import UTC, datetime, timedelta, timezone
+
+@@ -63,4 +64,8 @@ def test_guard_suppresses_parent_without_hiding_sibling_or_null_origin(revisions
+         conn.execute("ALTER TABLE memories DROP COLUMN origin_kind")
+         assert ids() == expected | {"guard"}
++        if revisions:
++            conn.execute("UPDATE memories SET revises_event_ids='[' WHERE id='root'")
++            with pytest.raises(sqlite3.OperationalError, match="malformed JSON"):
++                ids()
+     finally:
+         conn.close()

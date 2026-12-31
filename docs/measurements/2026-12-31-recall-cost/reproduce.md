@@ -63,3 +63,48 @@ order. Compute percentiles by nearest rank within a block and take the median ac
 The benchmark checks every ranking digest and metric before emitting a receipt. Peak resident
 memory covers both in-memory databases in that process. Neither storage size nor RSS measures
 the cost of the eligibility operation alone.
+
+## Project filter, procedural lookup and revision controls
+
+Use this continuation to check the two project-filter receipts, both failed selection rounds
+and the three-way lifecycle control. The secondary study changes only the split constants
+and returns development statistics before the original held-out gate. It never evaluates
+the new held-out fixture. The two origin patches are incremental.
+
+```bash
+git worktree add --detach "$work/project" "$base"
+git -C "$work/project" apply --index "$record/project.diff"
+test "$(git -C "$work/project" write-tree)" = e7fd38e695a1d8333b613ef885bd25c80ac10bb7
+git -C "$work/project" commit -qm "Replay A"
+taskset -c 4 python -B "$run/scoped_recall.py" "$work/main" "$work/project" > "$work/a-first.json"
+PYTHONPATH=. python -B "$run/explicit_revision_control.py" > "$work/explicit.json"
+sha256sum "$work/explicit.json"
+git worktree add --detach "$work/origin" "$(git -C "$work/clock" rev-parse HEAD)"
+git -C "$work/origin" apply --index "$record/origin.diff"
+test "$(git -C "$work/origin" write-tree)" = 342427096950a202df713c1b6b769d169dc02671
+git -C "$work/origin" commit -qm "Replay C1"
+git worktree add --detach "$work/empty" "$(git -C "$work/origin" rev-parse HEAD)"
+git -C "$work/empty" apply --index "$record/empty.diff"
+test "$(git -C "$work/empty" write-tree)" = 17fc9f616e97a2f13c539af78f115c05db1b65ae
+git -C "$work/empty" commit -qm "Replay C2"
+sed -e 's/2048, 4, 131/2048, 4, 431/' -e 's/8192, 16, 881/8192, 8, 2213/' \
+  -e 's/8192, 1, 881/8192, 1, 2213/' "$run/scoped_recall.py" |
+  sed -e '/^PAIRS =/i PANELS = {"dev": "dev"}' \
+      -e '/^    held = stats/,/^    return {$/c\    return {' \
+      -e '/"timing_gate": passed,/d' > "$work/development.py"
+sha256sum "$work/development.py"
+for candidate in origin empty; do
+  for comparison in main clock origin; do
+    if test "$candidate" = "$comparison"; then continue; fi
+    taskset -c 4 python -B "$work/development.py" "$work/$comparison" "$work/$candidate" \
+      > "$work/$candidate-vs-$comparison.json"
+  done
+done
+```
+
+The development runner's SHA-256 is
+`dfb84055e25da7eb7deca251be107670dd8e0971e5f3e256e9cb69e3e7de4118`.
+For each scope panel, percentiles in the JSON pool measured queries across blocks.
+The p95 regression check uses the median of each arm's block p95s. Only whole paired
+blocks enter the bootstrap. Each run checks complete ordered response digests after the
+first reference result has passed an independent membership and cardinality oracle.

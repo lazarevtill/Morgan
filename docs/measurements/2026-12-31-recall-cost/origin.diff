@@ -1,0 +1,95 @@
+diff --git a/morgan_brain/memory/revisions.py b/morgan_brain/memory/revisions.py
+index 4480e52d50597525ba17df112bcf82e5f9804e31..cb62c864778a5154f9f6f86dc6911f13f0242ae3 100644
+--- a/morgan_brain/memory/revisions.py
++++ b/morgan_brain/memory/revisions.py
+@@ -95,10 +95,15 @@ class RevisionResolver:
+         params: tuple[object, ...] = (user_id, project, project, beside, cutoff_us)
+         if "status" in self._columns:
+             sql += " AND candidate.status='stored'"
++        has_origin = "origin_kind" in self._columns
+         if "revision_root_id" in self._columns:
+             sql = """
+                 WITH activated AS MATERIALIZED (
+-                    SELECT id,user_id,project,revision_root_id,revises_event_ids FROM memories
++                    SELECT id,user_id,project,revision_root_id,revises_event_ids"""
++            if has_origin:
++                sql += ",origin_kind"
++            sql += """
++                    FROM memories
+                     WHERE user_id=? AND (? IS NULL OR project IN (?, ?)) AND status='stored'
+                     AND (created_at IS NULL OR
+                         morgan_effective_us(created_at)<=?)
+@@ -114,14 +119,9 @@ class RevisionResolver:
+                     AND child.revision_root_id=COALESCE(candidate.revision_root_id,candidate.id)
+                 )
+             """
+-        if "origin_kind" in self._columns:
+-            # Procedural clarification turns remain durable exact evidence/history,
+-            # but must not crowd their unresolved source family out of ranked recall.
+-            sql += (
+-                " AND NOT EXISTS (SELECT 1 FROM memories AS procedural "
+-                "WHERE procedural.id=candidate.id "
+-                "AND procedural.origin_kind='ask_conflict_guard')"
+-            )
++        if has_origin:
++            # A procedural child still suppresses its parent before leaving ranked recall.
++            sql += " AND candidate.origin_kind IS NOT 'ask_conflict_guard'"
+         return EventCandidates(sql, params)
+
+     def validate_parents(self, memory: Memory) -> str:
+diff --git a/tests/unit/memory/test_revision_rank_eligibility.py b/tests/unit/memory/test_revision_rank_eligibility.py
+index e2f8f63d14e6d0501ef26864361ff5058c32bd72..4a0868c7c55e51e8b9ae978847dc39ccf74c2270 100644
+--- a/tests/unit/memory/test_revision_rank_eligibility.py
++++ b/tests/unit/memory/test_revision_rank_eligibility.py
+@@ -9,6 +9,7 @@ from morgan_brain.memory.embedder import FakeEmbedder
+ from morgan_brain.memory.gate import MemoryGate
+ from morgan_brain.memory.revisions import RevisionResolver, _effective_us
+ from morgan_brain.memory.store.db import open_db
++from morgan_brain.memory.store.episodic import EpisodicStore
+ from morgan_brain.models import Memory, MemoryQuery, MemorySource, MemoryStatus
+
+ JAN = datetime(2026, 1, 1, tzinfo=UTC)
+@@ -28,6 +29,43 @@ class RankedEmbedder(FakeEmbedder):
+         return [1.0, 0.0, 0.0, 0.0]
+
+
++@pytest.mark.parametrize("revisions", [False, True])
++def test_guard_suppresses_parent_without_hiding_sibling_or_null_origin(revisions):
++    conn = open_db(":memory:")
++    try:
++        conn.execute(
++            """CREATE TABLE memories (
++                id TEXT PRIMARY KEY, user_id TEXT DEFAULT 'owner', project TEXT DEFAULT 'personal',
++                created_at TEXT, status TEXT DEFAULT 'stored', origin_kind TEXT,
++                revision_root_id TEXT, revises_event_ids TEXT DEFAULT '[]'
++            )"""
++        )
++        conn.execute(
++            """INSERT INTO memories (id, origin_kind, revision_root_id, revises_event_ids) VALUES
++                ('root', 'remember', 'root', '[]'),
++                ('left', 'remember', 'root', '["root"]'),
++                ('right', NULL, 'root', '["root"]'),
++                ('guard', 'ask_conflict_guard', 'root', '["left"]')"""
++        )
++        if not revisions:
++            conn.execute("ALTER TABLE memories DROP COLUMN revision_root_id")
++            conn.execute("ALTER TABLE memories DROP COLUMN revises_event_ids")
++        store = EpisodicStore(conn, initialize=False)
++
++        def ids():
++            query = RevisionResolver(store, conn=conn, at=SEP).ranked_candidates(
++                user_id="owner", project="personal"
++            )
++            return {row["id"] for row in conn.execute(query.sql, query.params)}
++
++        expected = {"right"} if revisions else {"root", "left", "right"}
++        assert ids() == expected
++        conn.execute("ALTER TABLE memories DROP COLUMN origin_kind")
++        assert ids() == expected | {"guard"}
++    finally:
++        conn.close()
++
++
+ @pytest.mark.parametrize("floor", [None, 0.1])
+ async def test_superseded_plateau_cannot_hide_current_leaf_or_decide_floor(tmp_path, floor):
+     conn = open_db(str(tmp_path / "rank.db"))
