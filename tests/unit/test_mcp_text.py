@@ -10,8 +10,11 @@ from tests.benchmarks import mcp_text
 async def test_scoped_mcp_responses(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     fixture = mcp_text.Fixture(91, 15)
-    digest, rows = await mcp_text.collect(fixture, tmp_path, check_controls=True)
-    assert len(digest) == 64
+    digest, rows, discovery, probes = await mcp_text.collect(fixture, tmp_path, check_controls=True)
+    assert len(digest) == len(discovery) == 64
+    assert [(t, error) for t, error, _, _ in probes] == [
+        (tool, error) for tool in mcp_text.TOOLS for error in (False, True)
+    ]
     assert [(r["tool"], r["size"]) for r in rows] == [
         ("facts", 1),
         ("facts", 8),

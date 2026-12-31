@@ -1,4 +1,4 @@
-"""Measure available text savings on personal MCP responses, without changing a server."""
+"""Measure available text savings and optionally require the exact predicted SDK results."""
 
 import argparse
 import base64
@@ -168,6 +168,31 @@ def unique(pairs):
     return obj
 
 
+def verify_pair(old, new, head):
+    require(re.fullmatch("[a-f0-9]{40}", head) and new["head"] == head != HEAD, "wrong revision")
+    require(re.fullmatch("[a-f0-9]{64}", old["discovery"]), "missing discovery")
+    for key in ("discovery", "schema", "split", "controls"):
+        require(to_json(old[key]) == to_json(new[key]), "incompatible panel")
+
+    def compare(original, actual):
+        require(render(original)[1]["compact_sha256"] == digest(actual.encode()), "changed result")
+
+    require(len(old["probes"]) == 8, "missing controls")
+    for (tool, error), a, b in zip(
+        ((t, e) for t in TOOLS for e in (False, True)), old["probes"], new["probes"], strict=True
+    ):
+        require(len(a) == len(b) == 4 and a[0] == tool and a[1] is error, "wrong control")
+        require(to_json(a[:3]) == to_json(b[:3]), "changed direct control")
+        if error:
+            require(a[3] == b[3], "changed refusal")
+        else:
+            compare(a[3], b[3])
+    for a, b in zip(old["rows"], new["rows"], strict=True):
+        for key in ("fixture", "tool", "size"):
+            require(to_json(a[key]) == to_json(b[key]), "unpaired call")
+        compare(a["result"], b["result"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -175,11 +200,23 @@ def main():
         mode.add_argument("--" + split, dest="split", action="store_const", const=split)
     parser.add_argument("input", type=Path)
     parser.add_argument("vocab_dir", type=Path)
+    parser.add_argument("--candidate", nargs=2, metavar=("RESULTS", "SHA"))
     args = parser.parse_args()
     raw = args.input.read_bytes()
     data = json.loads(raw, object_pairs_hook=unique)
+    candidate = {}
+    if args.candidate:
+        path, head = args.candidate
+        actual = Path(path).read_bytes()
+        verify_pair(data, json.loads(actual, object_pairs_hook=unique), head)
+        candidate = {
+            "candidate": head,
+            "candidate_sha256": digest(actual),
+            "discovery": data["discovery"],
+        }
     rows = measure(data, args.split, args.vocab_dir)
     return {
+        **candidate,
         **{k: data[k] for k in ("head", "split", "schema", "controls")},
         "input_sha256": digest(raw),
         "scorer_sha256": digest(Path(__file__).read_bytes()),

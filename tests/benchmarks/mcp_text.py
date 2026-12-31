@@ -1,4 +1,4 @@
-"""Collect synthetic, matched MCP responses from the frozen baseline.
+"""Collect synthetic, matched MCP responses from a clean pinned checkout.
 
 Run this external script from the clean checkout. Keep the JSON output in scratch.
 Only run --holdout after the separate development and implementation decisions.
@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import platform
+import re
 import sqlite3
 import subprocess
 import sys
@@ -299,13 +300,15 @@ async def matched(server, session, tool, args, *, invalid=False):
 
 async def controls(f, call):
     missing = [*f.foreign, "absent"]
+    results = []
     for tool, valid, invalid in (
         ("facts", {"subject": "absent"}, {"limit": 201}),
         ("recall", {"query": "absent"}, {"query": f.term, "top_k": 21}),
         ("evidence", {"ids": missing}, {"ids": []}),
         ("inspect_context", {"ids": missing}, {"ids": [str(i) for i in range(17)]}),
     ):
-        value, _ = await call(tool, valid)
+        value, raw = await call(tool, valid)
+        results.append([tool, False, value, raw])
         if tool == "facts":
             check(not value["facts"] and value["remaining"] == 0, "Unexpected fact")
         elif tool == "recall":
@@ -316,7 +319,9 @@ async def controls(f, call):
                 and not value["sources" if tool == "inspect_context" else "results"],
                 "Foreign record",
             )
-        await call(tool, invalid, invalid=True)
+        error, raw = await call(tool, invalid, invalid=True)
+        results.append([tool, True, error, raw])
+    return results
 
 
 async def collect(f, directory, *, check_controls=False):
@@ -336,11 +341,10 @@ async def collect(f, directory, *, check_controls=False):
         server.mcp, read_timeout_seconds=timedelta(seconds=10)
     ) as session:
         tools = (await session.list_tools()).tools
-        schemas = {
-            t.name: t.model_dump(mode="json", by_alias=True, exclude_none=True)
-            for t in tools
-            if t.name in TOOLS
-        }
+        check(len(tools) == 7, "Expected seven tools")
+        declarations = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in tools]
+        discovery = hashlib.sha256(compact(declarations).encode()).hexdigest()
+        schemas = {t["name"]: t for t in declarations if t["name"] in TOOLS}
         check(
             set(schemas) == set(TOOLS)
             and all(
@@ -361,26 +365,26 @@ async def collect(f, directory, *, check_controls=False):
             value, raw = await call(tool, args)
             f.verify(tool, size, args, value)
             results.append({"tool": tool, "size": size, "result": raw})
-        if check_controls:
-            await controls(f, call)
+        probes = await controls(f, call) if check_controls else []
     wal = path.with_name("morgan.db-wal")
     check(
         path.read_bytes() == before and (not wal.exists() or not wal.stat().st_size),
         "Reads changed the database",
     )
-    return digest, results
+    return digest, results, discovery, probes
 
 
-def verify_environment():
+def verify_environment(head=BASE):
     def git(*args):
         return subprocess.check_output(["git", *args], text=True).strip()
 
     root = Path.cwd()
     check(
-        git("rev-parse", "HEAD") == BASE
+        re.fullmatch("[a-f0-9]{40}", head)
+        and git("rev-parse", "HEAD") == head
         and Path(git("rev-parse", "--show-toplevel")) == root
         and not git("status", "--porcelain"),
-        "Use a clean baseline checkout",
+        "Use a clean checkout at the expected revision",
     )
     check(
         os.environ.get("PYTHONHASHSEED") == "0"
@@ -408,16 +412,30 @@ def verify_environment():
     )
 
 
-async def panel(split):
+async def panel(split, head):
     rows = []
+    discovery = set()
+    probes = []
     for i in range(16):
         fixture = Fixture(3709 if split == "dev" else 8161, i)
         with TemporaryDirectory(dir=Path.cwd()) as tmp:
-            digest, results = await collect(fixture, Path(tmp), check_controls=i == 0)
+            digest, results, tools, checks = await collect(
+                fixture, Path(tmp), check_controls=i == 0
+            )
+        discovery.add(tools)
+        probes.extend(checks)
         check(digest == SCHEMA, "Discovery changed")
         rows.extend({"fixture": i, **row} for row in results)
-    check(len(rows) == 128, "Incomplete panel")
-    return {"head": BASE, "split": split, "schema": SCHEMA, "controls": 8, "rows": rows}
+    check(len(discovery) == 1 and len(rows) == 128 and len(probes) == 8, "Incomplete panel")
+    return {
+        "head": head,
+        "split": split,
+        "schema": SCHEMA,
+        "controls": 8,
+        "rows": rows,
+        "discovery": discovery.pop(),
+        "probes": probes,
+    }
 
 
 def main():
@@ -425,17 +443,18 @@ def main():
     modes = parser.add_mutually_exclusive_group(required=True)
     for split in ("dev", "holdout"):
         modes.add_argument("--" + split, action="store_const", dest="split", const=split)
-    split = parser.parse_args().split
+    parser.add_argument("--head", default=BASE, help="Exact checkout under test")
+    args = parser.parse_args()
     configure_logging(logging.CRITICAL)
-    verify_environment()
+    verify_environment(args.head)
     for name in list(os.environ):
         if name.startswith(("MORGAN_", "FASTMCP_")):
             del os.environ[name]
     with TemporaryDirectory() as tmp, chdir(tmp):
         for name in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "MORGAN_DATA_DIR"):
             os.environ[name] = tmp
-        result = asyncio.run(panel(split))
-    verify_environment()
+        result = asyncio.run(panel(args.split, args.head))
+    verify_environment(args.head)
     print(compact(result))
 
 

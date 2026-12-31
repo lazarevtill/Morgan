@@ -79,3 +79,33 @@ def test_offline_refuses_changed_vocabulary_before_loading_tokenizer(tmp_path):
     (tmp_path / "cl100k_base.tiktoken").write_bytes(b"YQ== 0\n")
     with pytest.raises(ValueError, match="unexpected vocabulary"):
         s.offline(tmp_path, "cl100k_base")
+
+
+def test_candidate_preserves_schemas_successes_and_refusals():
+    obj = {"event": [None, True, "  a  b\n"]}
+    head = "1" * 40
+
+    def panel(revision, text):
+        result = wire(obj, text=text)
+        probes = []
+        for tool in s.TOOLS:
+            probes.extend([[tool, False, obj, result], [tool, True, "empty", "error message"]])
+        return {
+            "head": revision,
+            "schema": "2" * 64,
+            "discovery": "3" * 64,
+            "controls": 8,
+            "probes": probes,
+            "split": "dev",
+            "rows": [{"fixture": 0, "tool": "facts", "size": 1, "result": result}],
+        }
+
+    a = panel(s.HEAD, None)
+    b = panel(head, to_json(obj).decode())
+    s.verify_pair(a, b, head)
+    for altered in ({"discovery": "4" * 64}, {"rows": []}, {"rows": a["rows"]}):
+        with pytest.raises(ValueError):
+            s.verify_pair(a, b | altered, head)
+    b["probes"][1][3] += "!"
+    with pytest.raises(ValueError, match="refusal"):
+        s.verify_pair(a, b, head)
