@@ -267,7 +267,11 @@ class _LexicalIndex:
     def rank(self, query: str) -> tuple[list[int], list[int]]:
         terms = sorted(set(_terms(query)) & self.idf.keys())
         scores = [
-            sum(self.idf[term] * (2.2 * doc[term]) / (doc[term] + norm) for term in terms)
+            sum(
+                self.idf[term] * (2.2 * count) / (count + norm)
+                for term in terms
+                if (count := doc.get(term))
+            )
             for doc, norm in zip(self.documents, self.norm, strict=True)
         ]
         identifiers = set(IDENTIFIER.findall(query.casefold()))
