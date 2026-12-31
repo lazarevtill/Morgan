@@ -46,6 +46,8 @@ def index(report, revision, split):
                 all(re.fullmatch(f"candidate_{k}_000[0-9][0-9]", i) for i in ids), "candidate ID"
             )
         require(len(r["rank"]) == len(r["reverse"]), "tie control length")
+        if len(r["rank"]) < 8:
+            require(set(r["rank"]) == set(r["reverse"]), "tie control membership")
         rows[k] = r
     return rows
 

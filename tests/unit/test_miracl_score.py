@@ -51,6 +51,19 @@ def test_component_and_receipt_checks(monkeypatch):
         s.align(old, {**new, "rows": [row, row]}, split)
 
 
+def test_reversed_ties_can_change_membership_only_at_full_depth():
+    k = "dev_query7"
+    ids = [f"candidate_{k}_{i:05d}" for i in range(9)]
+    row = {"id": k, "exposed": True, "positive": [], "rank": ids[:7], "reverse": ids[1:8]}
+    report = {"revision": s.HEADS[1], "split": "dev", "assignment": "a" * 64, "rows": [row]}
+    with pytest.raises(s.Invalid, match="tie control membership"):
+        s.index(report, s.HEADS[1], "dev")
+    row["reverse"] = row["rank"][::-1]
+    assert s.index(report, s.HEADS[1], "dev")[k] == row
+    row.update(rank=ids[:8], reverse=ids[1:])
+    assert s.index(report, s.HEADS[1], "dev")[k] == row
+
+
 def test_paired_hit_transitions_and_resampling():
     x = {
         "id": "q",
