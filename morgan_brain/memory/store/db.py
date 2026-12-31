@@ -15,7 +15,14 @@ import sqlite_vec  # type: ignore[import-untyped]
 from morgan_brain.memory.migrations import require_supported_version
 from morgan_brain.memory.store.transactions import read_transaction, write_transaction
 
-__all__ = ["open_db", "open_readonly", "read_transaction", "readonly_uri", "write_transaction"]
+__all__ = [
+    "open_db",
+    "open_readonly",
+    "prepare_readonly",
+    "read_transaction",
+    "readonly_uri",
+    "write_transaction",
+]
 
 
 def open_db(path: str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
@@ -88,14 +95,19 @@ def open_readonly(path: str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connecti
         readonly_uri(path), uri=True, timeout=busy_timeout_ms / 1000, check_same_thread=False
     )
     try:
-        conn.row_factory = sqlite3.Row
-        conn.enable_load_extension(True)
-        try:
-            sqlite_vec.load(conn)
-        finally:
-            conn.enable_load_extension(False)
-        conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        prepare_readonly(conn)
     except BaseException:
         conn.close()
         raise
     return conn
+
+
+def prepare_readonly(conn: sqlite3.Connection) -> None:
+    """Prepare an already read-only connection for Morgan's stores."""
+    conn.row_factory = sqlite3.Row
+    conn.enable_load_extension(True)
+    try:
+        sqlite_vec.load(conn)
+    finally:
+        conn.enable_load_extension(False)
+    conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()

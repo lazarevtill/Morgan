@@ -11,10 +11,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from starlette.testclient import TestClient
 
+from morgan_brain.surfaces import team_storage
 from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app, main
 from morgan_brain.team_artifacts import TeamArtifact
 
@@ -209,7 +211,10 @@ def test_first_exact_read_of_offline_provisioned_space_is_empty(team: Deployment
     assert team.operator("create", "sales")[0] == 0
     path = team.data / "sales" / "morgan.db"
     before = path.read_bytes()
-    assert team.call("evidence", "sales", ids=["unknown", "also-unknown"]) == (
+    with patch("morgan_brain.memory.store.db.sqlite_vec.load") as load:
+        reply = team.call("evidence", "sales", ids=["unknown", "also-unknown"])
+    load.assert_not_called()
+    assert reply == (
         200,
         {"space": "sales", "records": [], "missing_ids": ["unknown", "also-unknown"]},
     )
@@ -222,20 +227,50 @@ def test_first_exact_read_of_offline_provisioned_space_is_empty(team: Deployment
     assert team.call("evidence", "sales", ids=["unknown"]) == REFUSED
 
 
+def test_evidence_checks_schema_on_the_identity_snapshot(
+    team: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity = team_storage._identity
+    readers = []
+
+    def advance_version(conn: sqlite3.Connection, space: str) -> team_storage.Identity | None:
+        found = identity(conn, space)
+        readers.append(conn)
+        if len(readers) == 1:
+            with closing(sqlite3.connect(team.data / "platform/morgan.db", timeout=0.1)) as writer:
+                writer.execute("PRAGMA user_version=2147483647")
+                writer.commit()
+        return found
+
+    monkeypatch.setattr(team_storage, "_identity", advance_version)
+    assert team.call("evidence", ids=["unknown"]) == (
+        200,
+        {"space": "platform", "records": [], "missing_ids": ["unknown"]},
+    )
+    assert team.call("evidence", ids=["unknown"]) == REFUSED
+    assert len(readers) == 2
+    for reader in readers:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            reader.execute("SELECT 1")
+
+
 def test_only_the_operators_check_scans_the_whole_database(
     team: Deployment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ran: list[str] = []
+    connections = []
     connect = sqlite3.connect
 
     def traced(*args: Any, **options: Any) -> sqlite3.Connection:
         conn = connect(*args, **options)
+        connections.append(conn)
         conn.set_trace_callback(ran.append)
         return conn
 
     monkeypatch.setattr(sqlite3, "connect", traced)
     status, found = team.call("evidence", ids=["unknown"])
     assert (status, found["missing_ids"]) == (200, ["unknown"])
+    assert len(connections) == 1
     assert ran and "PRAGMA quick_check" not in ran
     team.operator("check")
     assert "PRAGMA quick_check" in ran
