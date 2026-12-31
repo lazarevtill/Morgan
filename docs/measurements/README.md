@@ -43,6 +43,7 @@ make those private artifacts available to a fresh clone.
 | [Russian/English team notes](2026-12-23-team-notes-bilingual.md) | 76 synthetic questions through team HTTP: with and without a reranker, both language directions, late answers at 128, 256 and 512 tokens, corrections and unanswerable questions. |
 | [September baseline](2026-09-phase0-baseline.md) | Original deterministic/live retrieval, fingerprint and archive-floor measurements. |
 | [Historical retrieval summary](historical-retrieval-summary.md) | Earlier bundled-probe table and real-archive 0.6B ablation/floor results; raw 0.6B artifacts unavailable. |
+| [Historical fact listings](2026-12-31-facts-cutoff/README.md) | CLI and MCP returned the expected facts and query time on all 32 explicit requests, including fork and merge boundaries. |
 | [December retrieval quality](2026-12-retrieval-quality.md) | Four embedding models, the query instruction, rejected ranking changes and consolidation with a live chat model, on the bundled probes and public English and Russian questions. |
 | [September closing checks](2026-09-phase0-closing.md) | Migration, recovery, provider and configuration acceptance against that baseline. |
 | [Fact recall allocations](2026-12-31-fact-projection/README.md) | Deferring full fact records cut peak traced Python allocations by 45.81% on a replicated synthetic workload. |
