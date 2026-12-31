@@ -6,7 +6,6 @@ import argparse
 import asyncio
 import hashlib
 import json
-import resource
 import sqlite3
 import sys
 import time
@@ -198,9 +197,13 @@ async def main(directory: Path, endpoint: str) -> None:
             * ctx.conn.execute("PRAGMA page_size").fetchone()[0]
         )
         result["process_peak_rss_platform"] = sys.platform
-        result["process_peak_rss_bytes"] = peak_rss_bytes(
-            sys.platform, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        )
+        result["process_peak_rss_bytes"] = None
+        if sys.platform in ("linux", "darwin"):
+            import resource
+
+            result["process_peak_rss_bytes"] = peak_rss_bytes(
+                sys.platform, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            )
         print(json.dumps(result, indent=2))
     finally:
         ctx.conn.close()

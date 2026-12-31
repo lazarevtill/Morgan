@@ -7,7 +7,6 @@ import asyncio
 import hashlib
 import json
 import math
-import resource
 import statistics
 import sys
 import time
@@ -456,13 +455,15 @@ async def main(data, model):
         "late_proxy_token_bytes": sum(t.nbytes for t in bank.words),
         **measurements(bank, results),
         "scope_controls": await scope_controls(encoder),
-        "process_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
-        if sys.platform == "linux"
-        else None,
+        "process_peak_rss_bytes": None,
         "per_query": results.per_query,
         "model_answer_accuracy": None,
         "relay_lm_executed": False,
     }
+    if sys.platform == "linux":
+        import resource
+
+        report["process_peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     print(json.dumps(report, indent=2))
 
 
