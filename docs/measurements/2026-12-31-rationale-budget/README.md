@@ -4,10 +4,12 @@ Engineers assembling small context packages can use this result to distinguish f
 a relevant source from including enough of it. The strongest simple method recovered
 all required sentences for **92 of 158** claims. Combining document and sentence ranks
 reached **95**. Standalone SQLite reached the same 95. Keep the current runtime.
+The [parent-first follow-up](parent.md) recovered more complete claims but lost source
+coverage. The [wave report](./wave.md) puts both decisions in context.
 
 | Hypothesis | Owner | Baseline | Candidate | Dataset | Quality delta | Cost delta | Security | Independent reproduction | Decision | Evidence | Next step |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| M, combine document and sentence ranks | Retrieval | Best of 11 nonfusion policies | Morgan keyword retrieval and rank fusion at `622dd81` | Screened SciFact dev | +1.90 points on complete claims, zero over raw fusion | Same 2,048-byte cap and zero model calls | Scope, source and citation checks passed | All 3,738 outcomes and 14 package hashes matched | Reject | [Run](m-dev.json), [Replication](independent-m-dev.json) | Test an ordering rule separately |
+| M, combine document and sentence ranks | Retrieval | Best of 11 nonfusion policies | Morgan keyword retrieval and rank fusion at `622dd81` | Screened SciFact dev | +1.90 points on complete claims, zero over raw fusion | Same 2,048-byte cap and zero model calls | Scope, source and citation checks passed | All 3,738 outcomes and 14 package hashes matched | Reject | [Run](m-dev.json), [Replication](independent-m-dev.json) | See [parent-first results](parent.md) |
 
 ## Evidence quality
 
@@ -77,7 +79,7 @@ The screen retained 4,401 of 5,183 documents. Of 300 development claims it exclu
 entered this experiment. The annotated cohort had previously been measured for document
 retrieval. This study makes no answer-quality or production claim.
 
-The [runner](../../../tests/benchmarks/rationale_budget.py) and tests were frozen at
+The [runner][m-runner] and tests were frozen at
 `622dd81e66d12e81a66302d4515244572359e007` after a synthetic tie check caught
 rounding in rank fusion. The protocol commit was `908271f0b2a29a0ce5e5cd32a5ef1ce53c303571`.
 Both used the memory implementation at `f2d8857d41928d60f456461b61afdf7f076c91cc`.
@@ -113,3 +115,5 @@ echo "$work"
 For an exact check, both scored row arrays have SHA-256
 `bcf406a34222d35f62e3d970ee5e4afb508df8ad31799231b3bf73227d856711`
 using sorted keys and compact JSON. Raw claims, abstracts and generated answers are absent.
+
+[m-runner]: https://github.com/lazarevtill/Morgan/blob/622dd81e66d12e81a66302d4515244572359e007/tests/benchmarks/rationale_budget.py

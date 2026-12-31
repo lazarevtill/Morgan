@@ -13,15 +13,26 @@ from pathlib import Path
 
 from examples.scifact_recall import SAFE_EXCLUSION, STOP
 
-if not __debug__:
-    raise SystemExit("Run with assertions enabled")
+
+def require(ok, check):
+    if not ok:
+        raise AssertionError(check)
+
+
 trial = json.loads(Path(sys.argv[1]).read_bytes())
 archive = Path(sys.argv[2])
-assert (
+require(
     hashlib.sha256(archive.read_bytes()).hexdigest()
-    == "11c621288d41ac144d29b13b0f8503b3820b7d6e8b1f6ff24dff335c196d76be"
+    == "11c621288d41ac144d29b13b0f8503b3820b7d6e8b1f6ff24dff335c196d76be",
+    "archive hash",
 )
 with tarfile.open(archive, "r:gz") as tf:
+    for member in ("corpus", "claims_dev"):
+        with tf.extractfile("data/" + member + ".jsonl") as inp:
+            require(
+                hashlib.sha256(inp.read()).hexdigest() == trial["jsonl_sha256"][member],
+                "input file hash",
+            )
     with tf.extractfile("data/claims_dev.jsonl") as inp:
         dev = [json.loads(s) for s in inp]
     corpus = {}
@@ -36,7 +47,10 @@ with tarfile.open(archive, "r:gz") as tf:
                 excluded.append(d)
             else:
                 corpus[d] = (text, body)
-assert len(corpus) == 4401 and len(dev) == 300 and excluded == trial["excluded_documents"]
+require(
+    len(corpus) == 4401 and len(dev) == 300 and (excluded == trial["excluded_documents"]),
+    "screened corpus",
+)
 profiles = []
 for claim in dev:
     t = " ".join(unicodedata.normalize("NFKC", claim["claim"]).casefold().split())
@@ -64,13 +78,14 @@ for i, c in enumerate(dev):
     if any(d not in corpus for d in c["evidence"]):
         why.append("screened_document")
     if why:
-        assert trial["excluded_claims"][str(c["id"])] == why
+        require(trial["excluded_claims"][str(c["id"])] == why, "claim exclusion reason")
     else:
         cohort.append((c, components[i]))
 ids = [c["id"] for c, _ in cohort if c["evidence"]]
-assert (
+require(
     hashlib.sha256(json.dumps(ids).encode()).hexdigest()
-    == "9c8b461d4efe31a3c69471503b9a4e05437395cfd99617c79fd274c01adf1cde"
+    == "9c8b461d4efe31a3c69471503b9a4e05437395cfd99617c79fd274c01adf1cde",
+    "development selection",
 )
 
 
@@ -133,7 +148,7 @@ def check(name, candidates, atom=False):
             chosen += group
             counts[d] += len(group)
     result = compact([[d, s, corpus[d][1][s]] for d, s in chosen])
-    assert len(result) <= 2048 and len(chosen) == len(set(chosen))
+    require(len(result) <= 2048 and len(chosen) == len(set(chosen)), "package limits")
     manifest[name].update(result)
     citations = set(chosen)
     covered = sum(
@@ -153,12 +168,7 @@ def check(name, candidates, atom=False):
         skips,
         cap,
     ]
-    assert vector == r["arms"][arms.index(name)], (
-        name,
-        r["id"],
-        vector,
-        r["arms"][arms.index(name)],
-    )
+    require(vector == r["arms"][arms.index(name)], "per-claim measurements")
 
 
 # Descriptive only. Check the cheapest complete set after ranking, without feeding labels back.
@@ -193,7 +203,24 @@ diagnosis = {}
 
 for (c, component), r in zip(cohort, trial["rows"], strict=True):
     gold = c["evidence"]
-    assert (c["id"], component, len(gold)) == (r["id"], r["component"], r["documents"])
+    annotations = [a for options in gold.values() for a in options]
+    require(sorted({a["label"] for a in annotations}) == r["labels"], "annotation labels")
+    require(
+        any(len(a["sentences"]) > 1 for a in annotations) == r["multi_sentence"],
+        "multi-sentence flag",
+    )
+    require(
+        all(
+            a["sentences"] and all(0 <= i < len(corpus[d][1]) for i in a["sentences"])
+            for d, options in gold.items()
+            for a in options
+        ),
+        "sentence identity",
+    )
+    require(
+        (c["id"], component, len(gold)) == (r["id"], r["component"], r["documents"]),
+        "claim and cluster",
+    )
     distinct = sorted(set(re.findall(r"\w+", c["claim"].lower())) - STOP)
     native = re.findall(r"\w+", c["claim"])
     matches = rank("fragment", keys, distinct)
@@ -210,6 +237,11 @@ for (c, component), r in zip(cohort, trial["rows"], strict=True):
 
         fused = sorted(ordinals, key=score, reverse=True)
         for prefix in ["native_fts", "morgan"] if parent == "native_fts" else ["distinct_fts"]:
+            if prefix + "_parent_first" in arms:
+                check(
+                    prefix + "_parent_first",
+                    [key for d in shortlist for key in ordinals if key[0] == d],
+                )
             check(prefix + "_matching", ordinals)
             check(prefix + "_fusion", fused)
             check(prefix + "_whole", shortlist, True)
@@ -218,10 +250,10 @@ for (c, component), r in zip(cohort, trial["rows"], strict=True):
             arm = "native_fts_fusion" if parent == "native_fts" else "distinct_fts_matching"
             complete = r["arms"][arms.index(arm)][0]
             outcome = reason(gold, ranks, ordinals, complete)
-            assert complete == (outcome == "complete")
+            require(complete == (outcome == "complete"), "diagnosis contradicts returned package")
             diagnosis.setdefault(arm, {})[r["id"]] = outcome
 db.close()
-assert [manifest[a].hexdigest() for a in arms] == trial["package_sha256"]
+require([manifest[a].hexdigest() for a in arms] == trial["package_sha256"], "package manifest")
 print(
     "All package manifests and all nine fields match.",
     len(cohort),
