@@ -20,7 +20,7 @@ from importlib.metadata import version
 from itertools import product
 from pathlib import Path
 from statistics import median
-from time import perf_counter_ns
+from time import monotonic_ns, perf_counter_ns
 from unittest.mock import patch
 
 if __package__:
@@ -35,6 +35,21 @@ SPACES = ("alpha", "beta")
 WIDTHS = (1, 4, 8, 32)
 CELLS = list(product(range(4), WIDTHS, (False, True), SPACES))
 PAIRS = 8
+
+
+def reader_clock():
+    """Anchor UTC once per reader, preserving the route's datetime parsing."""
+    anchor = datetime.now(UTC)
+    start = monotonic_ns()
+
+    class ReaderDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is UTC:
+                return anchor + timedelta(microseconds=(monotonic_ns() - start) // 1000)
+            return super().now(tz)
+
+    return ReaderDatetime
 
 
 def digest(value):
@@ -158,7 +173,7 @@ def validate(data, space, request, rows, namespace, start, end):
         assert record == dict(rows[i], recorded_at=record["recorded_at"])
 
 
-async def controls(client, auth, corpus, app, config, deny, env, opens, namespace):
+async def controls(client, auth, corpus, app, config, deny, env, opens, namespace, clock):
     """Exercise the real route after measurement and account for each SQLite connection."""
     connect = sqlite3.connect
     handles = []
@@ -196,9 +211,9 @@ async def controls(client, auth, corpus, app, config, deny, env, opens, namespac
     result = await check("mixed", mixed, 200, opens)
     validate(result, "alpha", mixed, expected(notes), None, None, None)
     portable = dict(body, portable_namespace=True)
-    start = datetime.now(UTC)
+    start = clock.now(UTC)
     observation = await check("portable", portable, 200, opens)
-    validate(observation, "alpha", portable, expected(notes), namespace, start, datetime.now(UTC))
+    validate(observation, "alpha", portable, expected(notes), namespace, start, clock.now(UTC))
     history = await check(
         "history", {"ids": [first], "as_of": notes[first]["effective_at"]}, 200, opens
     )
@@ -242,6 +257,7 @@ async def service(root, seed, arm):
             team.storage.database("empty")
             await seed_store(client, auth, corpus)
             return
+        clock = team_memory.datetime
         expected_rows = {s: expected(notes) for s, notes in corpus.items()}
         ledger = team.storage.ledger()
         namespaces = {
@@ -255,14 +271,14 @@ async def service(root, seed, arm):
             times, answers = [], {}
             for i in indices:
                 space, body = probes[i]
-                before = datetime.now(UTC)
+                before = clock.now(UTC)
                 start = perf_counter_ns()
                 r = await client.post(
                     f"/v1/spaces/{space}/evidence", headers=auth["reader"], json=body
                 )
                 data = r.json()
                 times.append(perf_counter_ns() - start)
-                after = datetime.now(UTC)
+                after = clock.now(UTC)
                 assert r.status_code == 200
                 validate(data, space, body, expected_rows[space], namespaces[space], before, after)
                 answers[i] = (r.status_code, data)
@@ -282,6 +298,7 @@ async def service(root, seed, arm):
                     env,
                     3 if arm == "0" else 1,
                     namespaces["alpha"],
+                    clock,
                 )
                 print(json.dumps(result), flush=True)
                 return
@@ -460,7 +477,12 @@ def main():
             "s-bench-"
         )
         assert root.stat().st_mode & 0o077 == 0 and root.stat().st_uid == os.getuid()
-        asyncio.run(service(root, seed, arm))
+        with ExitStack() as stack:
+            if arm != "seed":
+                from morgan_brain.surfaces import team_memory
+
+                stack.enter_context(patch.object(team_memory, "datetime", reader_clock()))
+            asyncio.run(service(root, seed, arm))
         return
     verify(roots, heads)
     with tempfile.TemporaryDirectory(prefix="s-bench-") as tmp:
@@ -474,6 +496,7 @@ def main():
                 heads=heads,
                 code=code,
                 cpu=cpu,
+                observation_clock="reader_start_utc_plus_elapsed_monotonic_ns",
                 workload_sha256=digest(workload(seed)),
                 python=sys.version,
                 platform=platform.platform(),

@@ -68,6 +68,43 @@ def test_development_receipt_is_rescored():
         study.require_pass(dev, [], {})
 
 
+def test_reader_utc_ignores_wall_clock_reversal_after_anchor(monkeypatch):
+    anchor = wall = datetime(2026, 1, 1, tzinfo=UTC)
+
+    class WallClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz is UTC
+            return wall
+
+    monkeypatch.setattr(study, "datetime", WallClock)
+    monkeypatch.setattr(study, "monotonic_ns", iter([100, 1100, 2199, 3100]).__next__)
+    clock = study.reader_clock()
+    before = clock.now(UTC)
+    wall -= timedelta(seconds=10)
+    assert WallClock.now(UTC) < before
+    observed = clock.now(UTC).isoformat()
+    after = clock.now(UTC)
+    assert before == anchor + timedelta(microseconds=1)
+    assert clock.fromisoformat(observed) == anchor + timedelta(microseconds=2)
+    assert after == anchor + timedelta(microseconds=3)
+    study.validate(
+        {
+            "space": "alpha",
+            "records": [],
+            "missing_ids": ["x"],
+            "namespace": "n",
+            "observed_at": observed,
+        },
+        "alpha",
+        {"ids": ["x"], "portable_namespace": True},
+        {},
+        "n",
+        before,
+        after,
+    )
+
+
 def test_only_in_window_observation_is_excluded():
     now = datetime(2026, 1, 1, tzinfo=UTC)
     data = {"space": "test", "records": [], "missing_ids": ["x"], "namespace": "test"}
