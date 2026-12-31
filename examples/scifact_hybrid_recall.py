@@ -13,6 +13,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+import structlog
+
 from examples.scifact_recall import (
     NOW,
     ingest_baseline,
@@ -205,6 +207,7 @@ async def main(directory: Path, endpoint: str) -> None:
 
 
 if __name__ == "__main__":
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path)
     parser.add_argument("--endpoint", required=True, help="Explicit local MiniLM embedding API")

@@ -20,7 +20,6 @@ from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.models import Memory, MemoryQuery, MemorySource
 
-structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
 NOW = datetime(2026, 12, 20, tzinfo=UTC)
 SAFE_EXCLUSION = re.compile(
     r"\b(?:virus|viral|viruses|virolog\w*|pathogen\w*|virulen\w*|bacteri\w*|"
@@ -192,4 +191,5 @@ async def main(directory):
 
 
 if __name__ == "__main__":
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
     asyncio.run(main(Path(sys.argv[1])))

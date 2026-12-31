@@ -1,0 +1,6929 @@
+{
+  "corpus_original": 12715,
+  "queries_original": 256,
+  "corpus_included": 12597,
+  "queries_included": 253,
+  "selection_sha256": "2e98e216365760c692c3fec65461cf142a4c3da74ec5983a904fac479a2d24d0",
+  "exclusions": {
+    "question_screened": 1,
+    "missing_gold_after_screen": 3,
+    "empty_gold": 0,
+    "distinct_removed_gold_ids": 4
+  },
+  "whole_source_budget_wordpieces": 1024,
+  "all_queries_gold_count_gt1": 253,
+  "encoder_model": "paraphrase-MiniLM-L3-v2",
+  "encoder_startup_s": 0.15069663299982494,
+  "embedding_build_s": 39.762006476999886,
+  "python": "3.12.16",
+  "numpy": "2.5.5",
+  "onnxruntime": "1.23.2",
+  "morgan_index_s": 31.98176282300119,
+  "morgan_db_bytes": 91078656,
+  "cosine_vectors_bytes": 19348992,
+  "late_proxy_token_bytes": 961468416,
+  "query_encode": {
+    "p50_ms": 1.7527159998280695,
+    "p95_ms": 2.7004999992641388,
+    "first_ms": 2.5388110007042997
+  },
+  "metrics": {
+    "keyword": {
+      "recall@1": 0.38735177865612647,
+      "all_support@1": 0,
+      "encoder_capped_wordpieces@1_mean": 84.8498023715415,
+      "recall@5": 0.7035573122529645,
+      "all_support@5": 0.45454545454545453,
+      "encoder_capped_wordpieces@5_mean": 470.1185770750988,
+      "recall@10": 0.849802371541502,
+      "all_support@10": 0.7035573122529645,
+      "encoder_capped_wordpieces@10_mean": 1003.8498023715415,
+      "recall@20": 0.9150197628458498,
+      "all_support@20": 0.8300395256916996,
+      "encoder_capped_wordpieces@20_mean": 2067.3636363636365,
+      "mrr@20": 0.8524876090093482,
+      "whole_source_budget_recall": 0.8162055335968379,
+      "whole_source_budget_all_support": 0.6403162055335968,
+      "whole_source_budget_mean_used": 947.7786561264822,
+      "whole_source_budget_mean_sources": 8.695652173913043,
+      "full_source_wordpieces@20_mean": 2469.9644268774705,
+      "p50_ms": 63.13498899908154,
+      "p95_ms": 87.44154300075024,
+      "first_ms": 85.16698499988706
+    },
+    "hybrid": {
+      "recall@1": 0.40118577075098816,
+      "all_support@1": 0,
+      "encoder_capped_wordpieces@1_mean": 85.02766798418972,
+      "recall@5": 0.7470355731225297,
+      "all_support@5": 0.5217391304347826,
+      "encoder_capped_wordpieces@5_mean": 477.2845849802371,
+      "recall@10": 0.841897233201581,
+      "all_support@10": 0.691699604743083,
+      "encoder_capped_wordpieces@10_mean": 996.6245059288538,
+      "recall@20": 0.9011857707509882,
+      "all_support@20": 0.8023715415019763,
+      "encoder_capped_wordpieces@20_mean": 2049.513833992095,
+      "mrr@20": 0.8723027263366719,
+      "whole_source_budget_recall": 0.8043478260869565,
+      "whole_source_budget_all_support": 0.6205533596837944,
+      "whole_source_budget_mean_used": 946.6482213438735,
+      "whole_source_budget_mean_sources": 8.596837944664031,
+      "full_source_wordpieces@20_mean": 2439.818181818182,
+      "p50_ms": 117.30118299965397,
+      "p95_ms": 151.80811999925936,
+      "first_ms": 137.158058998466
+    },
+    "cosine": {
+      "recall@1": 0.3814229249011858,
+      "all_support@1": 0,
+      "encoder_capped_wordpieces@1_mean": 88.0592885375494,
+      "recall@5": 0.6462450592885376,
+      "all_support@5": 0.37549407114624506,
+      "encoder_capped_wordpieces@5_mean": 482.4861660079051,
+      "recall@10": 0.7371541501976284,
+      "all_support@10": 0.5177865612648221,
+      "encoder_capped_wordpieces@10_mean": 1000.0869565217391,
+      "recall@20": 0.7806324110671937,
+      "all_support@20": 0.5810276679841897,
+      "encoder_capped_wordpieces@20_mean": 2047.3320158102767,
+      "mrr@20": 0.8366896388635519,
+      "whole_source_budget_recall": 0.717391304347826,
+      "whole_source_budget_all_support": 0.48221343873517786,
+      "whole_source_budget_mean_used": 947.3162055335969,
+      "whole_source_budget_mean_sources": 8.561264822134387,
+      "full_source_wordpieces@20_mean": 2441.3478260869565,
+      "p50_ms": 7.493189001252176,
+      "p95_ms": 10.281979999490432,
+      "first_ms": 21.071703000416164
+    },
+    "late_proxy": {
+      "recall@1": 0.35968379446640314,
+      "all_support@1": 0,
+      "encoder_capped_wordpieces@1_mean": 98.93280632411067,
+      "recall@5": 0.6739130434782609,
+      "all_support@5": 0.4189723320158103,
+      "encoder_capped_wordpieces@5_mean": 531.1897233201581,
+      "recall@10": 0.766798418972332,
+      "all_support@10": 0.5652173913043478,
+      "encoder_capped_wordpieces@10_mean": 1088.4861660079052,
+      "recall@20": 0.8162055335968379,
+      "all_support@20": 0.6521739130434783,
+      "encoder_capped_wordpieces@20_mean": 2212.0592885375495,
+      "mrr@20": 0.817296954253476,
+      "whole_source_budget_recall": 0.7252964426877471,
+      "whole_source_budget_all_support": 0.5059288537549407,
+      "whole_source_budget_mean_used": 934.8181818181819,
+      "whole_source_budget_mean_sources": 7.454545454545454,
+      "full_source_wordpieces@20_mean": 2726.920948616601,
+      "p50_ms": 12.42018800076039,
+      "p95_ms": 17.308116001004237,
+      "first_ms": 30.055551000259584
+    }
+  },
+  "semantic_end_to_end_ms": {
+    "cosine": {
+      "p50_ms": 9.28772699990077,
+      "p95_ms": 12.416882998877554,
+      "first_ms": 23.610514001120464
+    },
+    "hybrid": {
+      "p50_ms": 119.26703100107261,
+      "p95_ms": 153.5493099981977,
+      "first_ms": 139.6968699991703
+    },
+    "late_proxy": {
+      "p50_ms": 14.355403998706606,
+      "p95_ms": 19.71107600184041,
+      "first_ms": 32.59436200096388
+    }
+  },
+  "scope_controls": {
+    "current_not_old": true,
+    "foreign_not_returned": true,
+    "forgotten_empty": true,
+    "unrelated_retained": true
+  },
+  "process_peak_rss_bytes": 1447280640,
+  "per_query": [
+    {
+      "question_id": "5a7734ce5542993735360217",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          9
+        ]
+      }
+    },
+    {
+      "question_id": "5ae64b015542992ae0d162bc",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a82678a5542995ce29dccfa",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a7b177b55429927d897bf35",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          1,
+          17
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ae57d3a554299546bf82ee6",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a7129685542994082a3e5fa",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          3,
+          6
+        ],
+        "keyword": [
+          6
+        ],
+        "hybrid": [
+          3,
+          8
+        ]
+      }
+    },
+    {
+      "question_id": "5ab8f33155429919ba4e237f",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ae60484554299546bf8301a",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          1,
+          16
+        ]
+      }
+    },
+    {
+      "question_id": "5a7f1c195542993067513633",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          7,
+          17
+        ],
+        "keyword": [
+          1,
+          8
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a87d8355542993e715abfe4",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 0,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5a82f05255429966c78a6aa2",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          3,
+          8
+        ],
+        "late_proxy": [
+          2,
+          3
+        ],
+        "keyword": [
+          2,
+          4
+        ],
+        "hybrid": [
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a8f8c6d5542997ba9cb32b1",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          3,
+          4
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ae13f3c5542997b2ef7d168",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          3
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          8
+        ]
+      }
+    },
+    {
+      "question_id": "5a7d3cbb5542995f4f402243",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          19
+        ],
+        "late_proxy": [
+          1,
+          19
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a7a633a55429941d65f2609",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          2,
+          3
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ab83d595542990e739ec886",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          4
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a89df265542992e4fca840d",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          5
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a7d158155429909bec76947",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 0,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a9068075542990a9849361a",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          2,
+          4
+        ],
+        "keyword": [
+          5,
+          7
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ab61140554299110f2199d7",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a74ae6a55429916b01641c9",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          9
+        ],
+        "late_proxy": [
+          2
+        ],
+        "keyword": [
+          1,
+          6
+        ],
+        "hybrid": [
+          2,
+          12
+        ]
+      }
+    },
+    {
+      "question_id": "5abb66c05542992ccd8e7f3e",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5add53fe5542992200553ab1",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          10
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ade982f554299728e26c753",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ac2610455429951e9e68592",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          12
+        ],
+        "keyword": [
+          2,
+          4
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5add3b035542997545bbbcce",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          3,
+          18
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5adeb78a554299728e26c77a",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          2,
+          7
+        ],
+        "keyword": [
+          1,
+          14
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a8db42f5542994ba4e3dd11",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          2,
+          3
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a7323ef5542994cef4bc477",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a73b2cb55429908901be31a",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          2,
+          3
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a8e341c5542995085b373d6",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          2
+        ],
+        "keyword": [
+          2,
+          8
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a84aca95542992a431d1a89",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          9
+        ],
+        "late_proxy": [
+          1,
+          9
+        ],
+        "keyword": [
+          1,
+          14
+        ],
+        "hybrid": [
+          1,
+          10
+        ]
+      }
+    },
+    {
+      "question_id": "5ac31b0a554299741d48a1f0",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          15
+        ],
+        "late_proxy": [
+          1,
+          12
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a7e7c725542991319bc94be",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          11
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          7,
+          10
+        ],
+        "hybrid": [
+          5,
+          7
+        ]
+      }
+    },
+    {
+      "question_id": "5abb8a9b5542996cc5e4a016",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a722b8655429971e9dc9329",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          3
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5adfee9c55429906c02daa8a",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          4
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          7
+        ]
+      }
+    },
+    {
+      "question_id": "5ab41f6b5542991751b4d671",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          9
+        ],
+        "late_proxy": [
+          2,
+          9
+        ],
+        "keyword": [
+          1,
+          17
+        ],
+        "hybrid": [
+          2,
+          9
+        ]
+      }
+    },
+    {
+      "question_id": "5ab4028555429976abd1bd2b",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          3,
+          9
+        ],
+        "keyword": [
+          7,
+          12
+        ],
+        "hybrid": [
+          1,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5ae684fe5542991bbc97610e",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a8193275542995ce29dcc07",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          10
+        ]
+      }
+    },
+    {
+      "question_id": "5abd2cde5542993062266bb1",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ab91f98554299753720f70d",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          3,
+          4
+        ],
+        "late_proxy": [
+          3,
+          4
+        ],
+        "keyword": [
+          2,
+          3
+        ],
+        "hybrid": [
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a8534305542997b5ce3ffc4",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          9
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          6
+        ]
+      }
+    },
+    {
+      "question_id": "5aded1595542995ec70e8f29",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ab5cedf554299488d4d9a34",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5adbe1a7554299438c868cc3",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5adc51375542996e68525300",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          16
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ae552bb55429908b63265d9",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          14
+        ],
+        "late_proxy": [
+          3
+        ],
+        "keyword": [
+          4
+        ],
+        "hybrid": [
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ac458f8554299204fd21f2a",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          4
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ac39d22554299391541381f",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a7d26bd554299452d57bb28",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          5
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          5
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ae55ec855429908b63265f5",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          1,
+          15
+        ]
+      }
+    },
+    {
+      "question_id": "5a8e69565542990e94052afb",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5ab6c1da554299710c8d1f4c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ae086d35542993d6555eb97",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          6
+        ],
+        "late_proxy": [
+          2,
+          13
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5adc75525542994650320d0e",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          10
+        ],
+        "late_proxy": [
+          1,
+          11
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ab2342a5542993be8fa98c3",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2
+        ],
+        "late_proxy": [
+          3,
+          7
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          2,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ab7ee895542995dae37e9f6",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          6
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a8bb29b554299240d9c2089",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          14
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ac34994554299741d48a242",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          5
+        ],
+        "hybrid": [
+          1,
+          16
+        ]
+      }
+    },
+    {
+      "question_id": "5ac562985542993e66e823ca",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          2,
+          3
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ae72fc5554299572ea54770",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          5
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ae505d355429908b63264e4",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5adf04915542995534e8c72f",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          3
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          3,
+          4
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a8a367a55429930ff3c0d03",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          7,
+          19
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ab94e72554299743d22eaed",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          15
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5adf3f1d5542992d7e9f9310",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          3,
+          4
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a72af155542992359bc316c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          3
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ac048ea554299294b218f74",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5abeebe25542993fe9a41d9c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          7
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ac06e24554299294b218fd1",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          6
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ac160af5542994d76dccdfa",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          6
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a7bacf2554299294a54aa8d",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          7
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a8fa20555429918e830d298",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5a84d80c5542992a431d1ab5",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          6
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ab42ef55542991751b4d6d9",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          8,
+          14
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          2,
+          4
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a8361f35542996488c2e431",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          2
+        ],
+        "keyword": [
+          1,
+          5
+        ],
+        "hybrid": [
+          1,
+          14
+        ]
+      }
+    },
+    {
+      "question_id": "5a877df15542993e715abf7a",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          6
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          2,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5add405f5542992c1e3a2581",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          3
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          6
+        ]
+      }
+    },
+    {
+      "question_id": "5a738a5955429908901be2f6",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          16
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          8
+        ]
+      }
+    },
+    {
+      "question_id": "5ab8750255429934fafe6dd1",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          2
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ade82ba5542992fa25da7a3",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          2,
+          4
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ae470815542996836b02c9f",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ac240ef55429951e9e684ef",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          3
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          1,
+          10
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5a7224ab55429971e9dc92dd",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          10
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ade51b45542997c77adedf4",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          7
+        ],
+        "late_proxy": [
+          7,
+          8
+        ],
+        "keyword": [
+          4,
+          5
+        ],
+        "hybrid": [
+          6,
+          9
+        ]
+      }
+    },
+    {
+      "question_id": "5ac2ab9455429967731025f0",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          16
+        ],
+        "late_proxy": [
+          2,
+          12
+        ],
+        "keyword": [
+          1,
+          17
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a82efe355429966c78a6aa1",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          15
+        ],
+        "keyword": [
+          1,
+          13
+        ],
+        "hybrid": [
+          1,
+          11
+        ]
+      }
+    },
+    {
+      "question_id": "5ae531ee5542990ba0bbb1ff",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          10
+        ]
+      }
+    },
+    {
+      "question_id": "5abbda84554299642a094b5b",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ab925c755429919ba4e23d6",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ac3e0f7554299194317388b",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          5
+        ],
+        "late_proxy": [
+          2,
+          9
+        ],
+        "keyword": [
+          4,
+          8
+        ],
+        "hybrid": [
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5a7a4a1d5542990198eaf108",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 0,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [],
+        "late_proxy": [],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          6
+        ]
+      }
+    },
+    {
+      "question_id": "5aba71be5542994dbf01990c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          8
+        ],
+        "late_proxy": [
+          3,
+          4
+        ],
+        "keyword": [
+          1,
+          8
+        ],
+        "hybrid": [
+          1,
+          7
+        ]
+      }
+    },
+    {
+      "question_id": "5a8b027e55429950cd6afc45",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a80f499554299260e20a1d9",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a86ab7755429960ec39b6bf",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          2
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a808c215542995d8a8ddf90",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          9
+        ],
+        "late_proxy": [
+          1,
+          10
+        ],
+        "keyword": [
+          1,
+          6
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ac3d667554299076e296ca5",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ae4c49a5542995dadf24400",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ab6bf6d55429953192ad372",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          5
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          13
+        ],
+        "hybrid": [
+          1,
+          6
+        ]
+      }
+    },
+    {
+      "question_id": "5ade595e5542992fa25da761",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          7
+        ],
+        "late_proxy": [
+          2
+        ],
+        "keyword": [
+          2,
+          10
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a90991d5542990a9849366b",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a85c41a5542994c784ddb7a",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          2,
+          4
+        ],
+        "keyword": [
+          1,
+          11
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5a7c6d98554299683c1c6304",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          11
+        ],
+        "late_proxy": [
+          2,
+          4
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ade1ddf55429939a52fe827",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a8b6ac055429949d91db5a5",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a80838d5542992bc0c4a745",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          7
+        ],
+        "late_proxy": [
+          2,
+          5
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          1,
+          6
+        ]
+      }
+    },
+    {
+      "question_id": "5ac04a265542997d642959f1",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          4
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a7293655542991f9a20c4ff",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 0,
+        "keyword": 1,
+        "hybrid": 0
+      },
+      "relevant_ranks": {
+        "cosine": [],
+        "late_proxy": [],
+        "keyword": [
+          9,
+          16
+        ],
+        "hybrid": [
+          17
+        ]
+      }
+    },
+    {
+      "question_id": "5a721dfd55429971e9dc928b",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          3,
+          5
+        ],
+        "late_proxy": [
+          1,
+          8
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5abf877c5542990832d3a147",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          5
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a86578755429960ec39b668",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a89f6235542993b751ca9c7",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a792f3e554299029c4b5f20",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 0,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          8
+        ],
+        "keyword": [
+          2
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ade03c65542990dbb2f7f2e",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a81c90a5542990a1d231eb4",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          3,
+          4
+        ],
+        "late_proxy": [
+          2,
+          5
+        ],
+        "keyword": [
+          3,
+          8
+        ],
+        "hybrid": [
+          3,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5ab9405c554299743d22ea7c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          10
+        ],
+        "hybrid": [
+          1,
+          13
+        ]
+      }
+    },
+    {
+      "question_id": "5ab521575542996a3a96a02e",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          6
+        ],
+        "late_proxy": [
+          3,
+          5
+        ],
+        "keyword": [
+          4,
+          17
+        ],
+        "hybrid": [
+          4,
+          7
+        ]
+      }
+    },
+    {
+      "question_id": "5aba89fb5542994dbf019933",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          18
+        ],
+        "late_proxy": [
+          2,
+          3
+        ],
+        "keyword": [
+          1,
+          9
+        ],
+        "hybrid": [
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5ade747555429939a52fe8c5",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          7
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5add564a5542990dbb2f7e38",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          8
+        ],
+        "late_proxy": [
+          1,
+          8
+        ],
+        "keyword": [
+          1,
+          9
+        ],
+        "hybrid": [
+          1,
+          6
+        ]
+      }
+    },
+    {
+      "question_id": "5a8841a35542994846c1ce69",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 0,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2
+        ],
+        "late_proxy": [
+          7
+        ],
+        "keyword": [
+          3,
+          10
+        ],
+        "hybrid": [
+          3,
+          16
+        ]
+      }
+    },
+    {
+      "question_id": "5ae51fa25542992663a4f11f",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          10
+        ],
+        "late_proxy": [
+          1,
+          11
+        ],
+        "keyword": [
+          1,
+          13
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ab26b60554299449642c898",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5adc0e0355429944faac2404",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          10
+        ],
+        "late_proxy": [
+          2
+        ],
+        "keyword": [
+          1,
+          9
+        ],
+        "hybrid": [
+          3,
+          16
+        ]
+      }
+    },
+    {
+      "question_id": "5ab4304a55429942dd415ec5",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 0,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          15
+        ],
+        "late_proxy": [
+          20
+        ],
+        "keyword": [
+          2
+        ],
+        "hybrid": [
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a85597c5542997175ce1fba",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a7b782455429927d897bfd7",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 0,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          4
+        ],
+        "late_proxy": [
+          13
+        ],
+        "keyword": [
+          2,
+          8
+        ],
+        "hybrid": [
+          3,
+          8
+        ]
+      }
+    },
+    {
+      "question_id": "5a888abc5542997e5c09a604",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          6
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ab67c0055429954757d32f6",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          8
+        ]
+      }
+    },
+    {
+      "question_id": "5ae5faf555429929b0807a4c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          4
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ae6368a5542992ae0d16284",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          1,
+          7
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1,
+          7
+        ]
+      }
+    },
+    {
+      "question_id": "5a82fcbd55429954d2e2ebe8",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          19
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5a73a7c755429978a71e9068",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          2,
+          11
+        ]
+      }
+    },
+    {
+      "question_id": "5a81d92f554299676cceb0f9",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          3,
+          4
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a779fd95542997042120ab5",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          11
+        ],
+        "hybrid": [
+          1,
+          9
+        ]
+      }
+    },
+    {
+      "question_id": "5a77b5c255429967ab10523c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          7
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          2,
+          7
+        ],
+        "hybrid": [
+          1,
+          6
+        ]
+      }
+    },
+    {
+      "question_id": "5ae473545542995dadf2433d",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 0,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          10
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5adcfdc555429947343537f4",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          18
+        ],
+        "late_proxy": [
+          2,
+          12
+        ],
+        "keyword": [
+          9,
+          11
+        ],
+        "hybrid": [
+          4,
+          18
+        ]
+      }
+    },
+    {
+      "question_id": "5a7a1f795542996c55b2dd1b",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          17
+        ],
+        "late_proxy": [
+          1,
+          8
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          2,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5ac2381355429951e9e684a9",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          2,
+          6
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          1,
+          7
+        ]
+      }
+    },
+    {
+      "question_id": "5a793d335542994bb9456fca",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          7
+        ],
+        "late_proxy": [
+          3,
+          6
+        ],
+        "keyword": [
+          2,
+          9
+        ],
+        "hybrid": [
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5a70f4695542994082a3e435",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          6
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a85a2845542997175ce1fe1",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          4
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a88ac3d554299206df2b328",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          8
+        ],
+        "keyword": [
+          1,
+          8
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a7f38e255429930675136b6",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          7,
+          15
+        ],
+        "hybrid": [
+          2,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5a8d51355542994ba4e3dc6b",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          5,
+          6
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          5
+        ],
+        "hybrid": [
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a8bc1565542996e8ac88a0c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          6,
+          9
+        ],
+        "late_proxy": [
+          4,
+          7
+        ],
+        "keyword": [
+          5,
+          10
+        ],
+        "hybrid": [
+          6,
+          8
+        ]
+      }
+    },
+    {
+      "question_id": "5a7577785542992d0ec05fa0",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          10
+        ],
+        "hybrid": [
+          1,
+          17
+        ]
+      }
+    },
+    {
+      "question_id": "5a7ed2c655429930675135e5",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a835e215542992ef85e2296",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          8
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5adbd70c55429947ff173843",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ae27f555542992decbdcd30",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          3
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1,
+          13
+        ]
+      }
+    },
+    {
+      "question_id": "5abc081e5542993f40c73c54",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          5
+        ],
+        "late_proxy": [
+          1,
+          7
+        ],
+        "keyword": [
+          1,
+          10
+        ],
+        "hybrid": [
+          1,
+          6
+        ]
+      }
+    },
+    {
+      "question_id": "5ae32e1a55429928c423964e",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          2,
+          6
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5adf8dea5542995534e8c7e4",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 0,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          7,
+          9
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ac38bf355429939154137ba",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          4
+        ],
+        "late_proxy": [
+          1,
+          14
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1,
+          10
+        ]
+      }
+    },
+    {
+      "question_id": "5a8a70ea55429970aeb702e4",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          8
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a8a2e465542996c9b8d5e32",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          3
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a8bf0835542995d1e6f146b",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          2,
+          13
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ae2138c5542997283cd23b7",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5adfb78f5542995ec70e9081",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          7
+        ],
+        "late_proxy": [
+          1,
+          8
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ab6369655429953192ad2a1",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ae49f2c5542995ad6573dc1",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          7
+        ]
+      }
+    },
+    {
+      "question_id": "5ae0de1455429924de1b71b4",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          4
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a73595055429901807dafd6",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          2
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          1,
+          14
+        ]
+      }
+    },
+    {
+      "question_id": "5ae1316555429901ffe4adda",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          6
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          4,
+          12
+        ],
+        "hybrid": [
+          1,
+          8
+        ]
+      }
+    },
+    {
+      "question_id": "5a7dbf4e5542990b8f503a68",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          8
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          2
+        ],
+        "hybrid": [
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ae3ff2d5542995dadf242a9",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          9
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a81b7205542990a1d231e79",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          18
+        ],
+        "keyword": [
+          1,
+          12
+        ],
+        "hybrid": [
+          1,
+          13
+        ]
+      }
+    },
+    {
+      "question_id": "5a73cbe4554299623ed4ac5f",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          2,
+          19
+        ],
+        "keyword": [
+          3
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a7e30b255429934daa2fbeb",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          11
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5a738225554299623ed4abc3",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          3
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ae29d8a5542996483e64a0f",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          5
+        ],
+        "keyword": [
+          4,
+          8
+        ],
+        "hybrid": [
+          2,
+          15
+        ]
+      }
+    },
+    {
+      "question_id": "5adc294c5542996e685252cf",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          7
+        ],
+        "late_proxy": [
+          2,
+          11
+        ],
+        "keyword": [
+          3,
+          9
+        ],
+        "hybrid": [
+          2,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ab973b35542996be20204fd",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          10
+        ]
+      }
+    },
+    {
+      "question_id": "5a8a3a355542996c9b8d5e5e",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 0
+      },
+      "relevant_ranks": {
+        "cosine": [],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          10
+        ],
+        "hybrid": [
+          7,
+          19
+        ]
+      }
+    },
+    {
+      "question_id": "5ade664555429939a52fe89c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 0,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          8,
+          17
+        ],
+        "keyword": [
+          1,
+          8
+        ],
+        "hybrid": [
+          1,
+          7
+        ]
+      }
+    },
+    {
+      "question_id": "5ac3d4b6554299204fd21e93",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          6
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ab816b05542990e739ec815",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a862974554299211dda2a95",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          15
+        ],
+        "late_proxy": [
+          2,
+          3
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          2,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5a7d6a2d5542991319bc93c6",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          6
+        ],
+        "keyword": [
+          1,
+          5
+        ],
+        "hybrid": [
+          1,
+          8
+        ]
+      }
+    },
+    {
+      "question_id": "5abd68d655429933744ab7c0",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          3
+        ],
+        "late_proxy": [
+          5,
+          10
+        ],
+        "keyword": [
+          5,
+          10
+        ],
+        "hybrid": [
+          3,
+          6
+        ]
+      }
+    },
+    {
+      "question_id": "5a7cdd1c554299683c1c63a8",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          3
+        ],
+        "late_proxy": [
+          2
+        ],
+        "keyword": [
+          1,
+          10
+        ],
+        "hybrid": [
+          1,
+          20
+        ]
+      }
+    },
+    {
+      "question_id": "5adf39d55542992d7e9f92e6",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          17
+        ],
+        "late_proxy": [
+          6,
+          13
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5a8727dd5542991e771816f8",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          2,
+          7
+        ],
+        "hybrid": [
+          1,
+          14
+        ]
+      }
+    },
+    {
+      "question_id": "5ae763aa5542995703ce8c09",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ae67fba5542996d980e7b9a",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 0,
+        "keyword": 0,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [],
+        "keyword": [
+          7
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ae250b45542996483e64977",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          5
+        ],
+        "late_proxy": [
+          1,
+          7
+        ],
+        "keyword": [
+          1,
+          6
+        ],
+        "hybrid": [
+          1,
+          6
+        ]
+      }
+    },
+    {
+      "question_id": "5ae764a85542997b22f6a720",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          17
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5abc8d00554299700f9d78fd",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          7
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          8
+        ],
+        "hybrid": [
+          2,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5adfad2b554299603e41835c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          6
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a84cf175542992a431d1aa2",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          10
+        ],
+        "keyword": [
+          1,
+          10
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ab4378f5542991751b4d6f3",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          13
+        ],
+        "late_proxy": [
+          1,
+          8
+        ],
+        "keyword": [
+          2,
+          5
+        ],
+        "hybrid": [
+          1,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5a77372b554299373536021c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          6,
+          10
+        ],
+        "late_proxy": [
+          4,
+          10
+        ],
+        "keyword": [
+          2,
+          11
+        ],
+        "hybrid": [
+          4,
+          10
+        ]
+      }
+    },
+    {
+      "question_id": "5ac00de75542996f0d89cb13",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          4
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ae1f596554299234fd04372",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 0,
+        "keyword": 0,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          7
+        ],
+        "late_proxy": [
+          9,
+          14
+        ],
+        "keyword": [
+          18
+        ],
+        "hybrid": [
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ae7ba7a5542993210983f12",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 0
+      },
+      "relevant_ranks": {
+        "cosine": [],
+        "late_proxy": [
+          6
+        ],
+        "keyword": [
+          3,
+          8
+        ],
+        "hybrid": [
+          11,
+          19
+        ]
+      }
+    },
+    {
+      "question_id": "5ab21682554299722f9b4ca9",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          4
+        ],
+        "late_proxy": [
+          2,
+          3
+        ],
+        "keyword": [
+          2,
+          3
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5adf85e05542993344016cba",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          4
+        ],
+        "late_proxy": [
+          1,
+          9
+        ],
+        "keyword": [
+          4,
+          6
+        ],
+        "hybrid": [
+          2,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5a81967a55429926c1cdad44",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          4
+        ],
+        "late_proxy": [
+          3,
+          8
+        ],
+        "keyword": [
+          3
+        ],
+        "hybrid": [
+          2,
+          9
+        ]
+      }
+    },
+    {
+      "question_id": "5ae721c15542996d980e7cbc",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          18
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a7d9bc65542990b8f5039cb",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          3
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          7,
+          9
+        ],
+        "hybrid": [
+          3,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5a84995d5542997b5ce3fee4",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          15
+        ],
+        "late_proxy": [
+          1,
+          8
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          1,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5ac434cb5542997ea680ca2f",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          19
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ae2fffe55429928c423959c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          16
+        ]
+      }
+    },
+    {
+      "question_id": "5ab6fc8a5542991d32223714",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ab950bd55429970cfb8ea4c",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          10
+        ],
+        "hybrid": [
+          1,
+          17
+        ]
+      }
+    },
+    {
+      "question_id": "5a8091515542996402f6a563",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a74b4e555429929fddd84c2",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a77cba65542995d831812e2",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          1,
+          15
+        ]
+      }
+    },
+    {
+      "question_id": "5adfde09554299025d62a369",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          9
+        ]
+      }
+    },
+    {
+      "question_id": "5a88651b55429938390d3f45",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          18
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ab6266555429953192ad277",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          20
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ae849cc5542997ec2727798",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          10
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a89a13c55429946c8d6e97a",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          2
+        ],
+        "keyword": [
+          2
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a8b515e55429971feec46bb",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          13
+        ],
+        "late_proxy": [
+          1,
+          11
+        ],
+        "keyword": [
+          4,
+          7
+        ],
+        "hybrid": [
+          4,
+          10
+        ]
+      }
+    },
+    {
+      "question_id": "5a7322165542994cef4bc470",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          6
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          6
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a70f4c45542994082a3e437",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a802bf05542992bc0c4a6b7",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          1,
+          17
+        ]
+      }
+    },
+    {
+      "question_id": "5a7949d45542994bb9456fdd",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          9
+        ],
+        "hybrid": [
+          2,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ac39bd8554299657fa290fe",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ab43b8a5542991779162c22",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          6
+        ],
+        "late_proxy": [
+          1,
+          11
+        ],
+        "keyword": [
+          1,
+          11
+        ],
+        "hybrid": [
+          1,
+          7
+        ]
+      }
+    },
+    {
+      "question_id": "5a77e70f5542992a6e59dfeb",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          11
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          1,
+          7
+        ],
+        "hybrid": [
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5a8b05c855429949d91db46a",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a74bc1555429929fddd84dd",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          20
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ac10c5e554299294b219074",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          5
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5abeab375542990832d3a091",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          8
+        ],
+        "hybrid": [
+          1,
+          19
+        ]
+      }
+    },
+    {
+      "question_id": "5a8a06455542992e4fca84db",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          3
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ae351405542994393b9e67f",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          5
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5ac05c245542992a796dece5",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a8dd9d25542995a26add420",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          6
+        ],
+        "late_proxy": [
+          1,
+          4
+        ],
+        "keyword": [
+          2,
+          3
+        ],
+        "hybrid": [
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ab1c693554299722f9b4c66",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          2
+        ],
+        "keyword": [
+          1,
+          11
+        ],
+        "hybrid": [
+          1,
+          15
+        ]
+      }
+    },
+    {
+      "question_id": "5ab959905542996be2020497",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a724ba25542990c210a40c7",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5ae1f79f5542997283cd2302",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          6
+        ],
+        "late_proxy": [
+          1,
+          20
+        ],
+        "keyword": [
+          1,
+          12
+        ],
+        "hybrid": [
+          1,
+          7
+        ]
+      }
+    },
+    {
+      "question_id": "5a7f00b455429930675135f1",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          5
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5adbfb6b55429947ff17388d",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          3
+        ],
+        "late_proxy": [
+          2,
+          3
+        ],
+        "keyword": [
+          1,
+          6
+        ],
+        "hybrid": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "question_id": "5ac4f2235542996feb3fe995",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          8
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          10
+        ],
+        "hybrid": [
+          3,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5ab7209a554299110f219aba",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    },
+    {
+      "question_id": "5a8077ca5542992bc0c4a729",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          6
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          2
+        ],
+        "hybrid": [
+          2,
+          11
+        ]
+      }
+    },
+    {
+      "question_id": "5ab9ba6855429970cfb8eb87",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 0,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          20
+        ],
+        "keyword": [
+          1,
+          8
+        ],
+        "hybrid": [
+          1,
+          7
+        ]
+      }
+    },
+    {
+      "question_id": "5ae588cb55429960a22e0300",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 1,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          2,
+          5
+        ],
+        "keyword": [
+          2,
+          9
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5a845b2d5542996488c2e520",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          8
+        ],
+        "late_proxy": [
+          1,
+          6
+        ],
+        "keyword": [
+          1,
+          4
+        ],
+        "hybrid": [
+          1,
+          5
+        ]
+      }
+    },
+    {
+      "question_id": "5a8208ee5542990a1d231f1e",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5a83c9e45542992ef85e2361",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          2
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          2
+        ],
+        "hybrid": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "question_id": "5abf8e135542990832d3a14f",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 0,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          15
+        ],
+        "late_proxy": [
+          1,
+          3
+        ],
+        "keyword": [
+          1,
+          5
+        ],
+        "hybrid": [
+          4,
+          11
+        ]
+      }
+    },
+    {
+      "question_id": "5a88a1475542997e5c09a646",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 2,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1,
+          3
+        ],
+        "late_proxy": [
+          1,
+          2
+        ],
+        "keyword": [
+          2,
+          4
+        ],
+        "hybrid": [
+          1,
+          3
+        ]
+      }
+    },
+    {
+      "question_id": "5ac473e4554299204fd21f54",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 2,
+        "keyword": 2,
+        "hybrid": 2
+      },
+      "relevant_ranks": {
+        "cosine": [
+          2,
+          16
+        ],
+        "late_proxy": [
+          2,
+          9
+        ],
+        "keyword": [
+          6,
+          7
+        ],
+        "hybrid": [
+          6,
+          8
+        ]
+      }
+    },
+    {
+      "question_id": "5ae446175542995ad6573d1f",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 2,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          6
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          6
+        ],
+        "hybrid": [
+          3,
+          10
+        ]
+      }
+    },
+    {
+      "question_id": "5ac3b4cc554299741d48a2eb",
+      "gold_count": 2,
+      "whole_budget_relevant_count": {
+        "cosine": 1,
+        "late_proxy": 1,
+        "keyword": 1,
+        "hybrid": 1
+      },
+      "relevant_ranks": {
+        "cosine": [
+          1
+        ],
+        "late_proxy": [
+          1
+        ],
+        "keyword": [
+          1,
+          16
+        ],
+        "hybrid": [
+          1
+        ]
+      }
+    }
+  ],
+  "model_answer_accuracy": null,
+  "relay_lm_executed": false
+}
