@@ -7,7 +7,6 @@ import math
 import os
 import platform
 import random
-import resource
 import sqlite3
 import statistics
 import subprocess
@@ -39,6 +38,8 @@ def pages(conn):
 
 
 async def block(data):
+    import resource
+
     from examples import scifact_recall as panel
     from morgan_brain.memory import revisions
 
@@ -136,6 +137,8 @@ def compare(roots, data):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required for SciFact selection and parity checks")
     if sys.argv[1:2] == ["--block"]:
         print(json.dumps(asyncio.run(block(Path(sys.argv[2])))))
     else:

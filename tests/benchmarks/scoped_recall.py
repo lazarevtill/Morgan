@@ -246,9 +246,11 @@ def compare(paths, directory):
         and held["wins"] >= 6
         and held["paired_ci95"][0] > 0
         and stats["dev"]["median_reduction"] > 0
+        and all(1 - s["median_p95_reduction"] <= 1.1 for s in stats.values())
         and all(
-            s["median_reduction"] >= -0.1 and s["median_p95_reduction"] >= -0.1
-            for s in stats.values()
+            median(map(sum, candidate)) <= 1.1 * median(map(sum, base))
+            for panel, (base, candidate) in panels.items()
+            if panel != "held"
         )
     )
     return {
