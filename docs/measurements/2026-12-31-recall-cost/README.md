@@ -4,7 +4,7 @@ For engineers comparing Morgan with a smaller retrieval stack, this wave isolate
 Does explicit history prevent stale results, and can we make those checks cheaper without
 changing a single returned record? See the [capability and security matrix](boundaries.md),
 [frozen gates](protocol.md) and [reproduction instructions](reproduce.md).
-All production comparisons use main `7fba46a7cb65dfb284112edf94a7161494351449`.
+All production-code comparisons use main `7fba46a7cb65dfb284112edf94a7161494351449`.
 
 ## Results for maintainers
 
@@ -92,6 +92,15 @@ The [four-arm comparison](factorial.md) used fresh IDs, varied dates and UTC off
 The union won 6/8 blocks against main, 3/8 against A and 4/8 against B. All three
 intervals included zero. The p95 loss against A was 26.38%. Development stopped there.
 No serving behavior changes in this research record.
+
+A review found the original timing check used median paired savings for the secondary
+total limit. The [protocol](protocol.md) instead compares each arm's median block total.
+We rescored the archived blocks without new timing runs. The worst candidate-to-main
+secondary total ratios were 0.953 on the first A run, 1.031 on independent A and 0.896
+on synthetic B, all below 1.10. No decision changed. The original receipts retain their
+original runner digests and pass flags. The
+[regressions](../../../tests/unit/test_recall_cost_guards.py) cover diverging medians,
+the inclusive 10% limit and disabled assertions.
 
 The independent reviewer ran 194 focused cases for A and 197 for B, covering scope, revision,
 erasure, restart, grants and recovery. Those focused batches excluded a real loopback hybrid

@@ -7,6 +7,12 @@ The measured host used Ubuntu WSL2, Ryzen AI Max+ 395, Python 3.12.3, SQLite 3.4
 sqlite-vec 0.1.9, pydantic 2.14.4 and pytest 9.2.0. Use an available CPU in place of 4
 on smaller machines. Timings vary. Do not run timing jobs together.
 
+CPU pinning relies on the `taskset` commands below. The historical SciFact receipt records
+language and SQLite versions but omits the full platform, affinity and runner digest.
+The resource limits in the protocol were planned budgets. No continuous resource trace
+establishes those limits as measured peaks. Run with assertions enabled. The SciFact
+entry point now refuses optimized Python before reading any data.
+
 ## Prepare the two sources
 
 Reviewers can replay an isolated candidate from the archived diff without trusting a branch
