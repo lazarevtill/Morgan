@@ -1,21 +1,42 @@
-"""Check frozen Russian MIRACL lists with --plan DATA before any ranking.
+"""Screen Russian MIRACL lists with --plan DATA. The original screen exits 1.
 
-Emit only aggregate counts and split fingerprints. Exit nonzero on admission failure.
+For the conditional study, run --dev DATA from each clean checkout.
+Reserve --holdout DATA until both development runs are reproduced.
 """
 
 import argparse
+import asyncio
 import hashlib
 import json
+import logging
+import os
+import platform
 import re
 import sqlite3
+import subprocess
+import sys
 import unicodedata
 from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
-from morgan_brain.memory.credentials import refuse_credentials
+import sqlite_vec
+from pydantic import ValidationError
 
+from morgan_brain.composition import build_memory_module
+from morgan_brain.logging_setup import configure_logging
+from morgan_brain.memory.credentials import refuse_credentials
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.fts import to_match_query
+from morgan_brain.models import Memory, MemoryQuery
+
+ORIGINAL = "98c49391e0e689aca86d11352760b2f4be01a54f"
+CANDIDATE = "66de321c323dd30af51729913d34ce789207af34"
+SCOPE = {"user_id": "miracl", "project": "russian"}
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 HASHES = {
     "ru-corpus.parquet": "80c59e8dddbb8614bbb52ec9fe948de57bf762a6e9520970bb66b5d0d8581b1e",
     "ru-qrels.parquet": "3644cc0f2565777ed94ce9d044d3fd94cca065ffccc46437b8b45c21c187a408",
@@ -52,6 +73,7 @@ class Query:
     component: str = ""
     split: str = ""
     exposed: bool = False
+    native: tuple[str, ...] = ()
 
 
 def dataset(directory):
@@ -138,7 +160,7 @@ def vocabulary(texts):
             conn.executemany("INSERT INTO source(rowid,t) VALUES (?,?)", enumerate(pieces, 1))
             for doc, token in conn.execute("SELECT doc,term FROM vocab ORDER BY doc,offset"):
                 groups[doc - 1].append(token)
-            yield text, groups[1:] != [[t] for t in groups[0]]
+            yield text, (tuple(groups[0]), groups[1:] != [[t] for t in groups[0]])
 
 
 def coverage(path, queries):
@@ -152,14 +174,15 @@ def coverage(path, queries):
     pool = Counter(x.text for x in queries.values())
     terms = dict(vocabulary(original.keys() | pool.keys()))
     for x in queries.values():
-        x.exposed = terms[x.text]
+        x.native, x.exposed = terms[x.text]
+    exposed = {text for text, (_, changed) in terms.items() if changed}
     return {
         side: {
             "unmatched": sum(n for t, n in a.items() if not b[t]),
             "ambiguous": sum(n for t, n in a.items() if b[t] > 1),
-            "exposed": sum(n for t, n in a.items() if terms[t]),
-            "offset_from_280": sum(n for t, n in a.items() if terms[t]) - 280,
-            "unmatched_exposed": sum(n for t, n in a.items() if not b[t] and terms[t]),
+            "exposed": sum(n for t, n in a.items() if t in exposed),
+            "offset_from_280": sum(n for t, n in a.items() if t in exposed) - 280,
+            "unmatched_exposed": sum(n for t, n in a.items() if not b[t] and t in exposed),
         }
         for side, a, b in (("original", original, pool), ("pool", pool, original))
     }
@@ -270,7 +293,7 @@ def preflight(directory):
     groups = assign(queries, pools(files["corpus"], queries, owners))
     zeros = sum(not x.positive for x in queries.values())
     positives = sum(len(x.positive) for x in queries.values())
-    return {
+    report = {
         "files": HASHES,
         "queries": len(queries),
         "missing_positive": zeros,
@@ -280,15 +303,148 @@ def preflight(directory):
         **groups,
         **plan(queries),
     }
+    return report, queries, pools(files["corpus"], queries, owners)
+
+
+def conditional(report):
+    """Require the entire canonical screen.json from d029899, including both split digests."""
+    require(
+        sha(json.dumps(report, sort_keys=True, separators=(",", ":")))
+        == "707a517f1c1b9c4291def7611530667a2c3fa0f2e89c8f577b3bcf098f401b73",
+        "Screen changed",
+    )
+    for split in ("dev", "holdout"):
+        eligible = report[split]["eligible"]
+        require(
+            eligible["components"] >= 100 and eligible["exposed_components"] >= 30,
+            "Insufficient conditional coverage",
+        )
+
+
+def lookup(conn, expression, *, reverse=False):
+    if not expression:
+        return []
+    sql = "SELECT memory_id FROM fts_memories WHERE fts_memories MATCH ? ORDER BY rank"
+    if reverse:
+        sql += ",rowid DESC"
+    return [row[0] for row in conn.execute(sql + " LIMIT 8", (expression,))]
+
+
+async def rank(x, passages, *, controls):
+    with closing(open_db(":memory:")) as conn:
+        gate = MemoryGate(build_memory_module(conn, embedder=None, dim=16, clock=lambda: NOW))
+        for p in sorted(passages, key=lambda p: sha("195\n" + p)):
+            event = Memory(
+                **SCOPE, id=p, created_at=NOW, source="tool_observed", content=passages[p][1]
+            )
+            require(await gate.store(event) == p, "Stored identity mismatch")
+
+        async def recall(text):
+            result = await gate.recall(MemoryQuery(**SCOPE, text=text, top_k=8, keyword_only=True))
+            found = []
+            for m in result.memories:
+                require(
+                    m.id in passages and m.content == passages[m.id][1], "Wrong identity or content"
+                )
+                require(
+                    m.project == SCOPE["project"]
+                    and m.user_id == SCOPE["user_id"]
+                    and m.scope == "private"
+                    and m.source == "tool_observed"
+                    and m.created_at == m.recorded_at == NOW,
+                    "Wrong scope or provenance",
+                )
+                found.append(m.id)
+            require(found == lookup(conn, to_match_query(text)), "Direct ranking mismatch")
+            return found
+
+        lists = {
+            "rank": await recall(x.text),
+            "reverse": lookup(conn, to_match_query(x.text), reverse=True),
+        }
+        if controls:
+            lists["nfc"] = await recall(unicodedata.normalize("NFC", x.text))
+            expression = " OR ".join('"' + t.replace('"', '""') + '"' for t in x.native)
+            lists["native"] = lookup(conn, expression)
+        return lists
+
+
+async def ranked(head, split, queries, batches):
+    records = []
+    for q, passages in batches:
+        x = queries[q]
+        if x.split == split:
+            lists = await rank(x, passages, controls=head == ORIGINAL)
+            records.append(
+                {
+                    "id": q,
+                    "component": x.component,
+                    "exposed": x.exposed,
+                    "positive": sorted(x.positive),
+                    **lists,
+                }
+            )
+    return sorted(records, key=lambda r: r["id"])
+
+
+def revision():
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    root = Path.cwd()
+    head = git("rev-parse", "HEAD")
+    require(head in (ORIGINAL, CANDIDATE), "Unexpected revision")
+    require(
+        root == Path(git("rev-parse", "--show-toplevel")) and not git("status", "--porcelain"),
+        "Use a clean checkout",
+    )
+    require(Path(os.environ.get("PYTHONPATH", "").split(os.pathsep)[0]) == root, "Check PYTHONPATH")
+    for name, module in list(sys.modules.items()):
+        if name.split(".")[0] == "morgan_brain" and getattr(module, "__file__", None):
+            require(
+                Path(module.__file__).resolve().is_relative_to(root / "morgan_brain"),
+                "Unexpected Morgan import",
+            )
+    versions = (
+        platform.system(),
+        platform.python_version(),
+        sqlite3.sqlite_version,
+        unicodedata.unidata_version,
+        sqlite_vec.__version__,
+    )
+    require(versions == ("Windows", "3.12.10", "3.49.1", "15.0.0", "0.1.9"), "Unexpected platform")
+    require(os.environ.get("PYTHONHASHSEED") == "0", "Require hash seed zero")
+    return head
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--plan", required=True, type=Path, metavar="DATA")
-    result = preflight(parser.parse_args().plan)
-    print(json.dumps(result, separators=(",", ":")))
-    if not result["passed"]:
-        raise SystemExit(1)
+    flags = parser.add_mutually_exclusive_group(required=True)
+    for mode in ("plan", "dev", "holdout"):
+        flags.add_argument("--" + mode, action="store_const", const=mode, dest="mode")
+    parser.add_argument("data", type=Path)
+    args = parser.parse_args()
+    configure_logging(logging.CRITICAL)
+    report, queries, batches = preflight(args.data)
+    if args.mode == "plan":
+        print(json.dumps(report, separators=(",", ":")))
+        raise SystemExit(0 if report["passed"] else 1)
+    conditional(report)
+    head = revision()
+    try:
+        records = asyncio.run(ranked(head, args.mode, queries, batches))
+    except ValidationError:
+        # Pydantic errors can include the rejected passage.
+        raise ValueError("Invalid ranking input or result") from None
+    require(head == revision(), "Checkout changed during run")
+    require(len(records) == report[args.mode]["queries"], "Incomplete split")
+    output = {
+        "revision": head,
+        "split": args.mode,
+        "assignment": report["assignment"],
+        "rows": records,
+    }
+    print(json.dumps(output, separators=(",", ":")))
 
 
 if __name__ == "__main__":
