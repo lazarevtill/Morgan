@@ -1,0 +1,65 @@
+diff --git a/morgan_brain/memory/revisions.py b/morgan_brain/memory/revisions.py
+index 395dc8f76d3f75e8135c2ecaa03c978f45d1b8d1..4480e52d50597525ba17df112bcf82e5f9804e31 100644
+--- a/morgan_brain/memory/revisions.py
++++ b/morgan_brain/memory/revisions.py
+@@ -9,6 +9,9 @@ from datetime import UTC, datetime, timedelta
+ from morgan_brain.memory.store.episodic import EpisodicStore
+ from morgan_brain.models import Memory, MemoryKind, MemorySource, MemoryStatus, Scope, TemporalFact
+
++_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
++_MICROSECOND = timedelta(microseconds=1)
++
+ #: What a caller can do about the refusals a correct-looking correction runs into.
+ _HINTS = {
+     "revision_actor_boundary": "a correction needs the corrected event's own source and "
+@@ -32,9 +35,7 @@ def instant(value: datetime) -> datetime:
+ def _effective_us(value: str | None) -> int | None:
+     if value is None:
+         return None
+-    return (instant(datetime.fromisoformat(value)) - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(
+-        microseconds=1
+-    )
++    return (instant(datetime.fromisoformat(value)) - _EPOCH) // _MICROSECOND
+
+
+ @dataclass(frozen=True)
+@@ -90,7 +91,7 @@ class RevisionResolver:
+             AND (candidate.created_at IS NULL OR
+                 morgan_effective_us(candidate.created_at)<=?)
+         """
+-        cutoff_us = (self.at - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1)
++        cutoff_us = (self.at - _EPOCH) // _MICROSECOND
+         params: tuple[object, ...] = (user_id, project, project, beside, cutoff_us)
+         if "status" in self._columns:
+             sql += " AND candidate.status='stored'"
+diff --git a/tests/unit/memory/test_revision_rank_eligibility.py b/tests/unit/memory/test_revision_rank_eligibility.py
+index 645d409a2e072e695789c86167d11b641a9d4785..e2f8f63d14e6d0501ef26864361ff5058c32bd72 100644
+--- a/tests/unit/memory/test_revision_rank_eligibility.py
++++ b/tests/unit/memory/test_revision_rank_eligibility.py
+@@ -7,7 +7,7 @@ import pytest
+ from morgan_brain.composition import build_memory_module
+ from morgan_brain.memory.embedder import FakeEmbedder
+ from morgan_brain.memory.gate import MemoryGate
+-from morgan_brain.memory.revisions import RevisionResolver
++from morgan_brain.memory.revisions import RevisionResolver, _effective_us
+ from morgan_brain.memory.store.db import open_db
+ from morgan_brain.models import Memory, MemoryQuery, MemorySource, MemoryStatus
+
+@@ -196,3 +196,17 @@ async def test_bound_integer_cutoff_preserves_microsecond_boundary_with_offset(t
+         assert [memory.id for memory in after.memories] == ["child"]
+     finally:
+         conn.close()
++
++
++@pytest.mark.parametrize(
++    "value, expected",
++    [
++        (None, None),
++        ("1969-12-31T23:59:59.999999", -1),
++        ("1970-01-01T05:30:00+05:30", 0),
++        ("1969-12-31T20:00:00.000001-04:00", 1),
++        ("9999-12-31T23:59:59.999999Z", 253402300799999999),
++    ],
++)
++def test_effective_time_is_exact_utc_microseconds(value, expected):
++    assert _effective_us(value) == expected
