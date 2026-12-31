@@ -32,7 +32,7 @@ from morgan_brain.memory.checkpoints import (
 from morgan_brain.memory.credentials import refuse_credentials
 from morgan_brain.memory.embedder import Embedder
 from morgan_brain.memory.errors import EvidenceChanged
-from morgan_brain.memory.evidence import ScopedEvidenceReader, fact_memory
+from morgan_brain.memory.evidence import ScopedEvidenceReader, fact_memory, fact_text
 from morgan_brain.memory.gate import (
     ChangedSinceSnapshot,
     EvidenceResult,
@@ -562,8 +562,10 @@ class MemoryModule:
             episodic = [m for m in episodic if m.project in scopes]
         return [resolver.annotate(event) for event in episodic if resolver.is_leaf(event)]
 
-    async def _matching_facts(self, query: MemoryQuery, resolver: RevisionResolver) -> list[Memory]:
-        """Currently-valid, supported facts that share a content word with the query, the ones
+    async def _matching_facts(
+        self, query: MemoryQuery, resolver: RevisionResolver
+    ) -> list[tuple[TemporalFact, str]]:
+        """Currently-valid facts that share a content word with the query, the ones
         sharing most first. A fact has no vector, so its words are the only evidence that it is
         about the question; without any it would take a place from a memory that ranked."""
         terms = content_words(query.text)
@@ -573,18 +575,16 @@ class MemoryModule:
                 user_id=query.user_id, project=project, at=resolver.at
             )
         matched = [
-            (shared_words(terms, record.content), fact, record)
-            for fact in current
-            for record in [fact_memory(fact)]
+            (score, fact) for fact in current if (score := shared_words(terms, fact_text(fact)))
         ]
-        matched = sorted((row for row in matched if row[0]), key=lambda row: -row[0])
-        facts: list[Memory] = []
-        for _, fact, record in matched:
+        matched.sort(key=lambda row: -row[0])
+        facts: list[tuple[TemporalFact, str]] = []
+        for _, fact in matched:
             if len(facts) == query.top_k:
                 break  # no more can be placed, and each support state costs a lookup
             state = resolver.support_state(fact)
             if state not in ("inactive_support", "conflicted_support"):
-                facts.append(record.model_copy(update={"support_state": state}))
+                facts.append((fact, state))
         return facts
 
     async def _query_vector(self, query: MemoryQuery) -> list[float]:
@@ -1057,9 +1057,13 @@ def _one_project(query: MemoryQuery) -> str | None:
 
 
 def _merge_facts_and_episodics(
-    facts: list[Memory], episodic: list[Memory], top_k: int
+    facts: list[tuple[TemporalFact, str]], episodic: list[Memory], top_k: int
 ) -> list[Memory]:
     """Facts first, best match first, but never so many that a ranked memory is pushed out of
     the window: verbatim memories answer better than facts extracted from them."""
     reserved = min(len(episodic), int(top_k * _EPISODIC_RESERVE))
-    return (facts[: max(top_k - reserved, 0)] + episodic)[:top_k]
+    placed = [
+        fact_memory(fact).model_copy(update={"support_state": state})
+        for fact, state in facts[: max(top_k - reserved, 0)]
+    ]
+    return (placed + episodic)[:top_k]
