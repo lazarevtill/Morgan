@@ -50,12 +50,12 @@ def _render_recall(data: dict[str, Any]) -> str:
 
 
 def _render_facts(data: dict[str, Any]) -> str:
+    cutoff = data.get("effective_at")
     if not data["facts"]:
-        return (
-            f"No currently-valid facts "
-            f"(project={data['project']!r}, all_projects={data['all_projects']})."
-        )
-    return "\n".join(
+        label = f"facts valid at {cutoff}" if cutoff else "currently-valid facts"
+        return f"No {label} (project={data['project']!r}, all_projects={data['all_projects']})."
+    header = f"Facts valid at {cutoff}\n" if cutoff else ""
+    return header + "\n".join(
         f"{f['subject']} {f['predicate']} {f['object']} (confidence={f['confidence']:.2f}, "
         f"project={f['project']}){_revision_note(f)}"
         for f in data["facts"]
@@ -377,10 +377,19 @@ def _render_inspect_context(data: dict[str, Any]) -> str:
 
 
 def _render_evidence(data: dict[str, Any]) -> str:
-    lines = [f"Evidence in {data['project']} ({data['version']})"]
-    lines.extend(
-        f"[{item['id']}] {item['content']}{_revision_note(item)}" for item in data["results"]
-    )
+    header = f"Evidence in {data['project']} ({data['version']})"
+    if (cutoff := data.get("effective_at")) is not None:
+        header += f" effective_at={cutoff}"
+    lines = [header]
+    for item in data["results"]:
+        line = f"[{item['id']}] {item['content']}{_revision_note(item)}"
+        if item.get("kind") == "semantic":
+            for key in ("valid_from", "valid_to"):
+                if (value := item.get(key)) is not None:
+                    line += f" {key}={value}"
+            if (successor := item.get("superseded_by")) is not None:
+                line += f" superseded_by={_review_quote(successor)}"
+        lines.append(line)
     if data["missing_ids"]:
         lines.append("Missing IDs: " + ", ".join(data["missing_ids"]))
     return "\n".join(lines)
@@ -389,7 +398,7 @@ def _render_evidence(data: dict[str, Any]) -> str:
 def _review_quote(value: str) -> str:
     """Keep readable Unicode while escaping controls and directional formatting characters."""
     encoded = json.dumps(value, ensure_ascii=False)
-    return "".join(char if char.isprintable() else f"\\u{ord(char):04x}" for char in encoded)
+    return "".join(char if char.isprintable() else json.dumps(char)[1:-1] for char in encoded)
 
 
 def _render_review(data: dict[str, Any]) -> str:

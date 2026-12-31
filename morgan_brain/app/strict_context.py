@@ -408,6 +408,7 @@ async def pack_context(
         raise StrictContextError("evidence_incomplete")
     kept_history = list(history)
     calls = 1
+    last_oversized: str | None = None
     # If budget pressure removes every previously eligible evidence group, it is a
     # budget refusal, not absence of evidence. Never count or generate a bare request
     # after the last complete group has been removed.
@@ -418,18 +419,20 @@ async def pack_context(
         ]
         messages = render_messages(selected, kept_history, text)
         if serialized_request_bytes(messages, counter.request) > config.max_input_bytes:
-            if kept_history:
-                kept_history = []
-            else:
-                groups = groups[: len(groups) // 2]
-            continue
-        count = await count_request(
-            counter.backend, messages, counter.request, counter.base_count.template_id
-        )
-        calls += 1
-        if fits(count, config):
-            return PackedContext(messages, selected, count, calls)
-        # Drop history together, then complete evidence groups; recount the full request.
+            last_oversized = None
+        elif (
+            last_oversized is None
+            or request_fingerprint(messages, counter.request) != last_oversized
+        ):
+            count = await count_request(
+                counter.backend, messages, counter.request, counter.base_count.template_id
+            )
+            calls += 1
+            if fits(count, config):
+                return PackedContext(messages, selected, count, calls)
+            # Overlapping groups can leave the next request identical after halving.
+            last_oversized = count.request_fingerprint
+        # Drop history together, then complete evidence groups.
         if kept_history:
             kept_history = []
         else:

@@ -121,6 +121,7 @@ an explicit project so their scope does not depend on the working directory.
 morgan remember "The deployment uses PostgreSQL" --project demo --source user_stated
 morgan recall "Which database does deployment use?" --project demo --json
 morgan facts --project demo --json
+morgan facts --project demo --effective-at 2026-03-01T00:00:00Z --json
 morgan evidence SOURCE_ID --project demo --json
 morgan context inspect SOURCE_ID --project demo --json
 morgan ask "Which database does deployment use?" --project demo
@@ -260,6 +261,8 @@ For client configuration, transport protection and explicit remote binding, see
 
 `recall` and `facts` return bounded results over MCP. `recall` takes `top_k` 1 to 20 (default 8);
 `facts` takes `limit` 1 to 200 (default 50), newest recorded first, and reports `remaining`.
+For a historical listing set `effective_at` and verify its value in the response.
+The [revision guide](REVISION_CLIENT.md) explains how later corrections affect that listing.
 A text over 800 characters is cut and marked `truncated: true`; `evidence` returns it whole.
 Records keep ID, project, source, author, dates, conflict and support state. CLI `--json`
 returns every field and the whole text.

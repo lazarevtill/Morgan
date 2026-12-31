@@ -351,6 +351,7 @@ async def cmd_evidence(
 
 
 async def cmd_facts(args: argparse.Namespace, settings: Settings, project: str) -> dict[str, Any]:
+    effective_at = effective_time(getattr(args, "effective_at", None))
     ctx = build_memory_context(settings)
     try:
         facts = await ctx.gate.current_facts(
@@ -358,14 +359,18 @@ async def cmd_facts(args: argparse.Namespace, settings: Settings, project: str) 
             subject=args.subject,
             project=project,
             all_projects=args.all_projects,
+            effective_at=effective_at,
         )
     finally:
         ctx.conn.close()
-    return {
+    result = {
         "project": project,
         "all_projects": args.all_projects,
         "facts": [fact_to_dict(f) for f in facts],
     }
+    if effective_at is not None:
+        result["effective_at"] = effective_at.isoformat()
+    return result
 
 
 async def cmd_forget(args: argparse.Namespace, settings: Settings, project: str) -> dict[str, Any]:
