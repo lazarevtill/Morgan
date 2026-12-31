@@ -1,4 +1,4 @@
-"""Authenticated handbook recall on three clean checkouts. See the postings protocol."""
+"""Compare compact postings (D) with A and B. See the compact handbook protocol."""
 
 # ruff: noqa: S311 -- reproducible fixtures, schedules and bootstrap only
 import argparse
@@ -29,8 +29,8 @@ else:
 
 BASE = "f2d8857d41928d60f456461b61afdf7f076c91cc"
 SCRIPT = Path(__file__).resolve()
-DEV, HELD = 3709, 8101
-ARMS = "ABC"
+DEV, HELD = 3709, 15427
+ARMS = "ABD"
 SPACES = ("big", "small")
 CLASSES = ("sparse", "common", "unseen", "bare", "mixed", "unicode", "tie", "long")
 STAGES = ("startup", "warm", "reload")
@@ -51,16 +51,17 @@ def generate(seed, space):
     rng = random.Random(seed + small)
     n = 128 if small else 2048 if seed == DEV else 3072
     if seed == DEV:
-        prefix, detail = "OPS", "mesh"
+        prefix, detail = "OPS" + space[0].upper(), "mesh"
+        start, missing = 10000, 90000
         common = ["review", "handoff", "outage", "restore", "launch", "alert", "record", "verify"]
         facets = ["rack", "zone", "team", "pool", "desk"]
         words = ["Straße", "café", "карта", "Αθήνα", "東京", "página", "İzmir", "škola"]
     else:
-        prefix, detail = "TKT", "node"
-        common = ["triage", "rollout", "audit", "incident", "publish", "confirm", "queue", "resume"]
-        facets = ["unit", "lane", "port", "host", "site"]
-        words = ["Floß", "crème", "осень", "στόχος", "大阪", "avión", "Łódź", "équipe"]
-    prefix += space[0].upper()
+        prefix, detail = "LOG", "grid"
+        start, missing = 30000, 70000
+        common = ["report", "assign", "repair", "monitor", "status", "route", "shift", "resolve"]
+        facets = ["bay", "gate", "line", "yard", "crew"]
+        words = ["Größe", "forêt", "смена", "χάρτης", "京都", "acción", "Toruń", "případ"]
 
     def sparse(i):
         periods = (11, 13, 17, 19, 23) if small else (113, 127, 131, 137, 139)
@@ -75,7 +76,7 @@ def generate(seed, space):
         extra = [f"{detail}{v:05}" for v in values]
         terms.update(extra)
         body = " ".join([*common, *sparse(i), words[slot], f"{detail}tie{slot}", *extra])
-        piece = f"## {prefix}-{10000 + i}\n{body}"
+        piece = f"## {prefix}-{start + i}\n{body}"
         assert 220 <= len(piece) <= 800 and len(piece.encode()) <= 1600
         name = f"{space}{i // 32:03}.md"
         files[name] = files.get(name, "") + piece + "\n"
@@ -85,7 +86,7 @@ def generate(seed, space):
     suffixes = random.Random(f"{seed}:{space}:suffixes")
     for slot in range(8):
         i = rng.randrange(n // 8) * 8 + slot
-        key = f"{prefix}-{10000 + i}"
+        key = f"{prefix}-{start + i}"
         tags = sparse(i)
         size = 30 + slot * 4
         # Keep the original draws for all other probes, including the dense slots.
@@ -93,14 +94,14 @@ def generate(seed, space):
         if slot % 2:
             long = [*common[: slot + 1], *tags, *extra]
         else:
-            numbers = suffixes.sample(range(10000, 10000 + n), size - len(tags))
+            numbers = suffixes.sample(range(start, start + n), size - len(tags))
             long = [*tags, *map(str, numbers)]
         assert len(set(long)) == size
         probes += [
             " ".join(tags[: 3 + slot % 3]),
             common[slot],
             f"absent{detail}{slot}",
-            key if slot < 4 else f"{prefix}-{90000 + i}",
+            key if slot < 4 else f"{prefix}-{missing + i}",
             f"{key.lower()} {tags[0]} {tags[1]}",
             f"{words[slot].upper()} {words[slot]} {tags[0]}",
             f"{detail}tie{slot}",
@@ -346,10 +347,9 @@ def compare(base, candidate, required):
     }
 
 
-def score(rounds, locked=None):
-    """Compare medians exactly. Lock confirmation to the arm chosen on development."""
+def score(rounds):
+    """Only D can pass. B is a fixed control in both stages."""
     assert len(rounds) == 12 and all(set(r) == set(ARMS) for r in rounds)
-    assert locked in (None, "B", "C")
     rows = {a: [metrics(r[a]) for r in rounds] for a in ARMS}
     times = {
         a: {k: median(Fraction(row[k]) for row in arm) for k in arm[0]} for a, arm in rows.items()
@@ -360,11 +360,11 @@ def score(rounds, locked=None):
     primary = {a: [r["big"] for r in arm] for a, arm in rows.items()}
     comparisons = {
         b + "_vs_" + a: compare(primary[a], primary[b], minimum)
-        for a, b, minimum in (("A", "B", 20), ("A", "C", 20), ("B", "C", 10))
+        for a, b, minimum in (("A", "B", 20), ("A", "D", 20), ("B", "D", 10))
     }
     cap = max(row[a]["rss_kib"]["final"] for row in rounds for a in ARMS) <= 192 * 1024
-    guards, eligible = {}, []
-    for arm in "BC":
+    guards = {}
+    for arm in "BD":
         guards[arm] = {
             k: 10 * times[arm][k] <= 11 * times["A"][k]
             for k in ("startup", "cold", "one_shot", "big_p95", "small", "common", "unseen")
@@ -372,18 +372,15 @@ def score(rounds, locked=None):
         for k in STAGES:
             a, b = memory["A"][k], memory[arm][k]
             guards[arm]["rss_" + k] = 10 * b <= 11 * a and b - a <= 8192
-        if (
-            cap
-            and all(guards[arm].values())
-            and comparisons[arm + "_vs_A"]["passed"]
-            and (arm == "B" or comparisons["C_vs_B"]["passed"])
-        ):
-            eligible.append(arm)
-    selected = locked or (eligible[-1] if eligible else None)
+    passed = (
+        cap
+        and all(guards["D"].values())
+        and comparisons["D_vs_A"]["passed"]
+        and comparisons["D_vs_B"]["passed"]
+    )
     return {
-        "selected": selected,
-        "passed": selected in eligible,
-        "eligible": eligible,
+        "selected": "D" if passed else None,
+        "passed": passed,
         "comparisons": comparisons,
         "guards": guards,
         "rss_cap": cap,
@@ -399,8 +396,7 @@ def require_pass(prior, identity, manifest):
     )
     assert prior["seed"] == DEV and prior["identity"] == identity and prior["manifest"] == manifest
     result = score(prior["rounds"])
-    assert result == prior["score"] and result["passed"]
-    return result["selected"]
+    assert result == prior["score"] and result["passed"] and result["selected"] == "D"
 
 
 def verify(roots, heads):
@@ -448,9 +444,9 @@ def main():
     split = parser.add_mutually_exclusive_group(required=True)
     split.add_argument("--dev", action="store_true")
     split.add_argument("--holdout", type=Path, metavar="PASSED_DEV_JSON")
-    parser.add_argument("--heads", nargs=2, required=True, metavar=("B_SHA", "C_SHA"))
+    parser.add_argument("--heads", nargs=2, required=True, metavar=("B_SHA", "D_SHA"))
     parser.add_argument(
-        "roots", type=Path, nargs=3, metavar="ROOT", help="three detached checkouts in A B C order"
+        "roots", type=Path, nargs=3, metavar="ROOT", help="three detached checkouts in A B D order"
     )
     args = parser.parse_args()
     assert len(os.sched_getaffinity(0)) == 1
@@ -462,11 +458,10 @@ def main():
         "sha256": {p.name: digest(p.read_bytes()) for p in (SCRIPT, Path(helper.__file__))},
     }
     seed = DEV if args.dev else HELD
-    locked = None
     with TemporaryDirectory() as tmp:
         if args.holdout:
             previous, _ = snapshot(Path(tmp) / "development", DEV)
-            locked = require_pass(json.loads(args.holdout.read_bytes()), identity, previous)
+            require_pass(json.loads(args.holdout.read_bytes()), identity, previous)
         repo = Path(tmp).resolve() / "snapshot"
         manifest, probes = snapshot(repo, seed)
         rounds, checks = collect(roots, repo, manifest, probes)
@@ -479,7 +474,7 @@ def main():
         "manifest": manifest,
         "parity": checks,
         "rounds": rounds,
-        "score": score(rounds, locked),
+        "score": score(rounds),
         "cpu": sorted(os.sched_getaffinity(0)),
         "platform": platform.platform(),
         "python": sys.version,

@@ -11,17 +11,30 @@ from tests.benchmarks import handbook_postings as study
 
 def test_balanced_development_order_and_fixture():
     plan = study.schedule(study.DEV)
+    # Original d7929ec permutations and query order with D in the third slot.
+    assert study.digest(plan) == "ae7ca98afbe525c4492569a93e16bc74251c27c052703be566cf20f2283c1640"
     assert len(plan) == 12
     orders = Counter(arms for arms, _ in plan)
     assert len(orders) == 6 and set(orders.values()) == {2}
     assert all(sorted(indices) == list(range(64)) for _, indices in plan)
+    hashes = {}
+    queries = {}
     for name, count in (("big", 64), ("small", 4)):
         files, probes = study.generate(study.DEV, name)
+        hashes[name] = study.digest(files)
+        queries[name] = probes
         assert len(files) == count and all(f.count("## ") == 32 for f in files.values())
         assert len(set(probes)) == 64
         assert all(30 <= len(q.split()) <= 60 for q in probes[7::8])
         corpus = "".join(files.values())
         assert sum(q in corpus for q in probes[3::8]) == 4
+    assert hashes == {
+        "big": "82261a76bef3506355874a9044a3c8011e724c7acd4912b0a644f4d8452efc19",
+        "small": "73cb3623c40cf49ac06ebcb1a5bda16c5c45ac6fd3896c45bf5bbb695e9cb3ba",
+    }
+    assert (
+        study.digest(queries) == "409fe5e3db476e498047386ccfa7dbcc51c3a7019e4f09b9cd6ddb7d2fc3a5c9"
+    )
 
 
 def test_long_queries_alternate_sparse_and_dense_matches():
@@ -43,7 +56,7 @@ def test_long_queries_alternate_sparse_and_dense_matches():
             assert 0 < len(order) < len(chunks) // 4
 
 
-def rounds(b=800, c=720):
+def rounds(b=800, d=720):
     def row(t):
         return {
             "times_ns": {
@@ -56,54 +69,61 @@ def rounds(b=800, c=720):
             "rss_kib": dict.fromkeys((*study.STAGES, "final"), 102400),
         }
 
-    return [{"A": row(900), "B": row(b), "C": row(c)} for _ in range(12)]
+    return [{"A": row(900), "B": row(b), "D": row(d)} for _ in range(12)]
 
 
 def test_inclusive_twenty_and_ten_percent_and_no_switch():
     exact = study.score(rounds())
-    assert exact["selected"] == "C" and exact["passed"]
-    assert not study.score(rounds(c=721))["passed"]
-    fallback = rounds(b=720, c=650)
-    assert study.score(fallback)["selected"] == "B"
-    assert not study.score(fallback, locked="C")["passed"]
-    assert study.score(rounds(b=720, c=648), locked="B")["selected"] == "B"
+    assert exact["selected"] == "D" and exact["passed"]
+    assert not study.score(rounds(d=721))["passed"]
+    fallback = study.score(rounds(b=720, d=650))
+    assert fallback["comparisons"]["B_vs_A"]["passed"]
+    assert not fallback["passed"] and fallback["selected"] is None
+    assert study.score(rounds(b=720, d=648))["selected"] == "D"
 
 
 def test_eight_mib_and_single_worker_limits():
     data = rounds()
     for row in data:
-        row["C"]["rss_kib"].update(reload=110592, final=110593)
+        row["D"]["rss_kib"].update(reload=110592, final=110593)
     assert study.score(data)["passed"]
     for row in data:
-        row["C"]["rss_kib"]["reload"] += 1
-    assert not study.score(data)["guards"]["C"]["rss_reload"]
+        row["D"]["rss_kib"]["reload"] += 1
+    assert not study.score(data)["guards"]["D"]["rss_reload"]
     data[0]["B"]["rss_kib"]["final"] = 192 * 1024 + 1
     assert not study.score(data)["rss_cap"]
 
 
 def test_common_regression_can_veto_fast_blocks():
-    data = rounds(c=500)
+    data = rounds(d=500)
     for row in data:
-        row["C"]["times_ns"]["big"][1::8] = [991] * 8
+        row["D"]["times_ns"]["big"][1::8] = [991] * 8
     result = study.score(data)
-    assert result["comparisons"]["C_vs_A"]["passed"]
-    assert not result["guards"]["C"]["common"] and not result["passed"]
+    assert result["comparisons"]["D_vs_A"]["passed"]
+    assert not result["guards"]["D"]["common"] and not result["passed"]
 
 
 def test_development_inputs_and_raw_results_are_required():
     prior = {
-        "identity": {"heads": ["A", "B", "C"]},
+        "identity": {"heads": ["A", "B", "D"]},
         "seed": study.DEV,
         "manifest": {"commit": "fixture"},
         "rounds": rounds(),
         "score": study.score(rounds()),
     }
     prior["receipt_sha256"] = study.digest(prior)
-    assert study.require_pass(prior, prior["identity"], prior["manifest"]) == "C"
+    study.require_pass(prior, prior["identity"], prior["manifest"])
     with pytest.raises(AssertionError):
         study.require_pass(prior, prior["identity"], {"commit": "changed"})
     prior.pop("receipt_sha256")
-    prior["rounds"] = rounds(c=840)
+    prior["rounds"] = rounds(d=840)
+    prior["receipt_sha256"] = study.digest(prior)
+    with pytest.raises(AssertionError):
+        study.require_pass(prior, prior["identity"], prior["manifest"])
+    # Even a valid, fully rescored B-only pass must keep confirmation sealed.
+    prior.pop("receipt_sha256")
+    prior["rounds"] = rounds(b=720, d=650)
+    prior["score"] = study.score(prior["rounds"])
     prior["receipt_sha256"] = study.digest(prior)
     with pytest.raises(AssertionError):
         study.require_pass(prior, prior["identity"], prior["manifest"])
