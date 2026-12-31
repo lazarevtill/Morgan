@@ -111,9 +111,9 @@ class Fixture:
         self.foreign = [prefix + "outside", prefix + "elsewhere"]
         for i in range(12):
             eid = self.revisions[i] if i < 3 else f"{prefix}e{i}"
-            n = 1000 if i == 3 and index == 15 else width
+            n = 1000 if i == 3 and width == 160 else width
             body = f'🌿 "{caption} {i}" \\ ✓\n' + (warning if i == 3 else "")
-            value = (body + detail * 16)[:n]
+            value = (body + detail * (n // len(detail) + 1))[:n]
             self.events[eid] = (self.term + " " + value)[:n]
             if i >= 3:
                 self.facts[f"{prefix}f{i}"] = (value[:width], eid)

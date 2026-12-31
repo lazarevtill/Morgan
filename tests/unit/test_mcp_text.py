@@ -31,6 +31,17 @@ async def test_scoped_mcp_responses(tmp_path, monkeypatch):
     assert "valid_to" in event and event["valid_to"] is None
 
 
+def test_source_lengths_off_panel():
+    for index in range(16):
+        fixture = mcp_text.Fixture(91, index)
+        sizes = sorted(map(len, fixture.events.values()))
+        if index & 2:
+            assert sizes == [160] * 11 + [1000]
+            assert len(fixture.events[fixture.anchor]) == 1000
+        else:
+            assert sizes == [60] * 12
+
+
 def test_order_and_type_checks():
     assert mcp_text.compact({"b": True, "a": None}) != mcp_text.compact({"a": None, "b": True})
     assert mcp_text.compact({"a": 1}) != mcp_text.compact({"a": True})
