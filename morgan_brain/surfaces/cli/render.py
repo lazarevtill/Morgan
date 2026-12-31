@@ -398,7 +398,7 @@ def _render_evidence(data: dict[str, Any]) -> str:
 def _review_quote(value: str) -> str:
     """Keep readable Unicode while escaping controls and directional formatting characters."""
     encoded = json.dumps(value, ensure_ascii=False)
-    return "".join(char if char.isprintable() else f"\\u{ord(char):04x}" for char in encoded)
+    return "".join(char if char.isprintable() else json.dumps(char)[1:-1] for char in encoded)
 
 
 def _render_review(data: dict[str, Any]) -> str:

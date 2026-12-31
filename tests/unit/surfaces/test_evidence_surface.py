@@ -80,6 +80,19 @@ def test_evidence_displays_fact_interval_and_quoted_successor_in_request_order()
     ]
 
 
+@pytest.mark.parametrize("successor", ["next-\U000e0061", "next-\ue0061"])
+def test_evidence_quoted_successor_round_trips_nonprinting_unicode(successor):
+    payload = {
+        "project": "p",
+        "version": "morgan.evidence.v1",
+        "results": [{"id": "f", "kind": "semantic", "content": "tea", "superseded_by": successor}],
+        "missing_ids": [],
+    }
+    quoted = RENDERERS["evidence"](payload).split(" superseded_by=")[1]
+    assert json.loads(quoted) == successor
+    assert quoted == json.dumps(successor)
+
+
 def test_evidence_omits_missing_or_null_validity_fields():
     payload = {
         "project": "p",
