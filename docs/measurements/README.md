@@ -54,6 +54,7 @@ make those private artifacts available to a fresh clone.
 | [Equal-budget evaluation](equal-budget-2026-10-01.md) | Frozen reader comparison; no broad answer-quality superiority established. Raw run material was retained locally. |
 | [Context inspection](2026-10-context-inspection.md) | Deterministic source/lifecycle inspection; invalid instruments and corrections are retained. |
 | [Memory scale](2026-10-memory-scale.md) | One bounded synthetic scale/restart/forget run; not autonomous-agent quality. |
+| [Indexing subject history](2026-12-31-subject-index/README.md) | The independent full-read saving was 19.56% against a 20% target. Two synthetic spaces exceeded their page limit. Keep the current schema. See [wave decisions](2026-12-31-subject-index/wave.md). |
 | [Native caller](2026-10-native-caller-memory.md) | A bounded synthetic owner-assistant panel passed its frozen gate; not general readiness. |
 | [Reader controls](2026-10-reader-controls.md) | Five simple constrained controls passed once; broader product admission remains separate. |
 
