@@ -95,10 +95,8 @@ def compact(x):
 
 db = sqlite3.connect(":memory:")
 db.execute("PRAGMA temp_store=MEMORY")
-for name in ("parent", "fragment"):
-    db.execute(
-        f"CREATE VIRTUAL TABLE {name} USING fts5(t,tokenize='unicode61 remove_diacritics 2')"
-    )
+db.execute("CREATE VIRTUAL TABLE parent USING fts5(t,tokenize='unicode61 remove_diacritics 2')")
+db.execute("CREATE VIRTUAL TABLE fragment USING fts5(t,tokenize='unicode61 remove_diacritics 2')")
 ds = list(corpus)
 keys = [(d, s) for d, (_, body) in corpus.items() for s in range(len(body))]
 db.executemany("INSERT INTO parent VALUES(?)", ((text,) for text, _ in corpus.values()))
@@ -107,15 +105,19 @@ db.commit()
 widths = {(d, s): len(compact([d, s, corpus[d][1][s]])) for d, s in keys}
 
 
-def rank(table, lookup, words):
+def rank(words, *, fragments=False):
     if not words:
         return []
-    sql = f"SELECT rowid,bm25({table}) FROM {table} WHERE {table} MATCH ?"
     match = " OR ".join('"' + w + '"' for w in words)
-    return [
-        key
-        for score, key in sorted((score, lookup[r - 1]) for r, score in db.execute(sql, (match,)))
-    ]
+    if fragments:
+        hits = db.execute(
+            "SELECT rowid,bm25(fragment) FROM fragment WHERE fragment MATCH ?", (match,)
+        )
+        lookup = keys
+    else:
+        hits = db.execute("SELECT rowid,bm25(parent) FROM parent WHERE parent MATCH ?", (match,))
+        lookup = ds
+    return [key for _, key in sorted((score, lookup[r - 1]) for r, score in hits)]
 
 
 arms = trial["arm_order"]
@@ -223,11 +225,11 @@ for (c, component), r in zip(cohort, trial["rows"], strict=True):
     )
     distinct = sorted(set(re.findall(r"\w+", c["claim"].lower())) - STOP)
     native = re.findall(r"\w+", c["claim"])
-    matches = rank("fragment", keys, distinct)
+    matches = rank(distinct, fragments=True)
     check("empty", [])
     check("global", matches)
     for parent, words in [("distinct_fts", distinct), ("native_fts", native)]:
-        shortlist = rank("parent", ds, words)[:20]
+        shortlist = rank(words)[:20]
         ranks = {d: k for k, d in enumerate(shortlist, 1)}
         ordinals = {x: k for k, x in enumerate(matches, 1) if x[0] in ranks}
 

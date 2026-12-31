@@ -5,7 +5,7 @@ import json
 import random
 import sys
 from collections import Counter
-from fractions import Fraction as F
+from fractions import Fraction
 from pathlib import Path
 
 
@@ -43,7 +43,10 @@ print(
 )
 require(len(rows) == 158, "claim count")
 print("scores", [(a, sum(r["arms"][i][0] for r in rows)) for i, a in enumerate(arms)])
-rec = [sum(F(r["arms"][i][2], r["documents"]) for r in rows) / len(rows) for i in range(len(arms))]
+rec = [
+    sum(Fraction(r["arms"][i][2], r["documents"]) for r in rows) / len(rows)
+    for i in range(len(arms))
+]
 if parent_first:
     controls = range(14)
     rivals = [14, 15]
@@ -73,13 +76,13 @@ groups = list(bag.values())
 def margins(idx):
     totals = [sum(v) for v in zip(*(byid[i] for i in idx))]
     return [
-        F(totals[candidate] - max(totals[k] for k in rival), len(idx))
+        Fraction(totals[candidate] - max(totals[k] for k in rival), len(idx))
         for rival in (controls, rivals)
     ]
 
 
 whole = margins(range(len(rows)))
-rng = random.Random(301)
+rng = random.Random(301)  # noqa: S311 - reproduce the published bootstrap draws exactly
 sims = [
     margins([i for _ in groups for i in groups[int(len(groups) * rng.random())]])
     for __ in range(10000)
@@ -89,7 +92,7 @@ for criterion, set_, delta, dist in zip(
 ):
     diff = rec[candidate] - max(rec[k] for k in set_)
     x = sorted(dist)
-    passed = delta >= F(1, 20) and diff >= F(-1, 50) and x[249] > 0
+    passed = delta >= Fraction(1, 20) and diff >= Fraction(-1, 50) and x[249] > 0
     print(
         criterion,
         "gain",
