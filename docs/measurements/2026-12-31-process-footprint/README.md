@@ -57,6 +57,8 @@ from this report with its unmodified sibling `fact_projection.py`. Run under the
 [development environment](../../../CONTRIBUTING.md) on Linux. The measured kernel
 was 6.18.58.1-microsoft-standard-WSL2. The initial runs used CPU 4 and the independent
 runs used CPU 9 on the same host. Select an idle CPU on the machine under test.
+The runner checks the pinned revisions and clean package sources; checkout mode and full
+worktree cleanliness are operator checks. Retain the check outcomes with the run receipt.
 
 ```bash
 set -eu
@@ -67,6 +69,11 @@ runner=tests/benchmarks/fact_footprint.py
 echo "ed129b8cf4006c331eb23f4ce169d1d78321e46e56c5ad6e5e29ee77fbcfb7fd  $runner" | sha256sum -c -
 export PYTHONHASHSEED=0 PYTHONNOUSERSITE=1
 export XDG_CONFIG_HOME="$work/config" MORGAN_DATA_DIR="$work/scratch"
+for root in "$work/base" "$work/merged"; do
+  if git -C "$root" symbolic-ref -q HEAD; then exit 1; fi
+  test -z "$(git -C "$root" status --porcelain)"
+  git -C "$root" rev-parse HEAD
+done
 taskset -c 4 python -B "$runner" "$work/base" "$work/merged" > "$work/j.json"
 git worktree remove "$work/merged"
 git worktree remove "$work/base"

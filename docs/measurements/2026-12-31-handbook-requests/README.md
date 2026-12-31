@@ -68,6 +68,11 @@ The run used Ubuntu 24.04 under WSL2, Ryzen AI Max+ 395 CPU 4, Python 3.12.3, SQ
 Git 2.43.0, HTTPX 0.29.0, Starlette 1.11.2, sqlite-vec 0.1.9, Pydantic 2.14.4 and structlog
 26.1.0. Start in the repository root. Keep temporary data local. The runner checks the input,
 chunk contents and snapshot identity across arms. Verify the runner digest before use.
+The holdout entry point expects an operator-verified development receipt: verify the raw
+gates and integrity controls before providing it. The runner checks the receipt stage,
+pass flag, exact source heads and runner digest; it does not independently recompute the
+raw development gates. The recorded development panel failed. Do not run the holdout
+or replace the archived failure.
 
 ```bash
 set -eu
