@@ -276,25 +276,7 @@ def test_cli_refuses_failed_stdout(
         env = {}
         assert _ok(_cli(*args, payload=payload)) == {"valid": True}
 
-    if sink == "closed-pipe":
-        reader, writer = os.pipe()
-        os.close(reader)
-    else:
-        if not Path("/dev/full").exists():
-            pytest.skip("No synthetic ENOSPC device on this platform")
-        writer = os.open("/dev/full", os.O_WRONLY)
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "morgan_brain.team_context_cli", *args],
-            input=payload,
-            env={"PATH": os.defpath, **env},
-            stdout=writer,
-            stderr=subprocess.PIPE,
-            check=False,
-            timeout=15,
-        )
-    finally:
-        os.close(writer)
+    result = _failed_sink_cli("stdout", sink, *args, payload=payload, env=env)
     assert result.returncode == 1
     assert result.stderr.splitlines() == [b"Context preview refused or unavailable."]
 
@@ -396,3 +378,141 @@ def test_cli_refusal_with_closed_stderr_never_writes_to_stdout() -> None:
     )
     assert result.returncode == 1
     assert result.stdout == result.stderr == b""
+
+
+def _failed_sink_cli(
+    stream: str, sink: str, *args: str, payload: bytes = b"", env: dict[str, str] | None = None
+):
+    if sink == "closed-pipe":
+        reader, writer = os.pipe()
+        os.close(reader)
+    else:
+        if not Path("/dev/full").exists():
+            pytest.skip("No synthetic ENOSPC device on this platform")
+        writer = os.open("/dev/full", os.O_WRONLY)
+    try:
+        return subprocess.run(
+            [sys.executable, "-m", "morgan_brain.team_context_cli", *args],
+            input=payload,
+            env={"PATH": os.defpath, **(env or {})},
+            stdout=writer if stream in ("stdout", "both") else subprocess.PIPE,
+            stderr=writer if stream in ("stderr", "both") else subprocess.PIPE,
+            check=False,
+            timeout=15,
+        )
+    finally:
+        os.close(writer)
+
+
+_BAD_VERIFY = ["verify", "--expected-sha256", "a" * 64, "--expected-namespace", "b" * 64]
+_ERROR_LINE = b"Context preview refused or unavailable."
+
+
+@pytest.mark.parametrize("sink", ["closed-pipe", "full-device"])
+@pytest.mark.parametrize(
+    ("stream", "args", "payload", "expected"),
+    [
+        ("stderr", _BAD_VERIFY, b"{", 1),
+        ("stderr", ["verify"], b"", 2),
+        ("stdout", ["--help"], b"", 1),
+    ],
+)
+def test_cli_refuses_failed_diagnostic_or_help_sink(
+    sink: str, stream: str, args: list[str], payload: bytes, expected: int
+) -> None:
+    result = _failed_sink_cli(stream, sink, *args, payload=payload)
+    assert result.returncode == expected
+    if stream == "stderr":
+        assert result.stdout == b""
+    else:
+        assert result.stderr.splitlines() == [_ERROR_LINE]
+
+
+@pytest.mark.parametrize("sink", ["closed-pipe", "full-device"])
+def test_cli_refuses_when_both_output_sinks_fail(context_fixture: _Fixture, sink: str) -> None:
+    fixture = context_fixture
+    result = _failed_sink_cli("both", sink, *fixture.args, env=fixture.env)
+    assert result.returncode == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX exec with a closed descriptor")
+@pytest.mark.parametrize(
+    ("fd", "args", "expected"),
+    [(2, ["verify"], 2), (1, ["--help"], 1)],
+)
+def test_cli_argparse_does_not_fall_back_to_the_other_stream(
+    fd: int, args: list[str], expected: int
+) -> None:
+    result = _closed_fd_cli(fd, *args)
+    assert result.returncode == expected
+    assert result.stdout == b""
+    assert result.stderr.splitlines() == ([_ERROR_LINE] if fd == 1 else [])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX closed file descriptor")
+@pytest.mark.parametrize(
+    ("fd", "args", "payload", "expected"),
+    [(2, _BAD_VERIFY, b"{", 1), (2, ["verify"], b"", 2), (1, ["--help"], b"", 1)],
+)
+def test_cli_refuses_descriptor_closed_after_interpreter_startup(
+    fd: int, args: list[str], payload: bytes, expected: int
+) -> None:
+    # Here the TextIOWrapper exists, but its descriptor becomes invalid (EBADF).
+    launcher = (
+        "import os,sys; from morgan_brain.team_context_cli import main; "
+        "os.close(int(sys.argv[1])); sys.exit(main(sys.argv[2:]))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", launcher, str(fd), *args],
+        input=payload,
+        env={"PATH": os.defpath},
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == expected
+    assert result.stdout == b""
+    assert result.stderr.splitlines() == ([_ERROR_LINE] if fd == 1 else [])
+
+
+def test_cli_argparse_normal_help_and_usage_statuses() -> None:
+    help_result = _cli("--help")
+    assert help_result.returncode == 0
+    assert help_result.stdout.startswith(b"usage:")
+    assert b"preview" in help_result.stdout
+    assert help_result.stderr == b""
+    bad_result = _cli("verify")
+    assert bad_result.returncode == 2
+    assert bad_result.stdout == b""
+    assert bad_result.stderr.startswith(b"usage:")
+    assert b"error:" in bad_result.stderr
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX descriptor limit and pipe")
+@pytest.mark.parametrize("no_spare_fd", [False, True])
+def test_cli_failed_buffered_stderr_flush_even_without_spare_fd(no_spare_fd: bool) -> None:
+    # Explicitly buffered stderr exercises flush, not just the usual line-buffered write.
+    # The child-only fd limit also checks fallback when opening the null device fails.
+    launcher = (
+        "import resource,sys; from morgan_brain.team_context_cli import main; "
+        "sys.stderr.reconfigure(line_buffering=False,write_through=False); "
+        "resource.setrlimit(resource.RLIMIT_NOFILE,"
+        "(3,resource.getrlimit(resource.RLIMIT_NOFILE)[1])) "
+        "if sys.argv[1]=='True' else None; sys.exit(main(sys.argv[2:]))"
+    )
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", launcher, str(no_spare_fd), *_BAD_VERIFY],
+            input=b"{",
+            env={"PATH": os.defpath},
+            stdout=subprocess.PIPE,
+            stderr=writer,
+            check=False,
+            timeout=15,
+        )
+    finally:
+        os.close(writer)
+    assert result.returncode == 1
+    assert result.stdout == b""
