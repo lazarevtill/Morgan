@@ -18,7 +18,7 @@ savings as a median over paired blocks. Negative values mean a slowdown.
 | B, reuse UTC constants | Storage | Main | `326b10e` | SciFact dev | Identical | 17.30% saved | Focused tests passed | Below bar on first run | Reject alone | [Public](b-first.json), [synthetic](b-synthetic.json) | Retain as ablation |
 | C1, carry origin through SQL | Storage | Main and B | `2434e24` | Fresh development | Identical | 19.12% and 6.60% saved | Guard fixtures passed | Stopped at selection | Reject | [Main](c1-dev-control.json), [B](c1-dev-clock.json) | Test empty parent shortcut |
 | C2, skip empty JSON | Storage | Main, B and C1 | `dc29cc2` | Fresh development | Identical | 23.07%, 7.20% and 3.78% saved | Malformed JSON still rejected | Stopped at selection | Reject | [Main](c2-dev-control.json), [B](c2-dev-clock.json), [C1](c2-dev-originflag.json) | Leave holdout sealed |
-| E, combine A and B | Storage | Main, A and B | `48d31f3` | 4,096 events, eight projects | Identical | 7.57%, ?5.79%, 0.32% saved | Focused tests passed | Stopped at selection | Reject | [Four arms](e-dev.json) | Keep main |
+| E, combine A and B | Storage | Main, A and B | `48d31f3` | 4,096 events, eight projects | Identical | 7.57%, -5.79%, 0.32% saved | Focused tests passed | Stopped at selection | Reject | [Four arms](e-dev.json) | Keep main |
 
 ## How much evidence was current
 
@@ -79,7 +79,13 @@ Neither a replicated 20% gain nor a replicated development win was established.
 The [follow-up](follow-up.md) required each extra change to earn its place. C1 missed the
 main threshold and won only 5/7 pairs against B. C2 beat main and B but won only 5/7
 against C1, below the required six. Its incremental interval was −2.80–5.51%.
-Neither advanced to the new holdout. We also rejected skipping FTS replacement because
+Neither advanced to the new holdout. A later [replay of the reproduction
+commands](development-replay.json) rebuilt all five Git trees and ran both development
+comparisons again. C1 saved 21.71% versus main and 8.63% versus B on replay, enough to
+pass that time. C2 saved 29.05% versus main, 15.50% versus B and just 0.02% versus C1.
+This was a documentation check after selection. It cannot replace the original runs.
+
+We also rejected skipping FTS replacement because
 orphan rows can survive, and deferred correlated per-match eligibility because it could
 skip malformed scoped history and rescan long revision families for every match.
 The [four-arm comparison](factorial.md) used fresh IDs, varied dates and UTC offsets.

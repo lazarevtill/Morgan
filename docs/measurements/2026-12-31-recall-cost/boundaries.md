@@ -1,6 +1,6 @@
 # Recall boundaries and prior evidence
 
-Engineers evaluating recall cost can use this map of `11cc4da324418a7b600bad95d6fc30507ec9c3fa`
+Engineers evaluating recall cost can use this map of `7fba46a7cb65dfb284112edf94a7161494351449`
 to identify which behavior must survive a speedup. Verification below refers only to the dated
 fixtures linked here. This page records no new benchmark or acceptance run.
 
