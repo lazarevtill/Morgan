@@ -213,12 +213,16 @@ def bootstrap(savings):
     return [Fraction(sums[i], 2 * unit) for i in (249, 9749)]
 
 
+def positive_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def score_cell(pairs, large):
     savings, differences, times = [], [], []
     for control, candidate in pairs:
         for row in control, candidate:
             assert len(row["ns"]) == 8 and len(row["bytes"]) == 3
-            assert all(type(v) is int and v > 0 for v in row["ns"] + row["bytes"])
+            assert all(positive_int(v) for v in row["ns"] + row["bytes"])
         old, new = median(control["bytes"]), median(candidate["bytes"])
         savings.append(Fraction(old - new, old))
         differences.append(old - new)
@@ -256,7 +260,7 @@ def score(blocks):
     for pair in blocks:
         for row in pair:
             assert row["cells"].keys() == CELLS.keys()
-            assert type(row["rss_kib"]) is int and row["rss_kib"] > 0
+            assert positive_int(row["rss_kib"])
     a, b = [median(pair[i]["rss_kib"] for pair in blocks) for i in range(2)]
     cells = {
         key: score_cell(

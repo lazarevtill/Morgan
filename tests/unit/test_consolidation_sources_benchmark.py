@@ -63,6 +63,12 @@ def test_exact_cell_guards(base, saved, wins, time, large, passed):
     assert study.score_cell(pairs, large)["passed"] is passed
 
 
+def test_boolean_is_not_a_measurement():
+    pairs = [[observation(1000, 100), observation(800, True)] for _ in range(8)]
+    with pytest.raises(AssertionError):
+        study.score_cell(pairs, False)
+
+
 def test_confirmation_requires_independent_rescored_development():
     settings = {"heads": ["a", "b"]}
 
