@@ -13,9 +13,14 @@ retrieval path in the published comparisons regressed on raw-utterance questions
 
 from __future__ import annotations
 
+from contextlib import closing
+from unittest.mock import patch
+
 import pytest
+from pydantic import ValidationError
 
 from morgan_brain.composition import build_memory_module
+from morgan_brain.memory import module
 from morgan_brain.memory.embedder import FakeEmbedder
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.store.db import open_db
@@ -70,6 +75,45 @@ async def test_facts_still_fill_the_window_when_there_is_little_else(gate):
     ).memories
 
     assert len(found) == 8
+
+
+async def test_only_facts_placed_beside_episodics_are_projected(gate):
+    await _add_facts(gate, 3)
+    await _add_facts(gate, 3, subject="mirror")
+    await gate.upsert_fact(
+        TemporalFact(
+            id="legacy",
+            user_id="u",
+            project="p",
+            subject="harbor",
+            predicate="mirror_status",
+            object="stale",
+            source=MemorySource.AGENT_INFERRED,
+        )
+    )
+    await gate.store(Memory(id="note", user_id="u", project="p", content="mirror status"))
+    with patch.object(module, "fact_memory", wraps=module.fact_memory) as project:
+        found = await gate.recall(
+            MemoryQuery(user_id="u", project="p", text="mirror status", top_k=2)
+        )
+    assert [call.args[0].id for call in project.call_args_list] == ["legacy"]
+    fact, note = found.memories
+    assert note.id == "note"
+    assert fact.content == "harbor mirror status stale"
+    assert fact.support_state == "unsupported"
+    exact = await gate.evidence(user_id="u", project="p", evidence_ids=["legacy"])
+    assert exact.records == [fact]
+
+
+async def test_nonmatching_current_fact_still_requires_valid_confidence():
+    with closing(open_db(":memory:")) as conn:
+        gate = MemoryGate(build_memory_module(conn, embedder=None, dim=16))
+        await _add_facts(gate, 1, subject="harbor")
+        await _add_facts(gate, 1)
+        conn.execute("UPDATE facts SET confidence=1.5 WHERE subject='unrelated0'")
+        conn.commit()
+        with pytest.raises(ValidationError, match="confidence"):
+            await gate.recall(MemoryQuery(user_id="u", project="p", text="harbor", top_k=1))
 
 
 async def test_a_fact_sharing_no_content_word_is_never_placed(gate):

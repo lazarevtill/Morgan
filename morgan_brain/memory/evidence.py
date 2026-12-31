@@ -13,6 +13,10 @@ from morgan_brain.memory.store.temporal import SqliteTemporalStore
 from morgan_brain.models import Memory, MemoryKind, TemporalFact
 
 
+def fact_text(fact: TemporalFact) -> str:
+    return f"{fact.subject} {fact.predicate.replace('_', ' ')} {fact.object}"
+
+
 def fact_memory(fact: TemporalFact) -> Memory:
     """Preserve persisted fact identity and provenance in the existing recall interface."""
     return Memory(
@@ -20,7 +24,7 @@ def fact_memory(fact: TemporalFact) -> Memory:
         user_id=fact.user_id,
         project=fact.project,
         kind=MemoryKind.SEMANTIC,
-        content=f"{fact.subject} {fact.predicate.replace('_', ' ')} {fact.object}",
+        content=fact_text(fact),
         source=fact.source,
         author_id=fact.author_id,
         scope=fact.scope,
