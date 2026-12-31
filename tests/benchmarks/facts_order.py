@@ -67,7 +67,7 @@ async def populate(settings, seed, mixed):
             )
             await ctx.gate.upsert_fact(fact, now=recorded)
             if user == "owner":
-                row = fact.model_dump(mode="json", exclude={"user_id"})
+                row = fact.model_dump(mode="json", exclude={"user_id", "created_at"})
                 row["recorded_at"] = row["last_confirmed"] = recorded.isoformat()
                 row.update(valid_from=start.isoformat(), support_state="intrinsic")
                 rows[identity] = row
