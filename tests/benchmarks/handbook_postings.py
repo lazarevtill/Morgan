@@ -82,12 +82,20 @@ def generate(seed, space):
     assert all(len(text.encode()) <= 65536 for text in files.values())
     probes = []
     pool = sorted(terms)
+    suffixes = random.Random(f"{seed}:{space}:suffixes")
     for slot in range(8):
         i = rng.randrange(n // 8) * 8 + slot
         key = f"{prefix}-{10000 + i}"
         tags = sparse(i)
-        long = [*common[: slot + 1], *tags]
-        long += rng.sample(pool, 30 + slot * 4 - len(long))
+        size = 30 + slot * 4
+        # Keep the original draws for all other probes, including the dense slots.
+        extra = rng.sample(pool, size - len(tags) - slot - 1)
+        if slot % 2:
+            long = [*common[: slot + 1], *tags, *extra]
+        else:
+            numbers = suffixes.sample(range(10000, 10000 + n), size - len(tags))
+            long = [*tags, *map(str, numbers)]
+        assert len(set(long)) == size
         probes += [
             " ".join(tags[: 3 + slot % 3]),
             common[slot],
@@ -159,8 +167,10 @@ def parity(index, space, probes, answers):
             assert not order
         if group == "tie":
             assert order == list(range(i // 8, len(index.chunks), 8))
-        if group == "common":
+        if group == "common" or (group == "long" and (i // 8) % 2):
             assert len(order) == len(index.chunks)
+        elif group == "long" and space == "big":
+            assert 0 < len(order) < len(index.chunks) // 4
         # With no semantic scores or decisions, only exact matches can move up.
         selected = sorted(order, key=lambda j: -exact[j])
         if group == "bare":
@@ -179,6 +189,10 @@ def parity(index, space, probes, answers):
         "identifiers": counts.hexdigest(),
         "responses": digest([digest(reply) for reply in answers]),
         "ranked_returned": volume,
+        "class_totals": {
+            group: [sum(v) for v in zip(*volume[j::8], strict=True)]
+            for j, group in enumerate(CLASSES)
+        },
     }
 
 
@@ -216,7 +230,7 @@ async def requests(root, source, manifest, probes, indices):
     deny.touch(mode=0o600)
     deny.write_text('{"version":1,"revoked_agents":[]}')
     offline = Mock(embed_batch=AsyncMock(side_effect=TimeoutError))
-    costs, replies = {}, {}
+    costs, replies, attempts = {}, {}, {}
     with patch.object(team_models, "_handbook_embedder", return_value=offline):
         start = monotonic_ns()
         service = team_memory.TeamMemory.from_file(path, keys)
@@ -243,7 +257,8 @@ async def requests(root, source, manifest, probes, indices):
                         costs["cold"] = monotonic_ns() - start
                     assert response.status_code == 200
                     warm.append(response.content)
-                assert offline.embed_batch.await_count == attempt
+                attempts[space] = [offline.embed_batch.await_count]
+                assert attempts[space][0] == attempt
                 times, answers = [0] * 64, [b""] * 64
                 for i in indices:
                     tick = monotonic_ns()
@@ -251,7 +266,8 @@ async def requests(root, source, manifest, probes, indices):
                     times[i] = monotonic_ns() - tick
                     assert response.status_code == 200
                     answers[i] = response.content
-                assert warm == answers[:8] and offline.embed_batch.await_count == attempt
+                attempts[space].append(offline.embed_batch.await_count)
+                assert warm == answers[:8] and attempts[space][1] == attempt
                 costs[space] = times
                 replies[space] = answers
                 del answers, warm
@@ -271,7 +287,7 @@ async def requests(root, source, manifest, probes, indices):
     client = None
     del app, transport
     gc.collect()
-    checks = {}
+    checks = {"cumulative_embed_attempts_before_after": attempts}
     for space, index in service.handbooks.items():
         verify_chunks(index, space, manifest)
         checks[space] = parity(index, space, probes[space], replies.pop(space))

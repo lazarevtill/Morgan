@@ -24,6 +24,25 @@ def test_balanced_development_order_and_fixture():
         assert sum(q in corpus for q in probes[3::8]) == 4
 
 
+def test_long_queries_alternate_sparse_and_dense_matches():
+    from morgan_brain import team_handbook as h
+
+    files, probes = study.generate(study.DEV, "big")
+    source = h.HandbookSource(name="big", checkout=".", commit="a" * 40, files=list(files))
+    chunks = tuple(c for name, text in files.items() for c in h._chunks(source, name, text))
+    index = h._LexicalIndex(chunks)
+    for slot, query in enumerate(probes[7::8]):
+        order, exact = index.rank(query)
+        assert not any(exact)
+        if slot % 2:
+            assert len(order) == len(chunks)
+        else:
+            suffixes = query.split()[5:]
+            assert len(set(suffixes)) == 25 + slot * 4
+            assert all(10000 <= int(s) < 10000 + len(chunks) for s in suffixes)
+            assert 0 < len(order) < len(chunks) // 4
+
+
 def rounds(b=800, c=720):
     def row(t):
         return {
