@@ -33,6 +33,31 @@ def test_native_terms_and_held_overlap_keep_all_distractors():
     assert held["codes"] == 4 and list(held["cases"]) == ["DD"]
 
 
+def test_fresh_queries_exclude_four_languages_and_require_distinct_codes():
+    controls = {chr(66 + i // 10) + chr(65 + i % 10): f"place{i}" for i in range(100)}
+    inputs = {
+        "fr": {"AA": "first"},
+        "pt": {"AB": "second"},
+        "cs": {"AC": "caf\u00e9"},
+        "vi": {"AD": "fourth"},
+        "es": {**controls, "AA": "first", "AB": "SECOND", "AC": "cafe", "AD": "fourth"},
+        "tr": {"BA": "another"},
+    }
+    with closing(sqlite3.connect(":memory:")) as db:
+        study.prepare(db)
+        descriptions = {loc: study.describe(db, rows) for loc, rows in inputs.items()}
+    fresh = study.cohorts(descriptions, True)
+    assert fresh["es"]["excluded"] == {"AA": "NT", "AB": "NT", "AC": "T", "AD": "NT"}
+    assert fresh["es"]["codes"] == 104 and len(fresh["es"]["cases"]) == 100
+    # Two locales sharing one code cannot bring 99 independent units up to 100.
+    del fresh["es"]["cases"]["KJ"]
+    with pytest.raises(SystemExit, match="distinct 99"):
+        study.require_size(fresh)
+    descriptions["tr"] = {}
+    with pytest.raises(SystemExit, match="DEFER"):
+        study.cohorts(descriptions, True)
+
+
 async def test_gate_and_reference_cross_storage_forms_and_preserve_or():
     with closing(sqlite3.connect(":memory:")) as db:
         study.prepare(db)

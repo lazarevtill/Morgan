@@ -3,7 +3,7 @@
 --dev DIR --revision SHA, then --compare MAIN.json CANDIDATE.json.
 --holdout DIR --revision SHA --development MAIN.json CANDIDATE.json after both repeats.
 Each ranking is concatenated two-letter codes. Order CC CD DC DD is query then storage.
-See docs/measurements/2026-12-31-accented-queries/protocol.md for the separate integrity gates.
+See docs/measurements/2026-12-31-accented-queries/compatibility.md for the prior replay gates.
 """
 
 import argparse
@@ -40,8 +40,11 @@ HASHES = {
     "pt.json": "00ed17b43b0e82c3fa8e241fff0a0e961d7d625160f635a6bf7d58a7e52ca549",
     "cs.json": "f0273a12952a3680bc1cc86b6f0e6852b4cb3f482823084e76d54b5614a1f39d",
     "vi.json": "26444cc1ce7ea0d8a088a5017172ff17b8e0d241b8701cf228d142a1c1a3c8d0",
+    "es.json": "3fc689e846a0d691972bcd8b94116423da420a1587a9984eefec8f626a44c26f",
+    "tr.json": "0f3d474d0d1b94d956b4a2d6dd749358317383ef462e39c1ee0c084f47909d0d",
 }
-DEV, HELD = ("fr", "pt"), ("cs", "vi")
+DEV, HELD = ("fr", "pt"), ("es", "tr")
+PRIOR = (*DEV, "cs", "vi")
 FORMS = ("NFC", "NFD")
 PAIRS = ("CC", "CD", "DC", "DD")
 NOW = datetime(2026, 12, 31, tzinfo=UTC)
@@ -170,6 +173,32 @@ async def panel(locale, data, cases):
                     case["sqlite"][2 * i + store] = reference(db, seqs[i], locale)
 
 
+def require_size(results):
+    codes = [set(results[loc]["cases"]) for loc in HELD]
+    distinct = len(set.union(*codes))
+    if not all(codes) or distinct < 100:
+        raise SystemExit(
+            f"DEFER. Eligible es/tr counts {list(map(len, codes))}, distinct {distinct}"
+        )
+
+
+def cohorts(all_data, held):
+    # Include the entire prior corpora, even queries excluded from the first confirmation.
+    prior = PRIOR if held else ()
+    previous = [v for loc in prior for v in all_data[loc].values()]
+    old_codes = set().union(*(all_data[loc] for loc in prior))
+    results = {}
+    for locale in HELD if held else DEV:
+        data = all_data[locale]
+        info = results[locale] = cohort(data, previous)
+        info["shared_dev_codes"] = len(old_codes.intersection(data))
+        info["shared_eligible_codes"] = len(old_codes.intersection(info["cases"]))
+        info["corpus_sha256"] = digest(data)
+    if held:
+        require_size(results)
+    return results
+
+
 async def study(folder, held):
     def load(file):
         raw = (folder / file).read_bytes()
@@ -177,23 +206,15 @@ async def study(folder, held):
         return raw
 
     load("LICENSE")
-    locales = HELD if held else DEV
     with closing(sqlite3.connect(":memory:")) as db:
         prepare(db)
         all_data = {
             loc: describe(db, names(json.loads(load(loc + ".json")), loc))
-            for loc in (DEV + HELD if held else DEV)
+            for loc in (PRIOR + HELD if held else DEV)
         }
-    previous = [v for loc in DEV for v in all_data[loc].values()] if held else []
-    old_codes = set().union(*(all_data[loc] for loc in DEV)) if held else set()
-    results = {}
-    for locale in locales:
-        data = all_data[locale]
-        info = results[locale] = cohort(data, previous)
-        info["shared_dev_codes"] = len(old_codes.intersection(data))
-        info["shared_eligible_codes"] = len(old_codes.intersection(info["cases"]))
-        info["corpus_sha256"] = digest(data)
-        await panel(locale, data, info["cases"])
+    results = cohorts(all_data, held)
+    for locale, info in results.items():
+        await panel(locale, all_data[locale], info["cases"])
     return results
 
 
@@ -297,6 +318,8 @@ def compare(paths, settings):
     for row in a, b:
         assert row["settings"] == settings and digest(row["data"]) == row["outcomes"]
         assert set(row["data"]) == set(HELD if row["held"] else DEV)
+        if row["held"]:
+            require_size(row["data"])
     return {
         "heads": [a["head"], b["head"]],
         "held": a["held"],
