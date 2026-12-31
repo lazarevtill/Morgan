@@ -93,8 +93,9 @@ git worktree add --detach "$work/empty" "$(git -C "$work/origin" rev-parse HEAD)
 git -C "$work/empty" apply --index "$record/empty.diff"
 test "$(git -C "$work/empty" write-tree)" = 17fc9f616e97a2f13c539af78f115c05db1b65ae
 git -C "$work/empty" commit -qm "Replay C2"
-sed -e 's/2048, 4, 131/2048, 4, 431/' -e 's/8192, 16, 881/8192, 8, 2213/' \
-  -e 's/8192, 1, 881/8192, 1, 2213/' "$run/scoped_recall.py" |
+git show 6fbb065b3708fefb4e7a8161c6d58310f2c8c547:tests/benchmarks/scoped_recall.py |
+  sed -e 's/2048, 4, 131/2048, 4, 431/' -e 's/8192, 16, 881/8192, 8, 2213/' \
+  -e 's/8192, 1, 881/8192, 1, 2213/' |
   sed -e '/^PAIRS =/i PANELS = {"dev": "dev"}' \
       -e '/^    held = stats/,/^    return {$/c\    return {' \
       -e '/"timing_gate": passed,/d' > "$work/development.py"
@@ -108,7 +109,8 @@ for candidate in origin empty; do
 done
 ```
 
-The development runner's SHA-256 is
+Use the historical source for this gate-free development runner rather than the current
+runner, whose acceptance checks have been corrected. The development runner's SHA-256 is
 `dfb84055e25da7eb7deca251be107670dd8e0971e5f3e256e9cb69e3e7de4118`.
 For each scope panel, percentiles in the JSON pool measured queries across blocks.
 The p95 regression check uses the median of each arm's block p95s. Only whole paired
@@ -118,8 +120,12 @@ first reference result has passed an independent membership and cardinality orac
 ## Combined project and clock comparison
 
 Use this last development test to check both components against the simpler alternatives.
-Run the checked-in harness in the same directory as its scoped worker. A later CLI help fix
-only changed the argument description. The receipt identifies the original runner's digest.
+Run the checked-in harness in the same directory as its scoped worker. The historical
+receipt identifies the original runner's digest. The current runner includes inclusive
+threshold corrections; report statistics and recorded decisions are unchanged. To recover
+the historical runner bytes, use `1d9268a7c2193321940db11323027bd56305b14e` for
+`recall_factorial.py` and `6fbb065b3708fefb4e7a8161c6d58310f2c8c547` for
+`scoped_recall.py`. Do not attribute new timings to historical script hashes.
 
 ```bash
 git worktree add --detach "$work/both" "$(git -C "$work/project" rev-parse HEAD)"

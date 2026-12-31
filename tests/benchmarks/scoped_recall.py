@@ -24,6 +24,7 @@ import tempfile
 import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 from statistics import median
 
@@ -190,6 +191,24 @@ def percentile(values, fraction):
     return sorted(values)[math.ceil(len(values) * fraction) - 1]
 
 
+def median_time_ratio(base, candidate):
+    """Compare inclusive timing thresholds before rounding reductions for reports."""
+    return median(Fraction(sum(b), sum(a)) for a, b in zip(base, candidate, strict=True))
+
+
+def median_total_within(base, candidate):
+    return 10 * median(Fraction(sum(b)) for b in candidate) <= 11 * median(
+        Fraction(sum(b)) for b in base
+    )
+
+
+def median_p95_within(base, candidate):
+    def tail(arm):
+        return median(Fraction(percentile(b, 0.95)) for b in arm)
+
+    return 10 * tail(candidate) <= 11 * tail(base)
+
+
 def summarize(blocks):
     base, candidate = blocks
     savings = [1 - sum(b) / sum(a) for a, b in zip(base, candidate, strict=True)]
@@ -242,13 +261,13 @@ def compare(paths, directory):
     stats = {p: expected[p] | summarize(blocks) for p, blocks in panels.items()}
     held = stats["held"]
     passed = (
-        held["median_reduction"] >= 0.2
+        median_time_ratio(*panels["held"]) <= Fraction(4, 5)
         and held["wins"] >= 6
         and held["paired_ci95"][0] > 0
         and stats["dev"]["median_reduction"] > 0
-        and all(1 - s["median_p95_reduction"] <= 1.1 for s in stats.values())
+        and all(median_p95_within(*blocks) for blocks in panels.values())
         and all(
-            median(map(sum, candidate)) <= 1.1 * median(map(sum, base))
+            median_total_within(base, candidate)
             for panel, (base, candidate) in panels.items()
             if panel != "held"
         )

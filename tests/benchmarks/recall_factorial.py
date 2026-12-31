@@ -15,8 +15,8 @@ import subprocess
 import sys
 import tempfile
 from datetime import UTC, timedelta, timezone
+from fractions import Fraction
 from pathlib import Path
-from statistics import median
 from unittest.mock import patch
 
 import scoped_recall as sr
@@ -78,18 +78,18 @@ def questions(panel):
 def summarize(blocks, primary):
     comparisons = {}
     passed = True
-    for arm, threshold in (("M", 0.20), ("A", 0.05), ("B", 0.05)):
+    for arm, limit in (("M", Fraction(4, 5)), ("A", Fraction(19, 20)), ("B", Fraction(19, 20))):
         stats = sr.summarize([blocks[arm], blocks["E"]])
         del stats["blocks_ns"]
         comparisons[arm] = stats
         if primary:
             passed &= (
-                stats["median_reduction"] >= threshold
+                sr.median_time_ratio(blocks[arm], blocks["E"]) <= limit
                 and stats["wins"] >= 7
                 and stats["paired_ci95"][0] > 0
             )
-        passed &= median(map(sum, blocks["E"])) <= 1.1 * median(map(sum, blocks[arm]))
-        passed &= stats["median_p95_reduction"] >= -0.1
+        passed &= sr.median_total_within(blocks[arm], blocks["E"])
+        passed &= sr.median_p95_within(blocks[arm], blocks["E"])
     return {"pass": passed, "E_vs": comparisons, "blocks_ns": blocks}
 
 
