@@ -23,6 +23,11 @@ SHA-256 `1c50b25cf5ed6ddc6a08e73495c0faf6ccc615ed58206b652a866a0d302143dc`.
   query. Warm up with the first named miss and first named broad query. Run all 24
   original queries in order. Check the complete responses, release each before the
   next query and require matching hashes across arms and repeats.
+- One expected count differs from the original, larger fixture. At size 16 the named
+  `atlas bonus` query has only seven eligible matches, even keys 2 through 14. The first
+  two facts have inactive or conflicted support. Keep the actual request at k=8, verify
+  those seven identities and use seven only for the old checker's count assertion.
+  This correction was recorded before either arm was measured.
 - Record Linux [VmHWM](https://docs.kernel.org/filesystems/proc.html) in KiB after gate
   creation and query preparation, after warmup and after all 24 reads, before printing
   or teardown. Use the final cumulative value as the endpoint. Include the cost of
