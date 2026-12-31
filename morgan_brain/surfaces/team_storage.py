@@ -20,7 +20,7 @@ from uuid import uuid4
 
 from pydantic import Field
 
-from morgan_brain.memory.store.db import readonly_uri
+from morgan_brain.memory.store.db import prepare_readonly, readonly_uri
 from morgan_brain.memory.store.transactions import read_transaction
 from morgan_brain.posix_locks import fcntl
 from morgan_brain.surfaces.team_config import SLUG, Strict
@@ -237,6 +237,12 @@ class TeamStorage:
 
     def existing(self, space: str) -> Path | None:
         """The verified database of *space*, or None before its first use. Changes nothing."""
+        with self._existing(space) as conn:
+            return self.path(space) if conn is not None else None
+
+    @contextlib.contextmanager
+    def _existing(self, space: str) -> Iterator[sqlite3.Connection | None]:
+        """Hold the snapshot used to verify the space identity until the reader finishes."""
         ledger = self.ledger() if os.path.lexists(self.root / LEDGER) else None
         entry = ledger.spaces.get(space) if ledger else None
         path = self.path(space)
@@ -245,12 +251,19 @@ class TeamStorage:
         if not os.path.lexists(path):
             if entry is not None:
                 raise SpaceRefused("The recorded database of the space is missing")
-            return None
+            yield None
+            return
         self.verify_files(path)
-        identity = read_identity(path, space)
-        if ledger is not None and (entry is not None or identity is not None):
-            self.require(ledger, space, identity)
-        return path
+        with (
+            contextlib.closing(
+                sqlite3.connect(readonly_uri(path), uri=True, timeout=0.1, check_same_thread=False)
+            ) as conn,
+            read_transaction(conn),
+        ):
+            identity = _identity(conn, space)
+            if ledger is not None and (entry is not None or identity is not None):
+                self.require(ledger, space, identity)
+            yield conn
 
     def evidence_namespace(self, conn: sqlite3.Connection, space: str) -> str:
         """Return an opaque namespace from the same open evidence snapshot, not caller IDs."""
@@ -275,29 +288,29 @@ class TeamStorage:
                 raise SpaceRefused("The database of the space is damaged")
         return "ready"
 
-    def evidence_database(self, space: str) -> Path | None:
-        """Return an initialized database or an empty, correctly bound space.
+    @contextlib.contextmanager
+    def evidence_snapshot(self, space: str) -> Iterator[sqlite3.Connection | None]:
+        """Yield a read-only snapshot or None for a new or provisioned-empty space.
 
         Offline provisioning creates only identity tables. Identity and privacy are
         checked first; the scan of the whole file stays in ``inspect``, because this
         runs on every request. A partial or otherwise unfamiliar schema must reach the
         full reader and fail closed, not be treated as an empty space.
         """
-        path = self.existing(space)
-        if path is None:
-            return None
-        with (
-            contextlib.closing(sqlite3.connect(readonly_uri(path), uri=True, timeout=0.1)) as conn,
-            read_transaction(conn),
-        ):
+        with self._existing(space) as conn:
+            if conn is None:
+                yield None
+                return
             schema = set(conn.execute("SELECT type,name FROM sqlite_schema"))
             if (
                 schema == {("table", "morgan_team_space"), ("table", "morgan_team_identity")}
                 and conn.execute("PRAGMA user_version").fetchone()[0] == 0
                 and conn.execute("PRAGMA application_id").fetchone()[0] == 0
             ):
-                return None
-        return path
+                yield None
+                return
+            prepare_readonly(conn)
+            yield conn
 
     @staticmethod
     def verify_files(path: Path) -> None:

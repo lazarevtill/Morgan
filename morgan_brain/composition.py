@@ -103,20 +103,25 @@ def build_evidence_context(settings: Settings) -> EvidenceContext:
     return open_evidence_context(pathlib.Path(path), busy_timeout_ms=settings.db_busy_timeout_ms)
 
 
+def bind_evidence_gate(conn: sqlite3.Connection) -> MemoryGate:
+    """Validate and bind the evidence reader to a caller-owned read-only connection."""
+    require_supported_version(conn)
+    validate_source_schema(conn)
+    reader = ScopedEvidenceReader(
+        EpisodicStore(conn, initialize=False),
+        SqliteTemporalStore(conn=conn, initialize=False),
+        conn=conn,
+    )
+    return MemoryGate(evidence_reader=reader)
+
+
 def open_evidence_context(path: pathlib.Path, *, busy_timeout_ms: int = 1000) -> EvidenceContext:
     """Open an explicit existing source path without reading environment settings or secrets."""
     if not path.is_file():
         raise FileNotFoundError(f"Morgan evidence database does not exist: {path}")
     conn = open_readonly(str(path), busy_timeout_ms=busy_timeout_ms)
     try:
-        require_supported_version(conn)
-        validate_source_schema(conn)
-        reader = ScopedEvidenceReader(
-            EpisodicStore(conn, initialize=False),
-            SqliteTemporalStore(conn=conn, initialize=False),
-            conn=conn,
-        )
-        gate = MemoryGate(evidence_reader=reader)
+        gate = bind_evidence_gate(conn)
     except BaseException:
         conn.close()
         raise

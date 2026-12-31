@@ -33,7 +33,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from morgan_brain.composition import MemoryContext, build_memory_context, open_evidence_context
+from morgan_brain.composition import MemoryContext, bind_evidence_gate, build_memory_context
 from morgan_brain.config import Settings
 from morgan_brain.logging_setup import configure_logging
 from morgan_brain.memory.credentials import CredentialRefused
@@ -42,7 +42,6 @@ from morgan_brain.memory.recall.fusion import reciprocal_rank_fusion
 from morgan_brain.memory.revisions import RevisionError
 from morgan_brain.memory.store import spaces as embedding_spaces
 from morgan_brain.memory.store.episodic import EventIdentityConflict
-from morgan_brain.memory.store.transactions import read_transaction
 from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind, Scope
 from morgan_brain.providers.rerank import LocalReranker
 from morgan_brain.providers.wire import (
@@ -446,42 +445,38 @@ class TeamMemory:
         portable_namespace: bool = False,
     ) -> dict[str, Any]:
         """Read exact source IDs, even inactive revisions, without a model or index."""
-        database = self.storage.evidence_database(space)
-        if database is None:
-            if portable_namespace:
-                raise SpaceRefused("Space identity unavailable")
-            return {"space": space, "records": [], "missing_ids": ids}
-        ctx = open_evidence_context(database, busy_timeout_ms=100)
-        try:
-            with read_transaction(ctx.conn):
-                portable: dict[str, str] = {}
+        with self.storage.evidence_snapshot(space) as conn:
+            if conn is None:
                 if portable_namespace:
-                    namespace = self.storage.evidence_namespace(ctx.conn, space)
-                    as_of = datetime.now(UTC)
-                    portable = {"namespace": namespace, "observed_at": as_of.isoformat()}
-                result = await ctx.gate.evidence(
-                    user_id="team", project=space, evidence_ids=ids, effective_at=as_of
-                )
-            return {
-                **portable,
-                "space": space,
-                "records": [
-                    _note(row)
-                    | {
-                        "content_sha256": sha256(row.content.encode("utf-8")).hexdigest(),
-                        "recorded_at": row.recorded_at.isoformat() if row.recorded_at else None,
-                        "revision_root_id": row.revision_root_id,
-                        "revision_state": row.revision_state,
-                        "eligible_leaf_ids": row.eligible_leaf_ids,
-                        "eligible_leaf_count": row.eligible_leaf_count,
-                        "revision_truncated": row.revision_truncated,
-                    }
-                    for row in result.records
-                ],
-                "missing_ids": result.missing_ids,
-            }
-        finally:
-            ctx.conn.close()
+                    raise SpaceRefused("Space identity unavailable")
+                return {"space": space, "records": [], "missing_ids": ids}
+            gate = bind_evidence_gate(conn)
+            portable: dict[str, str] = {}
+            if portable_namespace:
+                namespace = self.storage.evidence_namespace(conn, space)
+                as_of = datetime.now(UTC)
+                portable = {"namespace": namespace, "observed_at": as_of.isoformat()}
+            result = await gate.evidence(
+                user_id="team", project=space, evidence_ids=ids, effective_at=as_of
+            )
+        return {
+            **portable,
+            "space": space,
+            "records": [
+                _note(row)
+                | {
+                    "content_sha256": sha256(row.content.encode("utf-8")).hexdigest(),
+                    "recorded_at": row.recorded_at.isoformat() if row.recorded_at else None,
+                    "revision_root_id": row.revision_root_id,
+                    "revision_state": row.revision_state,
+                    "eligible_leaf_ids": row.eligible_leaf_ids,
+                    "eligible_leaf_count": row.eligible_leaf_count,
+                    "revision_truncated": row.revision_truncated,
+                }
+                for row in result.records
+            ],
+            "missing_ids": result.missing_ids,
+        }
 
     def decisions(self, space: str, limit: int) -> dict[str, Any] | None:
         """The newest decisions of the space's handbook; ``None`` when it has no handbook."""
