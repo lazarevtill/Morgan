@@ -2,11 +2,13 @@
 
 import hashlib
 import json
-import random
 import sys
 from collections import Counter
 from fractions import Fraction
+from itertools import chain
 from pathlib import Path
+
+from tests.benchmarks.handbook_requests import interval
 
 
 def require(ok, check):
@@ -73,33 +75,28 @@ byid = [[s[0] for s in r["arms"]] for r in rows]
 groups = list(bag.values())
 
 
-def margins(idx):
+def margin(idx, reference):
     totals = [sum(v) for v in zip(*(byid[i] for i in idx))]
-    return [
-        Fraction(totals[candidate] - max(totals[k] for k in rival), len(idx))
-        for rival in (controls, rivals)
-    ]
+    return Fraction(totals[candidate] - max(totals[k] for k in reference), len(idx))
 
 
-whole = margins(range(len(rows)))
-rng = random.Random(301)  # noqa: S311 - reproduce the published bootstrap draws exactly
-sims = [
-    margins([i for _ in groups for i in groups[int(len(groups) * rng.random())]])
-    for __ in range(10000)
-]
-for criterion, set_, delta, dist in zip(
-    ["policy", "specific"], [controls, rivals], whole, zip(*sims)
-):
+def bounds(reference):
+    # The shared benchmark uses the same 10,000 draws and seed 301.
+    return interval(groups, lambda sample: margin(list(chain.from_iterable(sample)), reference))
+
+
+for criterion, set_ in [("policy", controls), ("specific", rivals)]:
+    delta = margin(range(len(rows)), set_)
     diff = rec[candidate] - max(rec[k] for k in set_)
-    x = sorted(dist)
-    passed = delta >= Fraction(1, 20) and diff >= Fraction(-1, 50) and x[249] > 0
+    low, high = bounds(set_)
+    passed = delta >= Fraction(1, 20) and diff >= Fraction(-1, 50) and low > 0
     print(
         criterion,
         "gain",
         delta,
         "bounds",
-        x[249],
-        x[9749],
+        low,
+        high,
         "recall",
         diff,
         "best recall",
@@ -112,7 +109,7 @@ for criterion, set_, delta, dist in zip(
             passed=passed,
             complete_delta=float(delta),
             source_recall_delta=float(diff),
-            ci95=[float(x[249]), float(x[9749])],
+            ci95=[float(low), float(high)],
         ),
         "acceptance decision",
     )

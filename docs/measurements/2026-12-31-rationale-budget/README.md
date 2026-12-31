@@ -88,7 +88,9 @@ and 16.04 seconds. These are combined diagnostics. No per-arm latency claim foll
 
 Use a clean Linux checkout with the [development dependencies](../../../CONTRIBUTING.md)
 and versions in the protocol. Keep the public archive outside the repository. Choose one
-available CPU. The [independent scorer](score.py) uses the receipt alone. The
+available CPU. The [independent scorer](score.py) rebuilds both decisions from each receipt
+using the repository’s [bootstrap helper](../../../tests/benchmarks/handbook_requests.py).
+It needs the development dependencies and checkout on `PYTHONPATH`. The
 [SQLite checker](oracle.py) recreates the cohorts, returns, citation packages and scores
 using the shared exclusion expression and stop list. It checks every package digest
 before emitting the diagnostic file. The original and independent runs differ only in

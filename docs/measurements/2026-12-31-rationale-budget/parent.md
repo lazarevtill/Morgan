@@ -99,7 +99,9 @@ echo "$work"
 ```
 
 To check the recorded result without the corpus, run
-`python -B score.py independent-p-dev.json` from this directory. The scorer should print
+`PYTHONPATH=../../.. python -B score.py independent-p-dev.json` from this directory.
+The scorer uses the same [bootstrap helper](../../../tests/benchmarks/handbook_requests.py)
+as the authenticated handbook study. It should print
 two failed decisions and the SHA-256 of the compact, sorted-key JSON rows
 `4578cb1625f6b2532f6fa7d8c7c89ba0db948bf6bcab915b8982e81bdb749528`.
 
