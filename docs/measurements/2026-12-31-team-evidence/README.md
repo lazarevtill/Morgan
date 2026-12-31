@@ -8,7 +8,7 @@ evidence reads and changes the visibility of concurrent commits.
 Reviewers can compare this decision with the [frozen gates](protocol.md).
 
 | Hypothesis | Owner | Baseline | Candidate | Dataset | Quality delta | Cost delta | Security | Independent reproduction | Decision | Evidence | Next step |
-|---|---|---|---|---|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | S. Reuse one snapshot to cut small batch latency | Team evidence | Three opens | One open | Two synthetic spaces per split | No mismatched fixed responses | 31.92% less time on held-out primary | Scoped refusals passed | 34.05% less time, 8/8 pairs | ACCEPT for review | [Held out](s-clock-held.json) and [repeat](independent-s-held.json) | Check integration and owner review before merge |
 
 ## Read boundary
@@ -57,7 +57,7 @@ relative to paired baseline primary totals. All runs cleared 20%, won at least s
 and had a positive lower bound across 10,000 bootstrap samples of whole pairs.
 
 | Receipt | Wins | Primary saving | 95% bootstrap interval |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | [Development](s-clock-dev.json) | 8/8 | 31.99% | 25.69% to 35.07% |
 | [Held out](s-clock-held.json) | 8/8 | 31.92% | 31.23% to 32.58% |
 | [Independent development](independent-s-dev.json) | 8/8 | 31.39% | 23.60% to 35.93% |
@@ -71,7 +71,7 @@ block percentiles. Each arm contributes 64 primary calls, 32 calls at width 32 a
 calls overall per block. The p95 guard allows up to 10% growth for primary and all calls.
 
 | Run | IDs | p50 | p95 | p99 | p95 change |
-|---|---|---:|---:|---:|---:|
+| --- | --- | ---: | ---: | ---: | ---: |
 | Development | primary | 2.839 → 2.113 | 3.531 → 2.886 | 4.046 → 3.581 | -18.26% |
 | Development | 32 | 4.690 → 4.199 | 5.875 → 5.389 | 6.007 → 5.757 | -8.27% |
 | Development | all | 3.099 → 2.457 | 5.341 → 4.789 | 5.875 → 5.389 | -10.33% |
@@ -90,7 +90,7 @@ baseline median. It differs from the median paired saving above. Each width cont
 32 calls per arm per block, each mode 64. No width or mode exceeded the 10% growth limit.
 
 | Run | 1 | 4 | 8 | 32 | Ordinary | Portable | All |
-|---|---:|---:|---:|---:|---:|---:|---:|
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Development | -28.79% | -21.65% | -18.84% | -10.92% | -18.29% | -19.06% | -18.68% |
 | Held out | -33.26% | -30.78% | -27.60% | -17.76% | -26.40% | -25.62% | -26.00% |
 | Independent development | -35.42% | -30.71% | -27.64% | -18.17% | -27.52% | -26.22% | -26.97% |
@@ -103,7 +103,7 @@ On the host clock, 17 fixed ASGI
 responses matched and three more reads checked retry and concurrent visibility.
 
 | Controlled case | Outcome |
-|---|---|
+| --- | --- |
 | Anonymous, denied or revoked | No database open |
 | New or provisioned empty | Missing IDs, portable refused, zero or one open respectively |
 | Incomplete schema or nonzero version or application ID on identity-only file | Refused without repair |
@@ -166,3 +166,12 @@ for path in sorted(root.glob("*-*.json")):
     print(path.name, report["score"]["passed"])
 PY
 ```
+
+## Integration check after review
+
+Reviewers can distinguish the original confirmation from a repeat on the simplified
+connection helper. Static analysis flagged the optional pair unpacked by the first version.
+The revised helper yields only the connection or nothing. Repeat the frozen runner, seeds,
+order, CPU assignments and thresholds above. Keep both sets of receipts. Stop each repeat
+before confirmation if its development run fails. The repeated seeds check the revision and
+do not add new held-out cases. Require the same fixed responses and visibility contract.

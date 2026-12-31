@@ -31,10 +31,150 @@ require(Path(team_storage.__file__).resolve().is_relative_to(Path.cwd()), "wrong
 require(sys.argv[1] in ("main", "one"), "expected main or one")
 baseline = sys.argv[1] == "main"
 structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
-spaces = "new empty appid version partial private side busy absent retired wrong foreign failure race portable".split()
+READER_ENV = "MORGAN_TEAM_KEY_READER"
+spaces = [
+    "new",
+    "empty",
+    "appid",
+    "version",
+    "partial",
+    "private",
+    "side",
+    "busy",
+    "absent",
+    "retired",
+    "wrong",
+    "foreign",
+    "failure",
+    "race",
+    "portable",
+]
 refused = (503, {"error": "team_store_unavailable"})
 observations = []
 counts = {}
+
+
+async def check_storage(tmp, store, request):
+    for s in ["new", "empty"]:
+        path = store.path(s)
+        if s == "empty":
+            store.create(s)
+            before = path.read_bytes()
+        await request(s, s, (200, {"space": s, "records": [], "missing_ids": ["missing"]}))
+        await request(s, s + "-portable", portable=True)
+        if s == "empty":
+            require(
+                before == path.read_bytes()
+                and (not any(p.exists() for p in team_storage.sidecars(path))),
+                "provisioned database changed",
+            )
+        else:
+            require(not path.exists(), "new space created")
+    for s, sql in [
+        ("appid", "PRAGMA application_id=9"),
+        ("version", "PRAGMA user_version=1"),
+        ("partial", "CREATE TABLE memories(id TEXT)"),
+    ]:
+        p = store.create(s)
+        with closing(sqlite3.connect(p)) as c:
+            c.execute(sql)
+        before = p.read_bytes()
+        await request(s, s)
+        require(before == p.read_bytes(), "malformed database changed")
+    for s in ["private", "side"]:
+        p = store.create(s)
+        check = p if s == "private" else p.with_name("morgan.db-journal")
+        if s == "side":
+            check.touch(mode=0o600)
+        check.chmod(0o640)
+        try:
+            await request(s, s)
+        finally:
+            check.chmod(0o600)
+        require(counts[s] == 0, "file privacy check")
+    p = store.create("busy")
+    with closing(sqlite3.connect(p)) as c:
+        c.execute("BEGIN EXCLUSIVE")
+        try:
+            await request("busy", "busy")
+        finally:
+            c.rollback()
+    await request(
+        "busy", "released", (200, {"space": "busy", "records": [], "missing_ids": ["missing"]})
+    )
+    p = store.create("absent")
+    p.rename(p.with_name("parked.db"))
+    await request("absent", "absent")
+    require(not p.exists(), "missing database recreated")
+    store.create("retired")
+    store.retire("retired")
+    await request("retired", "retired")
+    alt = team_storage.TeamStorage.prepare(tmp / "other", frozenset(["foreign"]))
+    for s, source in [("wrong", store.path("empty")), ("foreign", alt.create("foreign"))]:
+        p = store.create(s)
+        p.rename(p.with_name("parked.db"))
+        shutil.copy2(source, p)
+        await request(s, s)
+
+
+async def check_visibility(service, seed, request, identity):
+    await seed("race")
+    ctx = service._open("race", reading=False)
+    with closing(ctx.conn), ExitStack() as pending:
+        require(ctx.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal", "WAL fixture")
+        # Stage the write only after Gate preparation, release its real commit at identity.
+        original_write = module.write_transaction
+
+        def hold(c):
+            if c is ctx.conn and not c.in_transaction:
+                return nullcontext(pending.enter_context(original_write(c)))
+            return original_write(c)
+
+        with patch.object(module, "write_transaction", hold):
+            await ctx.gate.store(
+                Memory(
+                    id="just-committed",
+                    user_id="team",
+                    project="race",
+                    source="user_stated",
+                    effective_at=datetime(2025, 1, 1, tzinfo=UTC),
+                    author_id="reader",
+                    scope="shared",
+                    content="Synthetic later",
+                )
+            )
+        require(ctx.conn.in_transaction, "writer staging")
+        snapshots = []
+
+        def publish(conn, space):
+            found = identity(conn, space)
+            snapshots.append(conn.in_transaction)
+            if len(snapshots) == 1:
+                pending.close()
+            return found
+
+        ids = ["just-committed"]
+        with patch.object(team_storage, "_identity", publish):
+            race = await request("race", "race", None, ids)
+        require(snapshots and (not ctx.conn.in_transaction), "writer commit")
+        again = await request("race", "following", None, ids)
+        require(
+            again["records"][0]["text"] == "Synthetic later" and (not again["missing_ids"]),
+            "next read visibility",
+        )
+        if baseline:
+            require(race == again, "baseline visibility")
+        else:
+            require(
+                snapshots[0] and race == {"space": "race", "records": [], "missing_ids": ids},
+                "pinned read visibility",
+            )
+        print(
+            "transaction at identity",
+            snapshots,
+            "concurrent commit visible on same request",
+            bool(race["records"]),
+        )
 
 
 async def run(tmp):
@@ -43,20 +183,20 @@ async def run(tmp):
     root = tmp / "deployment"
     cfg.write_text(
         json.dumps(
-            dict(
-                version=1,
-                data_dir=str(root),
-                spaces=spaces,
-                agents={
-                    "reader": dict(
-                        token_env="MORGAN_TEAM_KEY_READER",
-                        grants={s: ["read", "write"] for s in spaces},
-                    )
+            {
+                "version": 1,
+                "data_dir": str(root),
+                "spaces": spaces,
+                "agents": {
+                    "reader": {
+                        "token_env": READER_ENV,
+                        "grants": {s: ["read", "write"] for s in spaces},
+                    }
                 },
-            )
+            }
         )
     )
-    service = TeamMemory.from_file(cfg, {"MORGAN_TEAM_KEY_READER": token})
+    service = TeamMemory.from_file(cfg, {READER_ENV: token})
     store = service.storage
     transport = httpx.ASGITransport(app=build_team_app(service))
     async with httpx.AsyncClient(
@@ -96,7 +236,7 @@ async def run(tmp):
                     require("closed" in str(e), "exception on closed connection")
                 else:
                     raise AssertionError("unclosed " + label)
-            require(all(("quick_check" not in q.lower() for q in traces)), "unexpected full scan")
+            require(all("quick_check" not in q.lower() for q in traces), "unexpected full scan")
             require(
                 before == ledger.read_bytes() or label == "retire-during-read", "ledger changed"
             )
@@ -109,66 +249,7 @@ async def run(tmp):
                 require(response.status_code == 200, "read failed")
             return actual[1]
 
-        for s in ["new", "empty"]:
-            path = store.path(s)
-            if s == "empty":
-                store.create(s)
-                before = path.read_bytes()
-            await request(s, s, (200, {"space": s, "records": [], "missing_ids": ["missing"]}))
-            await request(s, s + "-portable", portable=True)
-            if s == "empty":
-                require(
-                    before == path.read_bytes()
-                    and (not any((p.exists() for p in team_storage.sidecars(path)))),
-                    "provisioned database changed",
-                )
-            else:
-                require(not path.exists(), "new space created")
-        for s, sql in [
-            ("appid", "PRAGMA application_id=9"),
-            ("version", "PRAGMA user_version=1"),
-            ("partial", "CREATE TABLE memories(id TEXT)"),
-        ]:
-            p = store.create(s)
-            with closing(sqlite3.connect(p)) as c:
-                c.execute(sql)
-            before = p.read_bytes()
-            await request(s, s)
-            require(before == p.read_bytes(), "malformed database changed")
-        for s in ["private", "side"]:
-            p = store.create(s)
-            check = p if s == "private" else p.with_name("morgan.db-journal")
-            if s == "side":
-                check.touch(mode=0o600)
-            check.chmod(0o640)
-            try:
-                await request(s, s)
-            finally:
-                check.chmod(0o600)
-            require(counts[s] == 0, "file privacy check")
-        p = store.create("busy")
-        with closing(sqlite3.connect(p)) as c:
-            c.execute("BEGIN EXCLUSIVE")
-            try:
-                await request("busy", "busy")
-            finally:
-                c.rollback()
-        await request(
-            "busy", "released", (200, {"space": "busy", "records": [], "missing_ids": ["missing"]})
-        )
-        p = store.create("absent")
-        p.rename(p.with_name("parked.db"))
-        await request("absent", "absent")
-        require(not p.exists(), "missing database recreated")
-        store.create("retired")
-        store.retire("retired")
-        await request("retired", "retired")
-        alt = team_storage.TeamStorage.prepare(tmp / "other", frozenset(["foreign"]))
-        for s, source in [("wrong", store.path("empty")), ("foreign", alt.create("foreign"))]:
-            p = store.create(s)
-            p.rename(p.with_name("parked.db"))
-            shutil.copy2(source, p)
-            await request(s, s)
+        await check_storage(tmp, store, request)
 
         mid = await seed("failure")
         called = []
@@ -202,69 +283,14 @@ async def run(tmp):
             await request("portable", "retire-during-read", ids=[mid], portable=True)
         require(hits and "portable" in store.retired(), "ledger retirement")
 
-        await seed("race")
-        ctx = service._open("race", reading=False)
-        with closing(ctx.conn), ExitStack() as pending:
-            require(ctx.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal", "WAL fixture")
-            # Stage the write only after Gate preparation, release its real commit at identity.
-            original_write = module.write_transaction
+        await check_visibility(service, seed, request, identity)
 
-            def hold(c):
-                if c is ctx.conn and not c.in_transaction:
-                    return nullcontext(pending.enter_context(original_write(c)))
-                return original_write(c)
-
-            with patch.object(module, "write_transaction", hold):
-                await ctx.gate.store(
-                    Memory(
-                        id="just-committed",
-                        user_id="team",
-                        project="race",
-                        source="user_stated",
-                        effective_at=datetime(2025, 1, 1, tzinfo=UTC),
-                        author_id="reader",
-                        scope="shared",
-                        content="Synthetic later",
-                    )
-                )
-            require(ctx.conn.in_transaction, "writer staging")
-            snapshots = []
-
-            def publish(conn, space):
-                found = identity(conn, space)
-                snapshots.append(conn.in_transaction)
-                if len(snapshots) == 1:
-                    pending.close()
-                return found
-
-            ids = ["just-committed"]
-            with patch.object(team_storage, "_identity", publish):
-                race = await request("race", "race", None, ids)
-            require(snapshots and (not ctx.conn.in_transaction), "writer commit")
-            again = await request("race", "following", None, ids)
-            require(
-                again["records"][0]["text"] == "Synthetic later" and (not again["missing_ids"]),
-                "next read visibility",
-            )
-            if baseline:
-                require(race == again, "baseline visibility")
-            else:
-                require(
-                    snapshots[0] and race == {"space": "race", "records": [], "missing_ids": ids},
-                    "pinned read visibility",
-                )
-            print(
-                "transaction at identity",
-                snapshots,
-                "concurrent commit visible on same request",
-                bool(race["records"]),
-            )
     require(counts["new"] == counts["new-portable"] == 0, "new space opens")
     require(
         counts["empty"] == counts["empty-portable"] == (2 if baseline else 1), "provisioned opens"
     )
     if not baseline:
-        require(all((n <= 1 for n in counts.values())), "extra SQLite connection")
+        require(all(n <= 1 for n in counts.values()), "extra SQLite connection")
     print("connection counts", counts)
     digest = hashlib.sha256(json.dumps(observations, sort_keys=True).encode()).hexdigest()
     require(
