@@ -48,12 +48,13 @@ def run(conn):
         if to_match_query(query) != " OR ".join(f'"{w}"' for w in words):
             bad_quotes[kind] += 1
         hits = index.search(query, user_id="u", project="p", top_k=8, candidates=eligible)
-        assert not {"old", "other", "away"}.intersection(hits)
+        if {"old", "other", "away"}.intersection(hits):
+            raise ValueError(f"Ineligible result in {kind} control")
         if set(hits) != expected:
             bad_hits[kind] += 1
     print(json.dumps({"counts": counts, "quote_errors": bad_quotes, "hit_errors": bad_hits}))
-    if sys.argv[1:] != ["--observe"]:
-        assert not bad_quotes and not bad_hits
+    if sys.argv[1:] != ["--observe"] and (bad_quotes or bad_hits):
+        raise SystemExit("Keyword boundary checks failed")
 
 
 if __name__ == "__main__":

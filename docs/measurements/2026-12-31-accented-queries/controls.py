@@ -174,6 +174,11 @@ def cases():
         yield key, text, result, {"project": "controls", "top_k": 8}
 
 
+def require(ok, check):
+    if not ok:
+        raise ValueError(f"Keyword control failed for {check}")
+
+
 async def exercise(gate, signals, compile_query):
     readings = {}
     failed = []
@@ -183,13 +188,18 @@ async def exercise(gate, signals, compile_query):
             request = MemoryQuery(text=query, **(defaults | overrides))
             signals.calls.clear()
             result = await gate.recall(request)
-            assert signals.calls == ([] if request.keyword_only else [query])
+            require(
+                signals.calls == ([] if request.keyword_only else [query]), f"{label} embedding"
+            )
             rows = result.memories
-            assert all(m.user_id == request.user_id for m in rows)
-            assert all(request.all_projects or m.project == request.project for m in rows)
-            assert len(rows) <= request.top_k
+            require(all(m.user_id == request.user_id for m in rows), f"{label} owner")
+            require(
+                request.all_projects or all(m.project == request.project for m in rows),
+                f"{label} project",
+            )
+            require(len(rows) <= request.top_k, f"{label} limit")
             ids = [m.id for m in rows]
-            assert len(ids) == len(set(ids))
+            require(len(ids) == len(set(ids)), f"{label} unique results")
             if (set(ids) if isinstance(want, set) else ids) != want:
                 failed.append(label)
             readings[label] = (ids, result.abstained, result.reason)
@@ -199,8 +209,8 @@ async def exercise(gate, signals, compile_query):
 async def verify(db, path):
     terms = token_oracle(db)
     marks = {c for c in BLOCK if terms("a" + c + "b") == ["ab"]}
-    assert {ord(c) - 0x300 for c in marks} == set(EXPECTED)
-    assert all(terms("a" + c + "b") == ["a", "b"] for c in BLOCK if c not in marks)
+    require({ord(c) - 0x300 for c in marks} == set(EXPECTED), "unicode61 continuations")
+    require(all(terms("a" + c + "b") == ["a", "b"] for c in BLOCK if c not in marks), "separators")
     strip = dict.fromkeys(map(ord, marks))
     policies = {
         "checkout": fts.to_match_query,
@@ -238,15 +248,15 @@ async def verify(db, path):
             for key, compile_query in policies.items():
                 data, misses = await exercise(gate, signals, compile_query)
                 if restart:
-                    assert data == history[key]
+                    require(data == history[key], f"{key} restart")
                 history[key], errors[key] = data, misses
-    assert errors["vocab"] == [], errors["vocab"]
+    require(not errors["vocab"], f"SQLite vocabulary {errors['vocab']}")
     agreement = {
         k: sum(v[label] == answer for label, answer in history["vocab"].items())
         for k, v in history.items()
     }
-    assert agreement["preserve"] == len(history["vocab"])
-    assert list(raw["preserve"].values()) == [len(UNCHANGED), len(CHANGED), 25, 87]
+    require(agreement["preserve"] == len(history["vocab"]), "reference rankings")
+    require(list(raw["preserve"].values()) == [len(UNCHANGED), len(CHANGED), 25, 87], "raw terms")
     ids = {k: [v["leaf"][0], v["hybrid"][0]] for k, v in history.items()}
     ordered_digest = hashlib.sha256(
         json.dumps(history["checkout"], sort_keys=True).encode()
