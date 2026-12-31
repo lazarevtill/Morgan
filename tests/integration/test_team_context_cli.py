@@ -17,7 +17,7 @@ import pytest
 from morgan_brain.team_artifacts import TeamArtifact, publish_artifact
 from morgan_brain.team_client import TeamMemoryClient
 from morgan_brain.team_context import preview_artifact_context, verify_context_preview
-from morgan_brain.team_context_cli import _parser, _run
+from morgan_brain.team_context_cli import _parser, _run, main
 from tests.integration.test_team_context_preview import DEMO
 
 
@@ -297,3 +297,102 @@ def test_cli_refuses_failed_stdout(
         os.close(writer)
     assert result.returncode == 1
     assert result.stderr.splitlines() == [b"Context preview refused or unavailable."]
+
+
+def _closed_fd_cli(fd: int, *args: str, payload: bytes = b"", env: dict[str, str] | None = None):
+    # Start CPython with the actual descriptor closed, rather than just an unread pipe.
+    # A separate launcher avoids preexec_fn while the synthetic HTTP server is threaded.
+    launcher = (
+        "import os,sys; os.close(int(sys.argv[1])); "
+        "os.execv(sys.executable,[sys.executable,'-m','morgan_brain.team_context_cli',"
+        "*sys.argv[2:]])"
+    )
+    return subprocess.run(
+        [sys.executable, "-B", "-c", launcher, str(fd), *args],
+        input=payload,
+        env={"PATH": os.defpath, **(env or {})},
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX exec with a closed descriptor")
+@pytest.mark.parametrize(("fd", "action"), [(1, "preview"), (0, "verify"), (0, "revalidate")])
+def test_cli_refuses_closed_standard_descriptor(
+    context_fixture: _Fixture, fd: int, action: str
+) -> None:
+    fixture = context_fixture
+    if action == "preview":
+        args = fixture.args
+    else:
+        preview = _ok(_cli(*fixture.args, env=fixture.env))
+        args = [action, *_anchors(preview)]
+        if action == "revalidate":
+            args.extend(["--space", "platform"])
+    result = _closed_fd_cli(fd, *args, env=fixture.env)
+    assert result.returncode == 1
+    assert result.stdout == b""
+    assert result.stderr.splitlines() == [b"Context preview refused or unavailable."]
+
+
+@pytest.mark.parametrize(
+    ("stream", "args"),
+    [
+        ("stdout", ["preview", "--space", "platform", "--root", "fixture"]),
+        ("stdin", ["verify", "--expected-sha256", "a" * 64, "--expected-namespace", "b" * 64]),
+        (
+            "stdin",
+            [
+                "revalidate",
+                "--space",
+                "platform",
+                "--expected-sha256",
+                "a" * 64,
+                "--expected-namespace",
+                "b" * 64,
+            ],
+        ),
+    ],
+)
+def test_missing_required_stream_refuses_before_run(
+    stream: str,
+    args: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def must_not_run(_args):
+        pytest.fail("Missing required stream must refuse before preview or source setup")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, stream, None)
+        patch.setattr("morgan_brain.team_context_cli._run", must_not_run)
+        assert main(args) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.splitlines() == ["Context preview refused or unavailable."]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX exec with a closed descriptor")
+@pytest.mark.parametrize("fd", [0, 2])
+def test_cli_preview_does_not_require_unused_standard_descriptor(
+    context_fixture: _Fixture, fd: int
+) -> None:
+    fixture = context_fixture
+    preview = _ok(_closed_fd_cli(fd, *fixture.args, env=fixture.env))
+    assert [row["memory_id"] for row in preview["included"]] == [fixture.root]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX exec with a closed descriptor")
+def test_cli_refusal_with_closed_stderr_never_writes_to_stdout() -> None:
+    result = _closed_fd_cli(
+        2,
+        "verify",
+        "--expected-sha256",
+        "a" * 64,
+        "--expected-namespace",
+        "b" * 64,
+        payload=b"{}",
+    )
+    assert result.returncode == 1
+    assert result.stdout == result.stderr == b""

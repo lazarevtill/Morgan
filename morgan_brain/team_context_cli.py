@@ -91,20 +91,26 @@ def _encode(result: dict[str, object]) -> bytes:
     return encoded
 
 
+def _failure(message: str = "Context preview refused or unavailable.") -> int:
+    # A closed stderr descriptor must not fall back to the data-only stdout stream.
+    if sys.stderr is not None:
+        print(message, file=sys.stderr)
+    return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if sys.stdout is None or (args.action != "preview" and sys.stdin is None):
+        return _failure()
     try:
         encoded = _encode(_run(args))
     except TeamMemoryRequestError as exc:
         if exc.status is None:
-            print("Context source unavailable.", file=sys.stderr)
-        else:
-            print(f"Context source refused or failed (HTTP {exc.status}).", file=sys.stderr)
-        return 1
+            return _failure("Context source unavailable.")
+        return _failure(f"Context source refused or failed (HTTP {exc.status}).")
     except (ValueError, TypeError, KeyError, OSError, RecursionError):
         # Never echo input, source text, validation details, credentials or local paths.
-        print("Context preview refused or unavailable.", file=sys.stderr)
-        return 1
+        return _failure()
     try:
         sys.stdout.buffer.write(encoded)
         sys.stdout.buffer.flush()
@@ -113,8 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # (and reporting a traceback or exit status 120).
         with open(os.devnull, "wb") as discard:
             os.dup2(discard.fileno(), sys.stdout.fileno())
-        print("Context preview refused or unavailable.", file=sys.stderr)
-        return 1
+        return _failure()
     return 0
 
 
