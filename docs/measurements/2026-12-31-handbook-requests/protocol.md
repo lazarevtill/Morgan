@@ -1,6 +1,7 @@
 # Authenticated handbook requests on short questions
 
-Use this follow-up to decide whether the [lexical component result](https://github.com/lazarevtill/Morgan/pull/180)
+Use this follow-up to decide whether the
+[lexical component result](https://github.com/lazarevtill/Morgan/pull/180)
 survives request parsing, access checks, empty note lookup, ranking and serialization.
 Compare `6293b51420f7e36554d40e276e5dc9274c2d8455` to the integrated head
 `51b47c28ef18720845bcb1a67bb17ebd9e489aec`. Their only production difference is the
