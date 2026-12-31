@@ -1,0 +1,97 @@
+diff --git a/morgan_brain/memory/revisions.py b/morgan_brain/memory/revisions.py
+index 395dc8f76d3f75e8135c2ecaa03c978f45d1b8d1..b29f455e7cf3b9bf3518b48d436c4ce980e4d685 100644
+--- a/morgan_brain/memory/revisions.py
++++ b/morgan_brain/memory/revisions.py
+@@ -84,23 +84,28 @@ class RevisionResolver:
+
+         *project* and, when given, *beside* are the only projects reached; no *project*
+         reaches every one of the user's."""
+-        sql = """
+-            SELECT candidate.id FROM memories AS candidate
+-            WHERE candidate.user_id=? AND (? IS NULL OR candidate.project IN (?, ?))
+-            AND (candidate.created_at IS NULL OR
+-                morgan_effective_us(candidate.created_at)<=?)
+-        """
+-        cutoff_us = (self.at - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1)
+-        params: tuple[object, ...] = (user_id, project, project, beside, cutoff_us)
+-        if "status" in self._columns:
+-            sql += " AND candidate.status='stored'"
+-        if "revision_root_id" in self._columns:
++        has_revisions = "revision_root_id" in self._columns
++        if has_revisions:
+             sql = """
+                 WITH activated AS MATERIALIZED (
+-                    SELECT id,user_id,project,revision_root_id,revises_event_ids FROM memories
+-                    WHERE user_id=? AND (? IS NULL OR project IN (?, ?)) AND status='stored'
+-                    AND (created_at IS NULL OR
+-                        morgan_effective_us(created_at)<=?)
++                    SELECT id,user_id,project,revision_root_id,revises_event_ids
++                    FROM memories AS candidate
++            """
++        else:
++            sql = "SELECT candidate.id FROM memories AS candidate"
++        sql += " WHERE candidate.user_id=?"
++        params: tuple[object, ...] = (user_id,)
++        # A nullable OR predicate prevents SQLite from using the project's index column.
++        if project is not None:
++            sql += " AND candidate.project IN (?, ?)"
++            params += (project, beside)
++        if has_revisions or "status" in self._columns:
++            sql += " AND candidate.status='stored'"
++        sql += " AND (candidate.created_at IS NULL OR morgan_effective_us(candidate.created_at)<=?)"
++        cutoff_us = (self.at - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1)
++        params += (cutoff_us,)
++        if has_revisions:
++            sql += """
+                 ), suppressed AS MATERIALIZED (
+                     SELECT child.user_id,child.project,child.revision_root_id,
+                         link.value AS parent_id
+diff --git a/tests/unit/memory/test_revision_rank_eligibility.py b/tests/unit/memory/test_revision_rank_eligibility.py
+index 645d409a2e072e695789c86167d11b641a9d4785..675d95233dfcad4ac1d7a20cb24da710e5a8a9f7 100644
+--- a/tests/unit/memory/test_revision_rank_eligibility.py
++++ b/tests/unit/memory/test_revision_rank_eligibility.py
+@@ -28,6 +28,44 @@ class RankedEmbedder(FakeEmbedder):
+         return [1.0, 0.0, 0.0, 0.0]
+
+
++@pytest.mark.parametrize("legacy", [False, True])
++async def test_candidate_scope_before_and_after_revision_migration(legacy):
++    conn = open_db(":memory:")
++    try:
++        module = build_memory_module(conn, embedder=None, dim=4, clock=lambda: SEP)
++        gate = MemoryGate(module)
++        for owner, project in [
++            ("owner", "work"),
++            ("owner", "personal"),
++            ("owner", "other"),
++            ("foreign", "work"),
++        ]:
++            await gate.store(
++                Memory(
++                    id=f"{owner}-{project}",
++                    user_id=owner,
++                    project=project,
++                    content="needle",
++                    effective_at=JAN,
++                )
++            )
++        if legacy:
++            conn.execute("DROP INDEX idx_memories_revision_family")
++            conn.execute("ALTER TABLE memories DROP COLUMN revision_root_id")
++            conn.execute("ALTER TABLE memories DROP COLUMN revises_event_ids")
++        resolver = RevisionResolver(module._episodics, conn=conn, at=SEP)
++
++        def ids(project, beside=None):
++            query = resolver.ranked_candidates(user_id="owner", project=project, beside=beside)
++            return {row["id"] for row in conn.execute(query.sql, query.params)}
++
++        assert ids("work") == {"owner-work"}
++        assert ids("work", "personal") == {"owner-work", "owner-personal"}
++        assert ids(None) == {"owner-work", "owner-personal", "owner-other"}
++    finally:
++        conn.close()
++
++
+ @pytest.mark.parametrize("floor", [None, 0.1])
+ async def test_superseded_plateau_cannot_hide_current_leaf_or_decide_floor(tmp_path, floor):
+     conn = open_db(str(tmp_path / "rank.db"))
