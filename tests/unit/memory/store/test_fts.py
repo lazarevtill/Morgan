@@ -72,6 +72,24 @@ def test_long_natural_query_preserves_terms_and_project_scope(tmp_path):
     assert "other" not in hits
 
 
+def test_decomposed_accent_finds_the_whole_word_without_matching_fragments(tmp_path):
+    idx = _idx(tmp_path)
+    idx.add("city", "München", user_id="u")
+    idx.add("prefix", "Mu", user_id="u")
+    idx.add("suffix", "nchen", user_id="u")
+    idx.add("other", "Mu\u0308nchen", user_id="u", project="other")
+    assert idx.search("Mu\u0308nchen", user_id="u", top_k=5) == ["city"]
+
+
+def test_only_supported_marks_continue_words_and_never_start_them():
+    assert to_match_query("\u0308 \u0323") == ""
+    assert to_match_query("\u0308a\u0323\u0302b\u0305c") == '"a\u0323\u0302b" OR "c"'
+
+
+def test_compiler_keeps_hangul_spelling_quoted_operators_and_repetition():
+    assert to_match_query('가, "OR" \u1100\u1161 가') == '"가" OR "OR" OR "\u1100\u1161" OR "가"'
+
+
 def test_unicode61_recalls_accented_and_non_latin_terms(tmp_path):
     idx = _idx(tmp_path)
     idx.add("accent", "Le café est ouvert.", user_id="u")

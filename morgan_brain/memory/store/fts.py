@@ -21,7 +21,13 @@ from morgan_brain.memory.store.db import write_transaction
 from morgan_brain.memory.store.tables import Erasure, ProjectColumn
 from morgan_brain.models import PERSONAL_PROJECT, MemoryStatus, Scope
 
-_TOKEN = re.compile(r"\w+", re.UNICODE)
+# unicode61 accepts these combining diacritics inside a word. Keep them with
+# the preceding letter so a decomposed accent cannot create two OR alternatives.
+_TOKEN = re.compile(
+    r"\w[\w\u0300-\u0304\u0306-\u030c\u030f\u0311\u031b"
+    r"\u0323-\u0328\u032d\u032e\u0330\u0331]*",
+    re.UNICODE,
+)
 
 #: ``fts_memories`` as this code creates it. ``status``, ``scope`` and ``author_id`` follow
 #: ``content`` rather than precede it, so ``content`` keeps the column index it had. Migration
