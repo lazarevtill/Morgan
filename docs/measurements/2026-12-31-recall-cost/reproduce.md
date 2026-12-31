@@ -108,3 +108,30 @@ For each scope panel, percentiles in the JSON pool measured queries across block
 The p95 regression check uses the median of each arm's block p95s. Only whole paired
 blocks enter the bootstrap. Each run checks complete ordered response digests after the
 first reference result has passed an independent membership and cardinality oracle.
+
+## Combined project and clock comparison
+
+Use this last development test to check both components against the simpler alternatives.
+Run the archived harness in the same directory as its scoped worker. A later CLI help fix
+only changed the argument description. The receipt identifies the original runner's digest.
+
+```bash
+git worktree add --detach "$work/both" "$(git -C "$work/project" rev-parse HEAD)"
+git -C "$work/both" apply --index "$record/combined.diff"
+test "$(git -C "$work/both" write-tree)" = 835e940bf5486c9b1372d67c56b3f049bb012b27
+git -C "$work/both" commit -qm "Replay E"
+git show 1d9268a7c2193321940db11323027bd56305b14e:tests/benchmarks/recall_factorial.py > "$work/recall_factorial.py"
+git show 6fbb065b3708fefb4e7a8161c6d58310f2c8c547:tests/benchmarks/scoped_recall.py > "$work/scoped_recall.py"
+taskset -c 4 python -B "$work/recall_factorial.py" --dev \
+  "$work/main" "$work/project" "$work/clock" "$work/both" > "$work/e-dev.json"
+```
+
+Development failed. The held-out stage was never run. Keep the recorded dev result
+regardless of the speed observed on a new host. Clean up only these disposable worktrees
+when finished. The receipts live outside them.
+
+```bash
+for tree in both empty origin project clock main; do
+  git worktree remove "$work/$tree"
+done
+```

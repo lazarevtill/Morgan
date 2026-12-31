@@ -152,7 +152,9 @@ def main():
     stages = parser.add_mutually_exclusive_group(required=True)
     stages.add_argument("--dev", action="store_true")
     stages.add_argument("--holdout", action="store_true")
-    parser.add_argument("paths", type=Path, nargs=4, metavar=("M", "A", "B", "E"))
+    parser.add_argument(
+        "paths", type=Path, nargs=4, metavar="CHECKOUT", help="main, project, clock, combined"
+    )
     if sys.argv[1:2] in (["dev"], ["held"]):
         stage, action, directory = sys.argv[1:]
         assert action in ("prepare", "measure")

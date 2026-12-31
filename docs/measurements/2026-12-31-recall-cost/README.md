@@ -18,6 +18,7 @@ savings as a median over paired blocks. Negative values mean a slowdown.
 | B, reuse UTC constants | Storage | Main | `326b10e` | SciFact dev | Identical | 17.30% saved | Focused tests passed | Below bar on first run | Reject alone | [Public](b-first.json), [synthetic](b-synthetic.json) | Retain as ablation |
 | C1, carry origin through SQL | Storage | Main and B | `2434e24` | Fresh development | Identical | 19.12% and 6.60% saved | Guard fixtures passed | Stopped at selection | Reject | [Main](c1-dev-control.json), [B](c1-dev-clock.json) | Test empty parent shortcut |
 | C2, skip empty JSON | Storage | Main, B and C1 | `dc29cc2` | Fresh development | Identical | 23.07%, 7.20% and 3.78% saved | Malformed JSON still rejected | Stopped at selection | Reject | [Main](c2-dev-control.json), [B](c2-dev-clock.json), [C1](c2-dev-originflag.json) | Leave holdout sealed |
+| E, combine A and B | Storage | Main, A and B | `48d31f3` | 4,096 events, eight projects | Identical | 7.57%, ?5.79%, 0.32% saved | Focused tests passed | Stopped at selection | Reject | [Four arms](e-dev.json) | Keep main |
 
 ## How much evidence was current
 
@@ -81,8 +82,10 @@ against C1, below the required six. Its incremental interval was −2.80–5.51%
 Neither advanced to the new holdout. We also rejected skipping FTS replacement because
 orphan rows can survive, and deferred correlated per-match eligibility because it could
 skip malformed scoped history and rescan long revision families for every match.
-The next separate decision is the [four-arm test](factorial.md). No serving behavior changes
-in this research record.
+The [four-arm comparison](factorial.md) used fresh IDs, varied dates and UTC offsets.
+The union won 6/8 blocks against main, 3/8 against A and 4/8 against B. All three
+intervals included zero. The p95 loss against A was 26.38%. Development stopped there.
+No serving behavior changes in this research record.
 
 The independent reviewer ran 194 focused cases for A and 197 for B, covering scope, revision,
 erasure, restart, grants and recovery. Those focused batches excluded a real loopback hybrid
