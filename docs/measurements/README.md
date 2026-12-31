@@ -52,6 +52,7 @@ make those private artifacts available to a fresh clone.
 | [Historical sleep critic comparison](2026-12-sleep-critic.md) | Synthetic paired reviewer had incomplete usable decisions; mandatory gate not adopted, old runtime not in main. |
 | [Consolidation resource accounting](consolidation-basis-resource-v1.md) | Synthetic preparation timings and Python allocation measurements. |
 | [Equal-budget evaluation](equal-budget-2026-10-01.md) | Frozen reader comparison; no broad answer-quality superiority established. Raw run material was retained locally. |
+| [Repeated strict request counts](2026-12-31-strict-counts/README.md) | Skipping an identical failed count recovered 142 of 960 synthetic requests with every prior success preserved. The last-call fallback admitted more, but shortened 192 successful requests. |
 | [Context inspection](2026-10-context-inspection.md) | Deterministic source/lifecycle inspection; invalid instruments and corrections are retained. |
 | [Memory scale](2026-10-memory-scale.md) | One bounded synthetic scale/restart/forget run; not autonomous-agent quality. |
 | [Native caller](2026-10-native-caller-memory.md) | A bounded synthetic owner-assistant panel passed its frozen gate; not general readiness. |
