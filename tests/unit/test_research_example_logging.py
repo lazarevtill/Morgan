@@ -24,6 +24,7 @@ from structlog.testing import capture_logs
 
 wrapper = structlog.make_filtering_bound_logger(logging.INFO)
 structlog.configure(wrapper_class=wrapper)
+sys.modules['resource'] = None  # Native Windows has no POSIX RSS module.
 if sys.argv[1] == 'scifact':
     import examples.scifact_recall
 elif sys.argv[1] == 'scifact_hybrid':
