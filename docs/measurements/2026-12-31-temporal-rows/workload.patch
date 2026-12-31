@@ -1,0 +1,146 @@
+--- a/tests/benchmarks/fact_projection.py
++++ b/tests/benchmarks/fact_projection.py
+@@ -28,9 +28,18 @@
+ START = NOW - timedelta(days=2)
+ PROJECTS = ("work", "personal", "team")
+ SCOPES = {"named": {}, "two": {"include_personal": True}, "all": {"all_projects": True}}
+-TERMS = ("missing", "foreign", "registry bonus", "atlas bonus", "shade", "relay", "swap", "swap")
++TERMS = (
++    "absentword",
++    "visitoronly",
++    "inventory priority",
++    "orchard priority",
++    "finish",
++    "dispatch",
++    "handover",
++    "handover",
++)
+ STATES = {"0": "inactive_support", "1": "conflicted_support", "2": "current", "3": "unsupported"}
+-PAIRS = 7
++PAIRS = 8
+ SCRIPT = Path(__file__).resolve()
+
+
+@@ -58,16 +67,16 @@
+         elif i == 2:
+             yield event("right", ["root"])
+         support = [prefix + ("root", "left", "source")[i]] if i < 3 else []
+-        words = "registry relay " + ("atlas " if i < 2 or i % 2 == 0 else "")
++        words = "inventory dispatch " + ("orchard " if i < 2 or i % 2 == 0 else "")
+         if i < 2:
+-            words += "bonus "
++            words += "priority "
+         if user != "owner":
+-            words += "foreign "
++            words += "visitoronly "
+         fields = {
+             **common,
+             "source": "agent_inferred" if i < 4 else "user_stated",
+             "subject": f"subject{seed}x{i}",
+-            "predicate": {2: "paint_shade", 3: "paint_shade", 4: "swap"}.get(i, "holds"),
++            "predicate": {2: "paint_finish", 3: "paint_finish", 4: "handover"}.get(i, "holds"),
+             "support_event_ids": support,
+         }
+         if i == 4:
+@@ -75,19 +84,19 @@
+         yield TemporalFact(
+             **fields,
+             id=prefix + str(i),
+-            object=words + "notes " * (i * seed % 31),
++            object=words + ("brief ", "café ", "правило ", "運用 ")[i % 4] * (i * seed % 47),
+             valid_from=NOW if i == 4 else START,
+         )
+     yield TemporalFact(
+         **common,
+         id=prefix + "future",
+         subject="future",
+-        predicate="swap",
++        predicate="handover",
+         object="scheduled",
+         valid_from=NOW + timedelta(days=1),
+     )
+     for i in range(4):
+-        yield event(f"note{i}", text="relay")
++        yield event(f"note{i}", text="dispatch")
+
+
+ async def seed_database(gate, seed, count):
+@@ -137,15 +146,15 @@
+         assert m.support_state not in ("inactive_support", "conflicted_support")
+     if q.user_id == "absent" or q.text in TERMS[:2]:
+         assert not rows
+-    elif q.text == "shade":
++    elif q.text == "finish":
+         assert len(rows) == min(q.top_k, 2 * len(projects))
+         assert all(m.support_state in ("current", "unsupported") for m in rows)
+-    elif q.text == "swap":
++    elif q.text == "handover":
+         suffix = ":old" if q.effective_at < NOW else ":4"
+         assert len(rows) == len(projects) and all(m.id.endswith(suffix) for m in rows)
+     else:
+         assert len(rows) == q.top_k
+-        assert sum(m.kind == "episodic" for m in rows) == (4 if q.text == "relay" else 0)
++        assert sum(m.kind == "episodic" for m in rows) == (4 if q.text == "dispatch" else 0)
+     outcome = [response.reason, response.abstained, [m.model_dump_json() for m in rows]]
+     return hashlib.sha256(json.dumps(outcome).encode()).hexdigest()
+
+@@ -227,7 +236,7 @@
+         return await measure(gate, seed, count)
+
+
+-def score(blocks):
++def score(blocks, *, holdout):
+     def gains(indices):
+         medians = [
+             [median(row["peak_bytes"][i] for i in indices) for row in pair] for pair in blocks
+@@ -235,6 +244,8 @@
+         return [(base - candidate) / base for base, candidate in medians]
+
+     savings = gains(range(24))
++    saved_bytes = median(median(a["peak_bytes"]) - median(b["peak_bytes"]) for a, b in blocks)
++    wins = sum(x > 0 for x in savings)
+     rng = random.Random(301)  # noqa: S311 - reproducible bootstrap
+     samples = sorted(median(rng.choices(savings, k=PAIRS)) for _ in range(10000))
+     groups = {name: median(gains(range(i * 8, i * 8 + 8))) for i, name in enumerate(SCOPES)}
+@@ -245,15 +256,19 @@
+         for metric in (sum, lambda x: sorted(x)[-2])
+     ]
+     passed = (
+-        median(savings) >= 0.2
+-        and sum(x > 0 for x in savings) >= 6
++        median(savings) >= 0.15
++        and (not holdout or saved_bytes >= 1_048_576)
++        and wins >= 7
+         and samples[249] > 0
+-        and min(groups["unrelated"], groups["broad"]) >= 0.2
+-        and min(groups.values()) >= 0
++        and min(groups["unrelated"], groups["broad"]) >= 0.15
++        and min(groups["named"], groups["all"]) >= 0.2
++        and groups["two"] > 0
+         and all(b <= 1.1 * a for a, b in latency)
+     )
+     return {
+         "passed": passed,
++        "wins": wins,
++        "median_saved_bytes": saved_bytes,
+         "paired_reductions": savings,
+         "median_reduction": median(savings),
+         "ci95": [samples[249], samples[9749]],
+@@ -297,7 +312,7 @@
+     assert heads == list(map(revision, roots))
+     return {
+         **info,
+-        **score(blocks),
++        **score(blocks, holdout=count == 2048),
+         "blocks": blocks,
+         "heads": heads,
+         "seed": seed,
+@@ -324,7 +339,7 @@
+     parser.add_argument("main", type=Path)
+     parser.add_argument("candidate", type=Path)
+     args = parser.parse_args()
+-    split = (1163, 256) if args.dev else (9479, 1024)
++    split = (2081, 384) if args.dev else (7877, 2048)
+     with tempfile.TemporaryDirectory() as tmp:
+         return compare(
+             [args.main.resolve(), args.candidate.resolve()], Path(tmp) / "facts.db", *split

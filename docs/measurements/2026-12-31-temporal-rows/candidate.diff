@@ -1,0 +1,62 @@
+diff --git a/morgan_brain/memory/store/temporal.py b/morgan_brain/memory/store/temporal.py
+index 7ad14e8..403655a 100644
+--- a/morgan_brain/memory/store/temporal.py
++++ b/morgan_brain/memory/store/temporal.py
+@@ -8,4 +8,5 @@ from __future__ import annotations
+ import json
+ import sqlite3
++from contextlib import closing
+ from datetime import UTC, datetime
+ from itertools import pairwise
+@@ -415,6 +416,6 @@ class SqliteTemporalStore:
+             clock = _instant(at).isoformat()
+             params.extend((clock, clock))
+-        rows = self._conn.execute(sql, params).fetchall()
+-        facts = [self._row_to_fact(r) for r in rows]
++        with closing(self._conn.execute(sql, params)) as rows:
++            facts = [self._row_to_fact(r) for r in rows]
+         if at is None:
+             return facts
+diff --git a/tests/unit/memory/store/test_temporal_candidates.py b/tests/unit/memory/store/test_temporal_candidates.py
+index e1cd5ff..be067af 100644
+--- a/tests/unit/memory/store/test_temporal_candidates.py
++++ b/tests/unit/memory/store/test_temporal_candidates.py
+@@ -1,8 +1,11 @@
+ """SQL is a conservative candidate filter; Python decides exact validity."""
+
++from contextlib import closing
+ from datetime import UTC, datetime, timedelta, timezone
+
+ import pytest
++from pydantic import ValidationError
+
++from morgan_brain.memory.store.db import open_db
+ from morgan_brain.memory.store.temporal import SqliteTemporalStore
+
+@@ -67,2 +70,26 @@ async def test_candidates_retain_exact_boundaries_and_python_only_timestamps(del
+     finally:
+         conn.close()
++
++
++async def test_held_validation_error_releases_reader_but_preserves_transaction(tmp_path):
++    path = str(tmp_path / "facts.db")
++    with closing(open_db(path)) as conn, closing(open_db(path, busy_timeout_ms=0)) as writer:
++        store = SqliteTemporalStore(conn=conn)
++        # Either row fails validation while the other is still unread.
++        writer.executemany(
++            "INSERT INTO facts (id,user_id,project,subject,predicate,object,source,confidence) "
++            "VALUES (?, 'owner', 'personal', ?, 'p', 'synthetic', 'user_stated', 1.5)",
++            [("a", "a"), ("b", "b")],
++        )
++        writer.commit()
++        conn.execute("BEGIN")
++        with pytest.raises(ValidationError, match="confidence") as error:
++            await store.current_facts(user_id="owner")
++        assert conn.in_transaction
++        conn.rollback()
++
++        writer.execute("UPDATE facts SET confidence=1.0")
++        writer.commit()
++        assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
++        assert error.value.__traceback__ is not None
++        assert {row.id for row in await store.current_facts(user_id="owner")} == {"a", "b"}
