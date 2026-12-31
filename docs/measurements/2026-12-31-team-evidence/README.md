@@ -9,7 +9,7 @@ Reviewers can compare this decision with the [frozen gates](protocol.md).
 
 | Hypothesis | Owner | Baseline | Candidate | Dataset | Quality delta | Cost delta | Security | Independent reproduction | Decision | Evidence | Next step |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| S. Reuse one snapshot to cut small batch latency | Team evidence | Three opens | One open | Two synthetic spaces per split | No mismatched fixed responses | 31.92% less time on held-out primary | Scoped refusals passed | 34.05% less time, 8/8 pairs | ACCEPT for review | [Held out](s-clock-held.json) and [repeat](independent-s-held.json) | Check integration and owner review before merge |
+| S. Reuse one snapshot to cut small batch latency | Team evidence | Three opens | One open | Two synthetic spaces per split | No mismatched fixed responses | 31.47% less time on repeated confirmation | Scoped refusals passed | 31.94% less time, 8/8 pairs | ACCEPT for review | [Confirmation](s-final-held.json) and [repeat](independent-s-final-held.json) | Check integration and owner review before merge |
 
 ## Read boundary
 
@@ -123,8 +123,9 @@ detached Git worktrees. Use the frozen revision below to reproduce the exact run
 Later input validation also rejects boolean timings explicitly. It leaves all recorded
 scores unchanged. CPU 4 ran the initial comparison, CPU 9 the independent comparison.
 
-Run each split serially. Confirm only after a local development pass. No running server,
-model, account or persistent key is needed. The temporary files contain synthetic notes.
+The commands use the latest candidate. Set `head` to the original candidate above to reproduce
+the first comparison. Run each split serially. Confirm only after a local development pass.
+No running server, model, account or persistent key is needed. The temporary files contain synthetic notes.
 The guard checks the 17 fixed responses against SHA-256
 `79db3b4f3418c4767ca3b5918ba9b5d58b91718711ee2b8f0d43f127ee316fc6`.
 
@@ -134,7 +135,7 @@ export PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS
 record=$PWD/docs/measurements/2026-12-31-team-evidence
 work=$(mktemp -d)
 base=f2d8857d41928d60f456461b61afdf7f076c91cc
-head=d68cc4a720c369dc56a36a7200e8a3d34f74e59f
+head=620fc532419fe5f9e2f3ea532c4ee7a53b8a97aa
 git worktree add --detach "$work/main" "$base"
 git worktree add --detach "$work/one" "$head"
 git worktree add --detach "$work/runner" 3d0eee2a5d7597ddc7c67c7f4f2b4b7fbcb41648
@@ -152,7 +153,7 @@ echo "$work"
 ```
 
 To check the reported gates without timing anything, recompute every statistic from
-the four raw observation files at the repository root.
+the eight raw observation files at the repository root.
 
 ```bash
 python -B - <<'PY'
@@ -175,3 +176,18 @@ The revised helper yields only the connection or nothing. Repeat the frozen runn
 order, CPU assignments and thresholds above. Keep both sets of receipts. Stop each repeat
 before confirmation if its development run fails. The repeated seeds check the revision and
 do not add new held-out cases. Require the same fixed responses and visibility contract.
+
+Revision `620fc532419fe5f9e2f3ea532c4ee7a53b8a97aa` passed all gates in both runs.
+Each row reports the same eight pairs and 1,024 new requests per arm, including 512
+primary calls. Each percentile is the median block percentile in milliseconds for
+the primary calls. The last column gives the reduction in median total time at width 32.
+
+| Receipt | Wins | Paired saving | 95% interval | p50 | p95 | p99 | 32 IDs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Development](s-final-dev.json) | 8/8 | 32.30% | 31.24–33.68% | 2.334 → 1.628 | 2.646 → 1.875 | 3.261 → 2.281 | 17.90% |
+| [Confirmation](s-final-held.json) | 8/8 | 31.47% | 30.73–33.21% | 2.382 → 1.634 | 2.731 → 1.883 | 3.500 → 2.461 | 17.04% |
+| [Independent development](independent-s-final-dev.json) | 8/8 | 32.12% | 31.04–35.58% | 2.380 → 1.602 | 2.764 → 1.838 | 3.257 → 2.357 | 19.45% |
+| [Independent confirmation](independent-s-final-held.json) | 8/8 | 31.94% | 30.97–32.57% | 2.365 → 1.598 | 2.675 → 1.832 | 3.494 → 2.575 | 19.08% |
+
+The unmodified-clock guard reproduced the fixed digest. The read during a concurrent
+commit still returned the old snapshot and the next read still saw the new record.
