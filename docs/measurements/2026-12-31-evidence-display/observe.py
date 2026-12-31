@@ -6,6 +6,8 @@ from argparse import Namespace
 from datetime import UTC, datetime, timedelta
 from tempfile import TemporaryDirectory
 
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
+
 from morgan_brain.composition import build_memory_context
 from morgan_brain.config import Settings
 from morgan_brain.models import Memory, TemporalFact
@@ -18,8 +20,23 @@ STEP = timedelta(microseconds=1)
 SCOPE = {"user_id": "u", "project": "p"}
 
 
+class ObserverSettings(Settings):
+    """Only explicit fixture settings and defaults, never ambient configuration."""
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (init_settings,)
+
+
 async def observe(directory, case):
-    settings = Settings(
+    settings = ObserverSettings(
         data_dir=directory, owner_user_id="u", embedding_backend="none", _env_file=None
     )
     ctx = build_memory_context(settings)

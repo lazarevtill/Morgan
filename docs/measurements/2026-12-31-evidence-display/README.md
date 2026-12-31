@@ -35,6 +35,8 @@ The candidate passed 134 focused tests including proposal and history checks. At
 Engineers can compare both files byte for byte from the repository root with the
 [development dependencies](../../../CONTRIBUTING.md). The [observer](observe.py) used
 Ubuntu on WSL2, Python 3.12.3 and SQLite 3.45.1, CPU only, with embeddings disabled.
+The observer uses only explicit fixture settings and defaults, never ambient Morgan
+configuration, so each history stays in its own temporary database.
 
 ```bash
 set -eu
