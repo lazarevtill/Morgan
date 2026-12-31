@@ -44,6 +44,7 @@ make those private artifacts available to a fresh clone.
 | [September closing checks](2026-09-phase0-closing.md) | Migration, recovery, provider and configuration acceptance against that baseline. |
 | [Fact recall allocations](2026-12-31-fact-projection/README.md) | Deferring full fact records cut peak traced Python allocations by 45.81% on a replicated synthetic workload. |
 | [Temporal candidate filter](temporal-read-candidate-filter.md) | Bounded SQL candidate filtering with exact Python interval checks. |
+| [Historical sleep critic comparison](2026-12-sleep-critic.md) | Synthetic paired reviewer had incomplete usable decisions; mandatory gate not adopted, old runtime not in main. |
 | [Consolidation resource accounting](consolidation-basis-resource-v1.md) | Synthetic preparation timings and Python allocation measurements. |
 | [Equal-budget evaluation](equal-budget-2026-10-01.md) | Frozen reader comparison; no broad answer-quality superiority established. Raw run material was retained locally. |
 | [Context inspection](2026-10-context-inspection.md) | Deterministic source/lifecycle inspection; invalid instruments and corrections are retained. |

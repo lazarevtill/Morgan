@@ -16,6 +16,13 @@ making a new adoption decision.
 - [Memory sources](2026-11-06-personal-agent-memory/sources.json) and
   [runtime sources](2026-11-06-personal-agent-memory/sources-runtime.json): recorded source inventory.
 
+## Sleep-mode research — 2026-12-18 to 2026-12-21
+
+- [Heartbeat proposal](2026-12-18-sleep-mode-memory-heartbeat.md): separate coverage, durable
+  commit and delivery; host-invoked only, not implemented.
+- [Historical critic comparison](../measurements/2026-12-sleep-critic.md): an advisory reviewer
+  cannot justify a mandatory gate on the synthetic fixture.
+
 ## Team-memory research — 2026-12-24
 
 - [Swarm evidence and acceptance plan](2026-12-24-shared-memory-swarm-evidence.md):
