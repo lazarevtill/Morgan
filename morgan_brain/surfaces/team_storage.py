@@ -237,11 +237,11 @@ class TeamStorage:
 
     def existing(self, space: str) -> Path | None:
         """The verified database of *space*, or None before its first use. Changes nothing."""
-        with self._existing(space) as active:
-            return active[0] if active else None
+        with self._existing(space) as conn:
+            return self.path(space) if conn is not None else None
 
     @contextlib.contextmanager
-    def _existing(self, space: str) -> Iterator[tuple[Path, sqlite3.Connection] | None]:
+    def _existing(self, space: str) -> Iterator[sqlite3.Connection | None]:
         """Hold the snapshot used to verify the space identity until the reader finishes."""
         ledger = self.ledger() if os.path.lexists(self.root / LEDGER) else None
         entry = ledger.spaces.get(space) if ledger else None
@@ -263,7 +263,7 @@ class TeamStorage:
             identity = _identity(conn, space)
             if ledger is not None and (entry is not None or identity is not None):
                 self.require(ledger, space, identity)
-            yield path, conn
+            yield conn
 
     def evidence_namespace(self, conn: sqlite3.Connection, space: str) -> str:
         """Return an opaque namespace from the same open evidence snapshot, not caller IDs."""
@@ -297,11 +297,10 @@ class TeamStorage:
         runs on every request. A partial or otherwise unfamiliar schema must reach the
         full reader and fail closed, not be treated as an empty space.
         """
-        with self._existing(space) as active:
-            if active is None:
+        with self._existing(space) as conn:
+            if conn is None:
                 yield None
                 return
-            _, conn = active
             schema = set(conn.execute("SELECT type,name FROM sqlite_schema"))
             if (
                 schema == {("table", "morgan_team_space"), ("table", "morgan_team_identity")}
