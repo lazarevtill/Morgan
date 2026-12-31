@@ -105,7 +105,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Never echo input, source text, validation details, credentials or local paths.
         print("Context preview refused or unavailable.", file=sys.stderr)
         return 1
-    sys.stdout.buffer.write(encoded)
+    try:
+        sys.stdout.buffer.write(encoded)
+        sys.stdout.buffer.flush()
+    except OSError:
+        # A failed flush leaves data buffered. Prevent shutdown from retrying the failed sink
+        # (and reporting a traceback or exit status 120).
+        with open(os.devnull, "wb") as discard:
+            os.dup2(discard.fileno(), sys.stdout.fileno())
+        print("Context preview refused or unavailable.", file=sys.stderr)
+        return 1
     return 0
 
 

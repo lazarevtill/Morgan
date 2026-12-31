@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import runpy
@@ -253,3 +254,46 @@ def test_anchor_refusal_precedes_client_setup(monkeypatch: pytest.MonkeyPatch) -
     )
     with pytest.raises(ValueError):
         _run(args)
+
+
+@pytest.mark.parametrize("large_output", [False, True])
+@pytest.mark.parametrize("sink", ["closed-pipe", "full-device"])
+def test_cli_refuses_failed_stdout(
+    context_fixture: _Fixture, large_output: bool, sink: str
+) -> None:
+    fixture = context_fixture
+    if large_output:
+        # Exercise the direct write path as well as buffering/flush.
+        root = _capture(fixture.writer, "large-output", "東京 " * 2000)
+        args = ["preview", "--space", "platform", "--root", root]
+        payload = b""
+        env = fixture.env
+        assert len(_cli(*args, env=env).stdout) > io.DEFAULT_BUFFER_SIZE
+    else:
+        preview = _cli(*fixture.args, env=fixture.env)
+        args = ["verify", *_anchors(_ok(preview))]
+        payload = preview.stdout
+        env = {}
+        assert _ok(_cli(*args, payload=payload)) == {"valid": True}
+
+    if sink == "closed-pipe":
+        reader, writer = os.pipe()
+        os.close(reader)
+    else:
+        if not Path("/dev/full").exists():
+            pytest.skip("No synthetic ENOSPC device on this platform")
+        writer = os.open("/dev/full", os.O_WRONLY)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "morgan_brain.team_context_cli", *args],
+            input=payload,
+            env={"PATH": os.defpath, **env},
+            stdout=writer,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=15,
+        )
+    finally:
+        os.close(writer)
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [b"Context preview refused or unavailable."]
