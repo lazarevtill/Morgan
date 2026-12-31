@@ -221,7 +221,7 @@ def orders(sentences, parents, bodies):
         yield [(d, i) for d in docs for i in range(len(bodies[d]))]
         # Assign global ordinals before restricting to the parent shortlist.
         matched = [
-            (-(1 / (60 + rank[d]) + 1 / (60 + s)), s, rank[d], (d, i))
+            (-(Fraction(1, 60 + rank[d]) + Fraction(1, 60 + s)), s, rank[d], (d, i))
             for s, (d, i) in enumerate(sentences, 1)
             if d in rank
         ]

@@ -73,6 +73,15 @@ def test_fusion_keeps_global_ordinal_after_filtering():
     assert fused == restricted[::-1]
 
 
+def test_equal_fusion_scores_prefer_earlier_global_sentence():
+    docs = [str(i) for i in range(1, 13)]
+    matches = [("outside", i) for i in range(39)]
+    # Both scores equal 5/198, but floating-point addition favors the later sentence.
+    matches[27], matches[38] = ("12", 0), ("6", 0)
+    *_, fused = study.orders(matches, [docs], {d: ["body"] for d in docs})
+    assert fused == [("12", 0), ("6", 0)]
+
+
 async def test_equal_parent_scores_sort_by_string_id_and_heading_is_not_a_body_hit():
     texts = {"2": "title\norange", "10": "title\norange"}
     bodies = {d: ["orange"] for d in texts}
