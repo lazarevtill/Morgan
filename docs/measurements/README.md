@@ -45,6 +45,7 @@ make those private artifacts available to a fresh clone.
 | [December retrieval quality](2026-12-retrieval-quality.md) | Four embedding models, the query instruction, rejected ranking changes and consolidation with a live chat model, on the bundled probes and public English and Russian questions. |
 | [September closing checks](2026-09-phase0-closing.md) | Migration, recovery, provider and configuration acceptance against that baseline. |
 | [Fact recall allocations](2026-12-31-fact-projection/README.md) | Deferring full fact records cut peak traced Python allocations by 45.81% on a replicated synthetic workload. |
+| [Exact reads of facts with shared supports](2026-12-31-shared-support/README.md) | The 33.63% development saving did not repeat on smaller groups. An independent mixed control also failed. |
 | [Process memory during fact recall](2026-12-31-process-footprint/README.md) | Peak resident memory fell 8.37% at 1,024 facts per project. No practical saving at 16 or 128 facts met the threshold. |
 | [Temporal row lifetime](2026-12-31-temporal-rows/README.md) | Cursor iteration saved 11.64% of traced peak allocation and raised p95 latency 25.10%. Rejected on the mixed workload. |
 | [Temporal candidate filter](temporal-read-candidate-filter.md) | Bounded SQL candidate filtering with exact Python interval checks. |
