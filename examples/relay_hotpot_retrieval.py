@@ -26,6 +26,11 @@ from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind
 
+try:
+    import resource
+except ImportError:
+    resource = None
+
 NOW = datetime(2026, 12, 30, tzinfo=UTC)
 DATA = {
     "cohort.json": "3a1fb6a277a808d8ccb8fd536e8d87f51a49e75588aefa0b7addd5ef93558b58",
@@ -455,15 +460,13 @@ async def main(data, model):
         "late_proxy_token_bytes": sum(t.nbytes for t in bank.words),
         **measurements(bank, results),
         "scope_controls": await scope_controls(encoder),
-        "process_peak_rss_bytes": None,
+        "process_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+        if resource is not None and sys.platform == "linux"
+        else None,
         "per_query": results.per_query,
         "model_answer_accuracy": None,
         "relay_lm_executed": False,
     }
-    if sys.platform == "linux":
-        import resource
-
-        report["process_peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     print(json.dumps(report, indent=2))
 
 

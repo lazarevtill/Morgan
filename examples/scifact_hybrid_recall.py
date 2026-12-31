@@ -33,6 +33,11 @@ from morgan_brain.providers.wire import (
 from morgan_brain.surfaces.team_models import StoreSettings
 from morgan_brain.team_handbook import HandbookEmbedding
 
+try:
+    import resource
+except ImportError:
+    resource = None
+
 FILES = {
     "corpus.jsonl": "b8d6c89624cb2ed74dee8938effc4f5d8bd2086887880af8110d64be4ceade62",
     "claims_dev.jsonl": "86f0435d08fdb65d1aa41d1472684f57e6e71930626497bdf4d7a9ec1a632217",
@@ -198,9 +203,7 @@ async def main(directory: Path, endpoint: str) -> None:
         )
         result["process_peak_rss_platform"] = sys.platform
         result["process_peak_rss_bytes"] = None
-        if sys.platform in ("linux", "darwin"):
-            import resource
-
+        if resource is not None:
             result["process_peak_rss_bytes"] = peak_rss_bytes(
                 sys.platform, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
             )
