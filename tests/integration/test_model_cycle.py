@@ -8,9 +8,11 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
+from morgan_brain import model_cycle
 from morgan_brain.local_notes import NoteWorkspace, StopRequested
 from morgan_brain.model_cycle import ModelCycle, managed_model, run_cycle
 from morgan_brain.providers.note_probe import ProbeFailure
@@ -105,6 +107,48 @@ async def test_cancel_reaps_model(fixture):
     with pytest.raises(asyncio.CancelledError):
         await task
     with workspace.locked():
+        pass
+
+
+async def test_repeated_cancellation_waits_for_shutdown(fixture, monkeypatch):
+    """Keep the supervisor lock and socket directory until the guardian releases its lock."""
+    workspace, config = fixture
+    stopping, release = asyncio.Event(), asyncio.Event()
+    child = object()
+
+    async def stop(process, grace):
+        with workspace.locked():
+            stopping.set()
+            await release.wait()
+
+    shutdown = AsyncMock(side_effect=stop)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
+    monkeypatch.setattr(model_cycle, "_ready", AsyncMock())
+    monkeypatch.setattr(model_cycle, "_shutdown", shutdown)
+    directory = None
+
+    async def work():
+        nonlocal directory
+        async with managed_model(workspace, config) as session:
+            directory = session.socket.parent
+
+    task = asyncio.create_task(work())
+    await asyncio.wait_for(stopping.wait(), 5)
+    try:
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert directory.is_dir()
+            with pytest.raises(BlockingIOError), workspace.locked(supervisor=True):
+                pytest.fail("supervisor lock released during shutdown")
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    shutdown.assert_awaited_once_with(child, 5)
+    assert not directory.exists()
+    with workspace.locked(supervisor=True), workspace.locked():
         pass
 
 
