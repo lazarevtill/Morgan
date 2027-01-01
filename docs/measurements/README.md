@@ -30,6 +30,7 @@ make those private artifacts available to a fresh clone.
 | [Withdrawal admission negative control](2026-12-29-withdrawal-admission-negative-control.jsonl) | Synthetic raw observation receipt for [the admission decision](../decisions/team-withdrawal-admission-negative-control.md); not enforced withdrawal. |
 | [Morgan end-to-end scale checks](2026-12-morgan-end-to-end-scale.md) | Team HTTP at 512 Git chunks plus 1,025 notes; core CLI/MCP lifecycle at 10,000 seeded notes. |
 | [Handbook lexical search cost](2026-12-31-handbook-cost/README.md) | A change to BM25 scoring saved 37.76% on independent short synthetic query blocks. Includes longer public queries and two slower groups. |
+| [Kubernetes proposal citations](2027-01-01-kep-citations/README.md) | Reordering could recover 16 of 52 paragraphs under literal priority. The earliest matching line reached 51 but dropped a correct citation. Both changes stopped on development. |
 | [Handbook retrieval tuning](2026-12-22-handbook-retrieval-tuning.md) | Fusion constant, embedding models and an optional reranker on four public test sets; records deviations and post-hoc runs. |
 | [Authenticated handbook requests](2026-12-31-handbook-requests/README.md) | The paired time saving of 18.15% missed the service gate. Morgan and SQLite both recovered 37 of 40 labelled sources at eight slots. |
 | [Why handbook postings stayed experimental](2026-12-31-handbook-postings/README.md) | The fastest index doubled retained memory on distinct terms. A compact alternative saved 14.39% and 15.64% against a 20% target. |
