@@ -1,0 +1,306 @@
+"""Run from a study checkout. Compare successful local preview calls with no network."""
+
+import json
+import os
+import platform
+import random
+import subprocess
+import sys
+from fractions import Fraction
+from hashlib import sha256
+from importlib.metadata import version
+from pathlib import Path
+from statistics import median
+from tempfile import TemporaryDirectory
+from time import perf_counter_ns, process_time_ns
+
+# The test helpers belong to this checkout, including in each isolated worker.
+sys.path.insert(0, str(Path.cwd()))
+from tests.benchmarks.scoped_recall import percentile
+from tests.benchmarks.team_evidence import expected
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+SCRIPT = Path(__file__).resolve()
+ORDER = ["AB", "BA"] * 4
+WIDTHS = (1, 5, 17, 32)
+WARM, N = 8, 64
+SPACE = "platform"
+SOURCE = {"namespace": "a" * 64, "observed_at": "2027-01-01T00:00:00+00:00"}
+
+
+def digest(value):
+    return sha256(
+        json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def graph(width, alternate):
+    # Same direct and two-level shapes as the shallow preview study.
+    ids = [
+        "team-" + sha256(f"{SPACE}\0editor\0{width}-{i}".encode()).hexdigest() for i in range(width)
+    ]
+    levels = [ids[:1]]
+    if width == 32:
+        levels += [ids[1:3], ids[3:]]
+    elif width > 1:
+        levels += [ids[1:]]
+    edges = {key: [] for key in ids}
+    if width > 1:
+        edges[ids[0]] = levels[1]
+    if width == 32:
+        edges[ids[1]], edges[ids[2]] = ids[3:18], ids[18:]
+    notes = {}
+    for i, identity in enumerate(ids):
+        links = edges[identity]
+        body = {
+            "schema_version": 1,
+            "kind": "handoff" if links else "capture",
+            "title": f"Source {i}",
+            "text": "Reviewed schedule. 東京 café. " * 8,
+            "origin": "fixture",
+            "source_ids": links,
+            "handoff": {"owner": "reviewer", "status": "proposed", "acceptance": ["Review dates"]}
+            if links
+            else None,
+        }
+        text = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+        if alternate:
+            text = json.dumps(body, sort_keys=True).replace('"origin"', '"\\u006frigin"')
+            assert json.loads(text) == body
+        notes[identity] = {
+            "text": "morgan-artifact-v1\n" + text,
+            "revises": [],
+            "effective_at": "2026-12-29T00:00:00+00:00",
+        }
+    rows = [dict(r, recorded_at="2026-12-30T00:00:00+00:00") for r in expected(notes).values()]
+    return ids, levels, edges, rows
+
+
+def cases(width):
+    for alternate in (False, True):
+        ids, levels, edges, rows = graph(width, alternate)
+        observed = {
+            "space": SPACE,
+            "root": ids[0],
+            "records": rows,
+            "missing": [],
+            "edges": edges,
+            "complete": True,
+        }
+        common = {
+            "source": SOURCE,
+            "current_at_export": True,
+            "untrusted": True,
+            "execution_authorized": False,
+        }
+        bundle = dict(
+            common,
+            version="morgan.artifact-full-observation.v2",
+            observation=observed,
+            observation_sha256=digest(observed),
+        )
+        for selected in [[], ids[-1:]] if width > 1 else [[]]:
+            include = {ids[0], *selected}
+            preview = dict(
+                common,
+                version="morgan.context-preview.v1",
+                root_id=ids[0],
+                full_bundle_sha256=digest(bundle),
+                source_graph_complete=True,
+                transfer_authorized=False,
+                references=[
+                    {
+                        "memory_id": i,
+                        "revision_state": "active",
+                        "disclosure": "included" if i in include else "withheld",
+                    }
+                    for i in ids
+                ],
+                included=[
+                    {k: r[k] for k in ("memory_id", "text", "content_sha256")}
+                    for r in rows
+                    if r["memory_id"] in include
+                ],
+            )
+            preview["preview_sha256"] = digest(preview)
+            yield [*levels, ids], rows, selected, preview
+
+
+class Snapshot:
+    def __init__(self, rows):
+        self.rows = {r["memory_id"]: r for r in rows}
+        self.calls = []
+
+    def evidence(self, space, ids, *, portable_namespace=False):
+        self.calls.append((space, list(ids), portable_namespace))
+        return {
+            "space": space,
+            "missing_ids": [],
+            "records": [self.rows[i] for i in ids],
+            **(SOURCE if portable_namespace else {}),
+        }
+
+
+def manifest():
+    return {
+        "script": sha256(SCRIPT.read_bytes()).hexdigest(),
+        "helpers": {
+            name: sha256(Path(f"tests/benchmarks/{name}.py").read_bytes()).hexdigest()
+            for name in ("scoped_recall", "team_evidence")
+        },
+        "base": BASE,
+        "order": ORDER,
+        "warmups": WARM,
+        "calls": N,
+        "inputs_and_expected": {str(n): digest(list(cases(n))) for n in WIDTHS},
+    }
+
+
+def block(width):
+    from morgan_brain.team_context import preview_artifact_context
+
+    inputs = []
+    for batches, rows, selected, expected_preview in cases(width):
+        requests = [(SPACE, batch, i == len(batches) - 1) for i, batch in enumerate(batches)]
+        inputs.append(
+            (Snapshot(rows), batches[0][0], tuple(selected), requests, digest(expected_preview))
+        )
+    times = []
+    for i in range(WARM + N):
+        reader, root, selected, requests, target = inputs[i % len(inputs)]
+        reader.calls.clear()
+        start = perf_counter_ns()
+        cpu = process_time_ns()
+        actual = preview_artifact_context(reader, SPACE, root, selected_ids=selected)
+        work = process_time_ns() - cpu
+        elapsed = perf_counter_ns() - start
+        assert reader.calls == requests and digest(actual) == target
+        if i >= WARM:
+            times.append([work, elapsed])
+    return times
+
+
+def compare(a, b, metric):
+    paired = [(metric(x), metric(y)) for x, y in zip(a, b, strict=True)]
+    delta = [y - x for x, y in paired]
+    ratios = [Fraction(y - x, x) for x, y in paired]
+    rng = random.Random(301)
+    boot = sorted(median(rng.choices(ratios, k=8)) for _ in range(10000))
+    relative, added = median(ratios), median(delta)
+    return {
+        "median_relative": float(relative),
+        "median_delta_ns": float(added),
+        "ci95": [float(boot[249]), float(boot[9749])],
+        "veto": 10 * relative > 1 and added > 100000,
+    }
+
+
+def score(raw):
+    assert raw["manifest"] == manifest() and len(raw["runs"]) == len(ORDER)
+    assert raw["heads"]["A"] == BASE != raw["heads"]["B"]
+    assert raw["cpu"] in (4, 9) and raw["python"] == "3.12.3"
+    widths = raw["manifest"]["inputs_and_expected"].keys()
+    for pair, order in zip(raw["runs"], ORDER, strict=True):
+        assert list(pair) == list(order)
+        for result in pair.values():
+            assert result.keys() == widths
+            for rows in result.values():
+                assert len(rows) == N and all(
+                    len(r) == 2 and all(type(t) is int and t > 0 for t in r) for r in rows
+                )
+    answer = {}
+    for key in widths:
+        stats = {}
+        for col, timer in enumerate(("cpu", "elapsed")):
+            blocks = {arm: [[t[col] for t in p[arm][key]] for p in raw["runs"]] for arm in "AB"}
+            stats[timer + "_p50_p95_p99_ns"] = {
+                arm: [percentile([x for xs in group for x in xs], p) for p in (0.50, 0.95, 0.99)]
+                for arm, group in blocks.items()
+            }
+            if col == 0:
+                stats["mean"] = compare(blocks["A"], blocks["B"], lambda x: Fraction(sum(x), N))
+                stats["p95"] = compare(blocks["A"], blocks["B"], lambda x: percentile(x, 0.95))
+        answer[key] = stats
+    failures = [(k, m) for k, s in answer.items() for m in ("mean", "p95") if s[m]["veto"]]
+    return {"sizes": answer, "decision": "reject" if failures else "pass"}
+
+
+def check_root(root, head):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+    assert git("rev-parse", "HEAD") == head and not git("status", "--porcelain")
+
+
+def run(a, b, head, cpu):
+    roots = {"A": a.resolve(), "B": b.resolve()}
+    heads = {"A": BASE, "B": head}
+    assert head != BASE and cpu in (4, 9)
+    os.sched_setaffinity(0, {cpu})
+    raw = {
+        "manifest": manifest(),
+        "cpu": cpu,
+        "heads": heads,
+        "runs": [],
+        "python": platform.python_version(),
+        "pydantic": version("pydantic"),
+    }
+    for order in ORDER:
+        pair = {}
+        for arm in order:
+            root = roots[arm]
+            check_root(root, heads[arm])
+            with TemporaryDirectory() as tmp:
+                env = {
+                    "HOME": tmp,
+                    "TMPDIR": tmp,
+                    "XDG_CONFIG_HOME": tmp,
+                    "MORGAN_DATA_DIR": tmp,
+                    "PYTHONPATH": str(root),
+                    "PYTHONHASHSEED": "0",
+                    "PYTHONNOUSERSITE": "1",
+                    "OMP_NUM_THREADS": "1",
+                    "MKL_NUM_THREADS": "1",
+                    "OPENBLAS_NUM_THREADS": "1",
+                }
+                payload = subprocess.check_output(
+                    [sys.executable, "-B", "-P", str(SCRIPT), "_worker", str(cpu)],
+                    cwd=root,
+                    env=env,
+                )
+                record = json.loads(payload)
+                assert record["manifest"] == raw["manifest"]
+                pair[arm] = record["times"]
+        raw["runs"].append(pair)
+    for arm, root in roots.items():
+        check_root(root, heads[arm])
+    return {"raw": raw, "score": score(raw)}
+
+
+def main():
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    match sys.argv[1:]:
+        case ["--manifest"]:
+            return manifest()
+        case ["run", a, b, head, cpu]:
+            assert platform.python_version() == "3.12.3" and sys.platform == "linux"
+            return run(Path(a), Path(b), head, int(cpu))
+        case ["_worker", cpu]:
+            assert os.sched_getaffinity(0) == {int(cpu)} and os.environ["PYTHONHASHSEED"] == "0"
+            from morgan_brain import team_artifacts, team_context
+
+            for module in (team_artifacts, team_context):
+                assert Path(module.__file__).resolve().parents[1] == Path.cwd()
+            return {"manifest": manifest(), "times": {str(n): block(n) for n in WIDTHS}}
+        case ["score", path]:
+            saved = json.loads(Path(path).read_bytes())
+            verified = score(saved["raw"])
+            assert verified == saved["score"]
+            return verified
+        case _:
+            raise SystemExit("--manifest | run A_ROOT B_ROOT B_SHA CPU | score RECEIPT")
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(), allow_nan=False, separators=(",", ":")))
