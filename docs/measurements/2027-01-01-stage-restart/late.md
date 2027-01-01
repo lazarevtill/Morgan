@@ -81,6 +81,19 @@ writer, fresh reader and a connection reopened after all three close. Compare a 
 setup where only the initial source and index verification moves to its own reader.
 No later result or different connection can replace the original integrity gate.
 
+With diagnostic `0dcba8f5`, A's staging connection reported the same FTS5 error
+twice before reads, after scoped evidence reads and after opening the gate. The first
+keyword-only recall returned all 65 original IDs. The integrity check then reported
+`ok`, as did every check on the other connections and in the separate setup. On each
+reader, the connection's total change count was unchanged during observation.
+
+Both setups yielded 82 vectors, 65 old and 17 new source records, and identical final
+state digests on all four readers. Evidence and the keyword `rain` returned the expected
+65 and 17 IDs in their respective projects and none for the unrelated owner. Only the
+new project returned `b16`. Agreement after a read does not explain the earlier error.
+The compact diagnostic JSON, including its final newline, has SHA-256
+`ae16af1ded36a1d3887a173d0996005752a3892fc99eebf672e01861085a4fa6`.
+
 [base]: https://github.com/lazarevtill/Morgan/tree/83579f02bea8a92e231df99f4bde61dfb7363764
 [helper]: ../2027-01-01-stage-cost/sequence.py.txt
 [protocol]: ../2027-01-01-stage-cost/protocol.md
