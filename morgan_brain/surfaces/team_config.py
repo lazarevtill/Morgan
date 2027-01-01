@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import sqlite3
@@ -144,10 +145,13 @@ def decode(data: bytes) -> Any:
 
 def read_config(path: Path) -> Config:
     """The configuration with every name in it resolved. No secret or storage is touched."""
-    with path.open("rb") as source:
-        data = source.read(MAX_CONFIG_BYTES + 1)
-    if len(data) > MAX_CONFIG_BYTES:
-        raise ValueError("Team configuration is too large")
+    # One large read can reserve the full 16 MiB even for a small roster.
+    with path.open("rb") as source, io.BytesIO() as buf:
+        while block := source.read(min(io.DEFAULT_BUFFER_SIZE, MAX_CONFIG_BYTES + 1 - buf.tell())):
+            buf.write(block)
+            if buf.tell() > MAX_CONFIG_BYTES:
+                raise ValueError("Team configuration is too large")
+        data = buf.getvalue()
     try:
         config = Config.from_bytes(data)
     except (TypeError, ValueError, RecursionError):
