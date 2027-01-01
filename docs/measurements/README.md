@@ -51,6 +51,7 @@ make those private artifacts available to a fresh clone.
 | [Russian keyword ranking](2026-12-31-russian-queries/README.md) | On 579 positive-bearing confirmation lists, top-eight hits rose from 255 to 298. Direct SQLite tied. Includes separate coverage for published BM25, dense and hybrid lists. |
 | [September baseline](2026-09-phase0-baseline.md) | Original deterministic/live retrieval, fingerprint and archive-floor measurements. |
 | [Historical retrieval summary](historical-retrieval-summary.md) | Earlier bundled-probe table and real-archive 0.6B ablation/floor results; raw 0.6B artifacts unavailable. |
+| [FreebaseQA fact ranking](2027-01-01-fact-ranking/README.md) | Even the optimistic stable exact-word tie break trailed standalone BM25 on 965 development questions. Evaluation remained unscored. |
 | [Historical fact listings](2026-12-31-facts-cutoff/README.md) | CLI and MCP returned the expected facts and query time on all 32 explicit requests, including fork and merge boundaries. |
 | [Zero confidence in compact MCP recall](2027-01-01-recall-confidence/README.md) | Restored all nine explicit zeros across two synthetic panels. Unset episodic values stayed absent. |
 | [December retrieval quality](2026-12-retrieval-quality.md) | Four embedding models, the query instruction, rejected ranking changes and consolidation with a live chat model, on the bundled probes and public English and Russian questions. |
