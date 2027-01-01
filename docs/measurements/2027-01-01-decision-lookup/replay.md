@@ -39,6 +39,37 @@ git worktree add --detach "$work/c" "$base"
 )
 ```
 
+## Choose a driver
+
+Reviewers can reproduce both the historical run and the revision after
+static review. The [first measurements][prior] used `decision_lookup.py`
+at `2fe20bf76bbca51a7cc485f39451c86cf8620ab1`.
+Static review prompted an [indexed call][intermediate], followed by an
+explicit two-value unpack at `ac192013ffeb66711fd9518386d8159b69ad5515`.
+Only the comparison call changed. The archived score and control JSON
+files are from the **original** runs. The default below uses the reviewed
+driver. Set `HISTORICAL=1` first to replay the original using its pinned
+files. Review those files before running them.
+
+```bash
+expected=$folder/replay-observations.sha256
+if [[ ${HISTORICAL:-0} == 1 ]]
+then
+  expected=$folder/observations.sha256
+  bench=$work/original
+  mkdir "$bench"
+  hist=3faea62938b992bf4b4909666d77291581425120
+  for name in decision_dev decision_hold decision_lookup decision_public
+  do
+    git show "$hist:tests/benchmarks/$name.py" > "$bench/$name.py"
+  done
+  digest=86b2c017730fd846cd548d1b4dee181366803229b464013bda3877c42f07e94c
+else
+  digest=4df8c572aba80c8833209d5e63215082cd307f17e9825c6d5c9826ef1a11656f
+fi
+echo "$digest  $bench/decision_lookup.py" | sha256sum -c -
+```
+
 ## Replay the two synthetic panels
 
 Benchmark maintainers should run the [ranking driver][rank] and
@@ -126,17 +157,16 @@ pair public "$script" --score "$data" "$work/manifest.json"
 
 ## Check the receipts
 
-Reviewers can compare all six records against [observation hashes](observations.sha256).
-These hashes omit only the commit label, Python build string and checksum
-derived from them. They retain the package tree, driver and data digests,
-per-key orders and response hashes. The [unaltered file hashes](original.sha256)
-come from the two recorded product SHAs. [Earlier receipts][prior] used
-the same comparison with positional argument unpacking. After static
-review the driver passed both arguments explicitly at
-`cdfa74b948157b729f22f5df4ab482ab22d85786`.
-Both checkouts repeated every comparison with identical observations
-apart from script hashes and the checksums that include them.
-Compare all decision fields except commit labels and derived hashes.
+Reviewers can compare the [original observations](observations.sha256)
+and [reviewed replay](replay-observations.sha256). Both omit the commit
+label, Python build string and derived checksum. They retain the package
+tree, script and data digests, per-key orders and response hashes.
+[Original files](original.sha256) and [rerun files](replay.sha256)
+have separate full hashes for the two measured product revisions.
+
+Both checkouts repeated every comparison with the reviewed driver.
+Only script hashes and dependent checksums changed. Check every decision
+field except commit labels and derived digests against the original.
 Retain the output directory if any difference requires investigation.
 
 ```bash
@@ -154,7 +184,7 @@ for name in ("dev", "held", "public"):
         payload = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
         print(sha256(payload).hexdigest(), file)
 PY
-cmp "$folder/observations.sha256" "$work/observations.sha256"
+cmp "$expected" "$work/observations.sha256"
 python -B - "$folder" "$work" <<'PY'
 import json, sys
 from pathlib import Path
@@ -174,3 +204,4 @@ git worktree remove "$work/c"
 [public]: ../../../tests/benchmarks/decision_public.py
 [dev]: ../../../CONTRIBUTING.md
 [prior]: https://github.com/lazarevtill/Morgan/tree/3faea62938b992bf4b4909666d77291581425120/docs/measurements/2027-01-01-decision-lookup
+[intermediate]: https://github.com/lazarevtill/Morgan/tree/774ce1d4b9233618b79dc6e6bccc588b3db3ad57/docs/measurements/2027-01-01-decision-lookup
