@@ -80,3 +80,29 @@ def test_tied_controls_reselected_and_confirmation_win_veto():
     assert result["hit8_delta"] == 0.1 and result["ci95"][0] < 0
     assert result["failed"] == ["lower_bound", "participant_wins"]
     assert result["wins_vs_best"] == {"empty": 4, "recent": 4}
+
+
+def test_confirmation_requires_a_matching_passing_receipt():
+    study = {"cpu": 4}
+    scores = {
+        "passed": True,
+        "failed": [],
+        "hit8_delta": 0.05,
+        "ci95": [0.01, 0.1],
+        "mrr8_delta": 0,
+    }
+    row = {
+        "study": study,
+        "split": "dev",
+        "counts": {"labeled": 80},
+        "primary": {"participants": 8, "questions": 80, "comparison": scores},
+    }
+    receipt = {**row, "receipt_sha256": t.digest(row)}
+    t.require_pass(receipt, study)
+    with pytest.raises(AssertionError):
+        t.require_pass(receipt, {"cpu": 9})
+    with pytest.raises(AssertionError):
+        t.require_pass({**receipt, "receipt_sha256": "0" * 64}, study)
+    scores["hit8_delta"] = 0.049
+    with pytest.raises(AssertionError):
+        t.require_pass({**row, "receipt_sha256": t.digest(row)}, study)
