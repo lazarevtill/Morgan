@@ -1,0 +1,91 @@
+"""Label-free two-window policies. Positions are local to one section."""
+
+from hashlib import sha256
+
+ENGINES = {"lexical", "sqlite", "cosine", "cosine_all", "hybrid", "rrf"}
+
+
+def _check(row, count, depth):
+    if len(row) > depth or len(set(row)) != len(row):
+        raise ValueError("Unexpected ranking depth or repeated window")
+    if any(type(i) is not int or not 0 <= i < count for i in row):
+        raise ValueError("Invalid section position")
+
+
+def select(ranks, prior, count):
+    """Use the previous question's standalone predictions, if supplied."""
+    if type(count) is not int or count < 0:
+        raise ValueError("Invalid section size")
+    for batch in (ranks,) if prior is None else (ranks, prior):
+        if batch.keys() != ENGINES:
+            raise ValueError("Unexpected rankers")
+        for row in batch.values():
+            _check(row, count, 3)
+
+    def choose(row, anchor):
+        if len(row) == 3 and anchor and abs(row[2] - anchor[0]) < abs(row[1] - anchor[0]):
+            return [row[0], row[2]]
+        return list(row[:2])
+
+    out = {key: list(row[:2]) for key, row in ranks.items()}
+    out["first"] = list(range(min(count, 2)))
+    out.update({key + "_one": row[:1] for key, row in out.items()})
+    out["empty"] = []
+    for key in ("hybrid", "lexical", "sqlite", "rrf"):
+        anchor = prior[key][:1] if prior else []
+        out["near" if key == "hybrid" else "near_" + key] = choose(ranks[key], anchor)
+
+    hits = list(ranks["hybrid"])
+    first = hits[:1]
+    previous = list(prior["hybrid"][:1]) if prior else []
+    out["early"] = first + sorted(hits[1:])[:1]
+    out["local"] = choose(hits, first)
+    out["alternate"] = hits[::2] if previous and len(hits) == 3 else hits[:2]
+    agree = first == out["lexical_one"] == out["cosine_one"]
+    repeat = first == previous
+    out["agree"] = hits[:1] if agree else hits[:2]
+    out["repeat"] = hits[:1] if repeat else hits[:2]
+    out["suppress"] = hits[:1] if agree and repeat else hits[:2]
+    return out
+
+
+def thin(ids, sizes, hybrid, target):
+    """Drop second hits in digest order until the remaining words fit the target."""
+    if len(set(ids)) != len(ids) or len(ids) != len(hybrid):
+        raise ValueError("Expected one unique question ID per row")
+    rows = [list(row) for row in hybrid]
+    words = 0
+    for row, lengths in zip(rows, sizes, strict=True):
+        _check(row, len(lengths), 2)
+        if any(type(size) is not int or size <= 0 for size in lengths):
+            raise ValueError("Invalid window length")
+        words += sum(lengths[i] for i in row)
+    if target > words:
+        raise ValueError("Target exceeds available words")
+    eligible = (i for i, row in enumerate(rows) if len(row) == 2)
+    for i in sorted(eligible, key=lambda i: sha256(ids[i].encode()).digest()):
+        if words <= target:
+            break
+        words -= sizes[i][rows[i].pop()]
+    if words > target:
+        raise ValueError("Target requires dropping a first hit")
+    return rows
+
+
+if __name__ == "__main__":
+    ranks = {name: [3, 4, 0] for name in ENGINES}
+    prior = {name: [0] for name in ENGINES} | {"sqlite": [2], "rrf": []}
+    result = select(ranks, prior, 5)
+    assert result["near"] == result["early"] == result["near_lexical"] == [3, 0]
+    assert result["near_sqlite"] == result["near_rrf"] == result["local"] == [3, 4]
+    assert result["agree"] == [3] and result["suppress"] == [3, 4]
+    assert select(ranks, ranks, 5)["suppress"] == [3]
+    disagree = select(ranks | {"cosine": []}, ranks, 5)
+    assert disagree["repeat"] == [3] and disagree["suppress"] == [3, 4]
+    assert select(ranks, None, 5)["alternate"] == [3, 4]
+    assert select(ranks, prior, 5)["alternate"] == [3, 0]
+    assert select({name: [] for name in ENGINES}, None, 1)["near"] == []
+    rows = [[0, 1], [1, 0]]
+    assert thin(["a", "b"], [[100, 50], [100, 25]], rows, 275) == rows
+    assert thin(["a", "b"], [[100, 50], [100, 25]], rows, 225) == [[0, 1], [1]]
+    assert rows == [[0, 1], [1, 0]] and ranks["hybrid"] == [3, 4, 0]
