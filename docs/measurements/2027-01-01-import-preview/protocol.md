@@ -50,6 +50,15 @@ or p95 increase over 10% and 0.25 ms on small, 1 ms on medium and
 multibyte, or 5 ms on the near-limit control. Reject a peak RSS increase
 above 10% and 4 MiB. Report p99 descriptively. No saving in time is required.
 
+For latency, alternate AC and CA blocks. Use a fresh worker per arm
+and block. Check output outside each timed call. Compare the median of
+the eight block medians and the nearest-rank p95 of all samples per arm.
+Report the median paired relative change with a percentile interval
+over 10,000 resamples of whole paired blocks (seed 301). With 24 or 96
+calls per arm, nearest-rank p99 is the maximum. Compare total process
+peak RSS on like-for-like single-preview workers, separate from timing.
+Apply the gates per case, panel and CPU. One failure blocks acceptance.
+
 Use exact-cap and cap-plus-one controls with multibyte input, truncated
 UTF-8, malformed JSON, short reads and length changes. Require identical
 project and role counts, refusal before decoding oversized input, the
