@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -100,6 +101,49 @@ async def test_an_edited_turn_refuses_overwrite_and_preserves_original(gate_and_
         )
     )
     assert [m.content for m in found.memories] == ["the original wording"]
+
+
+async def test_split_turn_can_resume_but_cannot_shrink(gate_and_embedder, tmp_path, monkeypatch):
+    gate, embedder = gate_and_embedder
+    get = AsyncMock(wraps=gate.get)
+    monkeypatch.setattr(gate, "get", get)
+    prefix = "a" * 5995
+    path = _export(tmp_path / "c.json", [prefix])
+    await import_chatgpt(path, gate=gate, user_id="owner")
+    assert get.await_count == 1
+
+    _export(path, [prefix + "\n\nretiredmarker"])
+    get.reset_mock()
+    resumed = await import_chatgpt(path, gate=gate, user_id="owner")
+    assert resumed.skipped_turns == resumed.memories == 1
+    assert get.await_count == 2
+
+    conn = gate._store._conn
+    before = conn.serialize(), conn.total_changes, embedder.calls
+    _export(path, [prefix])
+    get.reset_mock()
+    with pytest.raises(EventIdentityConflict, match=r"^event identity conflict: content$"):
+        await import_chatgpt(path, gate=gate, user_id="owner")
+    assert get.await_count == 2
+    assert (conn.serialize(), conn.total_changes, embedder.calls) == before
+
+
+async def test_next_piece_from_another_conversation_is_unrelated(gate_and_embedder, tmp_path):
+    gate, _ = gate_and_embedder
+    path = _export(tmp_path / "c.json", ["first"])
+    await import_chatgpt(path, gate=gate, user_id="owner")
+    await gate.store(
+        Memory(
+            id=_memory_id("m0", 1),
+            user_id="owner",
+            project=ARCHIVE_PROJECT,
+            content="unrelated",
+            origin_kind=OriginKind.IMPORT,
+            session_id="chatgpt:elsewhere",
+        )
+    )
+    replay = await import_chatgpt(path, gate=gate, user_id="owner")
+    assert replay.skipped_turns == 1 and replay.memories == 0
 
 
 async def test_new_assistant_import_reports_assistant_author(gate_and_embedder, tmp_path):

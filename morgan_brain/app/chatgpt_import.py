@@ -395,14 +395,16 @@ class _ImportRun:
             return False
         role, source, text = turn
         self.unresolved += role == "user"
-        screened = False
-        for part, piece in enumerate(split_for_embedding(text)):
-            memory_id = _memory_id(str(message["id"]), part)
+        message_id = str(message["id"])
+        pieces = split_for_embedding(text)
+        exact_replay = True
+        for part, piece in enumerate(pieces):
+            memory_id = _memory_id(message_id, part)
             existing = await self.gate.get(memory_id, user_id=self.user_id)
-            if not screened and (existing is None or existing.content != piece):
+            if exact_replay and (existing is None or existing.content != piece):
                 # Whole source, not this piece: a token can cross a split boundary.
                 refuse_credentials(text)
-                screened = True
+                exact_replay = False
             candidate = Memory(
                 id=memory_id,
                 user_id=self.user_id,
@@ -429,6 +431,17 @@ class _ImportRun:
                 pending.append(candidate.id)
                 if self.stored % self.canary_every == 0:
                     await self.canary(pending)
+        if exact_replay:
+            # A shorter turn can match every supplied piece and still omit a stored suffix.
+            next_id = _memory_id(message_id, len(pieces))
+            following = await self.gate.get(next_id, user_id=self.user_id)
+            if (
+                following is not None
+                and following.project == project
+                and following.origin_kind is OriginKind.IMPORT
+                and following.session_id in ("", session_id)
+            ):
+                raise EventIdentityConflict(["content"])
         return True
 
     async def store_conversation(
