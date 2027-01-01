@@ -59,3 +59,15 @@ async def test_identifier_and_mixed_queries_preserve_keyword_results():
     assert partial["E"] == partial["A"]
     for result in await rank(rows, ["OPS-142", "OPS-142 甲乙"]):
         assert result["A"][0] == 1 and result["A"] == result["E"]
+
+
+async def test_explicit_name_as_markdown_heading_keeps_the_original_citation():
+    from morgan_brain.team_handbook import HandbookIndex, HandbookSource, _chunks
+    from tests.benchmarks.han_ranking import _Offline
+
+    source = HandbookSource(name="guide", checkout=".", commit="a" * 40, files=["Guide.md"])
+    body = "軟體發布流程說明"
+    for title, expected in (("", False), ("# 發布流程\n", True)):
+        chunks = tuple(_chunks(source, "Guide.md", title + body))
+        reply = await HandbookIndex(chunks, _Offline()).search("發布流程", 8, seconds=0)
+        assert reply["matches"] == ([chunks[0].payload()] if expected else [])
