@@ -21,6 +21,7 @@ make those private artifacts available to a fresh clone.
 
 | Record | Scope and result |
 | --- | --- |
+| [Grouping handbook citations on Doc2Dial](2027-01-01-doc2dial/README.md) | Promoting the first heading recovered six more multi-chunk replies and lost 24 single-chunk replies. Only 21 groups qualified in 1,949 development cases. |
 | [Recall cost and explicit revision controls](2026-12-31-recall-cost/README.md) | Independent replication and rejection decisions for scoped eligibility. Explicit edges tied simple parent exclusion on a synthetic control. |
 | [Git handbook retrieval comparison](2026-12-team-handbook-retrieval.md) | Synthetic BM25 and hybrid comparison with two pinned local models; includes per-query misses and false returns. |
 | [Public ArguAna handbook ranking](2026-12-team-handbook-public-arguana.md) | Controlled comparison on 96 real labelled queries and 496 candidates; not a leaderboard or production holdout. |
