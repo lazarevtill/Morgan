@@ -30,7 +30,6 @@ and a Unicode character straddling the 64 KiB read boundary. Generate no private
 Commit the product and all scoring scripts before measuring. Do not inspect confirmation
 outcomes unless both development runs pass.
 
-
 ## Capacity and allocation
 
 Reviewers should separate reserved address space, peak Python allocations and resident
