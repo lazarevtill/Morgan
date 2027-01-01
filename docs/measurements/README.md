@@ -77,6 +77,7 @@ make those private artifacts available to a fresh clone.
 | [Exact reads of facts with shared supports](2026-12-31-shared-support/README.md) | The 33.63% development saving did not repeat on smaller groups. An independent mixed control also failed. |
 | [Event replay at repeated local times](2027-01-01-event-identity/README.md) | Two 12-instant panels test alias validation, scoped retries and correction history across hour and half-hour transitions. |
 | [Process memory during fact recall](2026-12-31-process-footprint/README.md) | Peak resident memory fell 8.37% at 1,024 facts per project. No practical saving at 16 or 128 facts met the threshold. |
+| [Scoped keyword order](2027-01-01-fts-order/README.md) | A second sort key missed the speed threshold. Correlating eligibility hid a malformed parent list. |
 | [Temporal row lifetime](2026-12-31-temporal-rows/README.md) | Cursor iteration saved 11.64% of traced peak allocation and raised p95 latency 25.10%. Rejected on the mixed workload. |
 | [Temporal candidate filter](temporal-read-candidate-filter.md) | Bounded SQL candidate filtering with exact Python interval checks. |
 | [MCP fact recording order](2026-12-31-facts-order/README.md) | Mixed UTC offsets caused 12 of 25 held-out requests to lose expected records. Sorting by instant preserved all 25, including untouched timestamp strings. |
