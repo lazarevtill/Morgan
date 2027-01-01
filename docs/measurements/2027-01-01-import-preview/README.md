@@ -1,7 +1,9 @@
 # Import preview under an address-space limit
 
 Import maintainers can use these results to decide how to read exports for a count-only preview.
-**Revise the bounded reader.** It fixed all 48 failures in the original constrained trials.
+The [revised reader](../2027-01-01-preview-buffer/README.md) passed a separate experiment.
+The following decisions apply to the original revisions. **Revise the first bounded reader.**
+It fixed all 48 failures in the original constrained trials.
 A [further replay](#additional-replay-changed-the-decision) failed a latency limit.
 [A size hint](hint-result.md) missed its separate confirmation target. **Reject a splitter
 rewrite** on the separate time study.
