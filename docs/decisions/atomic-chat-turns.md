@@ -11,6 +11,17 @@ as a single-event store. A bounded turn operation writes exactly two new events,
 indexes, and two matching history rows under one existing transaction. It checks the captured
 generation and immutable source boundaries again under the lock before persistence.
 
+Before requesting an answer, chat checks the captured generation again. A committed
+forget in any project or a completed reembedding can make this turn impossible to save
+even when recall successfully retries. Chat then skips the answer request and requires
+an explicit retry. Strict chat finishes packing first, so evidence, budget and counter
+errors keep their original diagnoses. The model-free conflict reply needs no extra read.
+
+This check cannot retract embeddings or counts, cancel work already sent, or prevent
+maintenance between the check and dispatch. The locked write check still decides whether
+the turn commits. [Dispatch tests](../../tests/unit/app/test_chat_dispatch.py) exercise
+forget during recall and during the final strict count.
+
 An embedding, identity, index or history failure commits no part of the turn. A committed
 forget cancels the in-flight turn with the existing explicit retry error. A fresh call after
 forget remains possible. The model may already have generated an answer, but `ask` does not
