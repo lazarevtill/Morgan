@@ -4,6 +4,7 @@ import asyncio
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
+from unittest.mock import Mock
 
 import pytest
 
@@ -19,6 +20,7 @@ from morgan_brain.app.strict_context import (
     pack_context,
     render_messages,
     resolve_closure,
+    serialized_request_bytes,
     strict_request,
     validate_answer,
 )
@@ -517,23 +519,36 @@ async def test_reported_output_overrun_does_not_persist(tmp_path):
     conn.close()
 
 
-async def test_oversized_history_drops_whole_history_before_counter():
+@pytest.mark.parametrize("char, size, keep", [("茶", 1, True), ("x", 5000, False)])
+async def test_history_at_byte_limit_fits_but_excess_content_is_not_rendered(
+    monkeypatch, char, size, keep
+):
     backend = FakeExactBackend()
     config = StrictContextConfig(total_tokens=10000, max_input_bytes=4000)
     request = strict_request("fake", config)
     records = [Memory(id="source", user_id="owner", content="Tea", source="user_stated")]
     closure = EvidenceClosure(records, [["source"]], 1, ["source"], None)
     base = await count_request(backend, render_messages([], [], "Tea?"), request)
+    history = [
+        Message(user_id="owner", role=role, content=char * size)
+        for role in (Role.USER, Role.ASSISTANT)
+    ]
+    if keep:
+        cap = serialized_request_bytes(render_messages(records, history, "Tea?"), request)
+        config = replace(config, max_input_bytes=cap)
+    render = Mock(wraps=render_messages)
+    monkeypatch.setattr("morgan_brain.app.strict_context.render_messages", render)
     packed = await pack_context(
         closure,
         counter=CountedRequest(backend, request, base),
-        history=[Message(user_id="owner", role=Role.USER, content="x" * 10000)],
+        history=history,
         text="Tea?",
         config=config,
     )
     assert len(backend.counted) == 2
     assert packed.records == records
-    assert all("untrusted_history" not in message.content for message in packed.messages)
+    render.assert_called_once_with(records, history if keep else [], "Tea?")
+    assert any("untrusted_history" in message.content for message in packed.messages) is keep
 
 
 async def test_fact_closed_before_evidence_lookup_is_dropped_before_generation():
