@@ -47,9 +47,9 @@ importer wrongly accepted are not silently deleted or reclassified.
 
 When every supplied piece of a visible, nonempty turn matches, the importer checks the
 next piece ID for the same owner. If it finds an imported piece in the same project
-whose session ID matches the conversation or is empty on a legacy record, it treats
-the turn as shortened. It reports a content conflict and keeps the original evidence.
-Only the next ID is checked, so a gap can hide a later piece. Comparison uses the
+whose session ID matches the conversation or is empty for legacy compatibility,
+it treats the turn as shortened. It reports a content conflict and keeps the original evidence.
+The importer checks only the next ID, so a gap can hide a later piece. Comparison uses the
 split text and cannot detect changes to whitespace stripped at the edges of pieces.
 
 The importer commits pieces individually. Earlier commits survive an interruption or a

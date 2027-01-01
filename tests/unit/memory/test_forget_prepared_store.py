@@ -35,18 +35,29 @@ def gate(conn, embedder):
     )
 
 
-@pytest.mark.parametrize("expected", [None, 0])
+@pytest.mark.parametrize("expected", [None, 0, 1])
 async def test_store_reads_generation_once_per_snapshot(expected):
     conn = open_db(":memory:")
     try:
-        writer = gate(conn, FakeEmbedder(dim=4))
+        embedder = PausedEmbedder()
+        embedder.release.set()
+        writer = gate(conn, embedder)
         event = Memory(id="example", user_id="owner", content="synthetic source")
+        if expected == 1:
+            await writer.forget(user_id=event.user_id, project=event.project)
+            with pytest.raises(erasure.StoreInterruptedByForget):
+                await writer.store(event, expected_generation=0)
+            assert not embedder.entered.is_set()
+        generation = writer.capture_erasure_generation() if expected is not None else None
+        assert generation == expected
         statements = []
         conn.set_trace_callback(statements.append)
         # A fresh store checks preparation and write. Exact replay only prepares.
-        for reads in (2, 1):
+        for reads, embeds in ((2, True), (1, False)):
             statements.clear()
-            await writer.store(event, expected_generation=expected)
+            embedder.entered.clear()
+            await writer.store(event, expected_generation=generation)
+            assert embedder.entered.is_set() is embeds
             assert sum("from erasure_state" in sql.casefold() for sql in statements) == reads
     finally:
         conn.close()
