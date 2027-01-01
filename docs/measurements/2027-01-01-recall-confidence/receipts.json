@@ -1,0 +1,124 @@
+{
+  "python": "3.12.3",
+  "sqlite": "3.45.1",
+  "sqlite_vec": "0.1.9",
+  "mcp": "1.30.0",
+  "pydantic": "2.14.4",
+  "pydantic_core": "2.50.5",
+  "check_sha256": "e7c0a11893b2a5782218d678815a9a9ced5e716695e50491356f9239d4117192",
+  "check_commit": "090d6cf8ffcf870a6788ed695f74b371e9c20d60",
+  "control": "9226100f5596468749b3f58f12690eca59c704ae",
+  "candidate": "441e256540d06c1a9bea133bf9d5ca2469e45055",
+  "blocks": [
+    {
+      "split": "dev",
+      "compact": false,
+      "sdk": "1.30.0",
+      "queries": 4,
+      "zeros": 4,
+      "positives": 12,
+      "episodic": 4,
+      "normalized_sha256": "c44e0d5a426971322a644e6e0127e8da6e89d108e8e31cbaf91f3f05dd2a3c46",
+      "discovery_sha256": "750a5ccc1d2346a0b57b270e365dba98389c699a0168b917533b5cf115dcf4a9",
+      "cpus": [
+        4,
+        9
+      ],
+      "omissions": [
+        4,
+        0
+      ],
+      "recall_bytes": [
+        16616,
+        16796
+      ]
+    },
+    {
+      "split": "held",
+      "compact": false,
+      "sdk": "1.30.0",
+      "queries": 6,
+      "zeros": 5,
+      "positives": 13,
+      "episodic": 4,
+      "normalized_sha256": "110449f72f3101db5bd7d1c6218fad8085c5e3ad62516d2c04afeab1850e7d98",
+      "discovery_sha256": "750a5ccc1d2346a0b57b270e365dba98389c699a0168b917533b5cf115dcf4a9",
+      "cpus": [
+        4,
+        9
+      ],
+      "omissions": [
+        5,
+        0
+      ],
+      "recall_bytes": [
+        22085,
+        22310
+      ]
+    },
+    {
+      "split": "dev",
+      "compact": true,
+      "sdk": "1.30.0",
+      "queries": 4,
+      "zeros": 4,
+      "positives": 12,
+      "episodic": 4,
+      "normalized_sha256": "be7942e2c7f96c2b94c4a17d83e15135128d1c3bac0ea60df2b28b00664057bd",
+      "discovery_sha256": "750a5ccc1d2346a0b57b270e365dba98389c699a0168b917533b5cf115dcf4a9",
+      "cpus": [
+        4
+      ],
+      "omissions": [
+        4,
+        0
+      ],
+      "recall_bytes": [
+        14144,
+        14288
+      ]
+    },
+    {
+      "split": "held",
+      "compact": true,
+      "sdk": "1.30.0",
+      "queries": 6,
+      "zeros": 5,
+      "positives": 13,
+      "episodic": 4,
+      "normalized_sha256": "924b5eeeb3d5620fe6fdeac58bd05f7d181b557af259dcb2755cf3ab44151cfc",
+      "discovery_sha256": "750a5ccc1d2346a0b57b270e365dba98389c699a0168b917533b5cf115dcf4a9",
+      "cpus": [
+        4
+      ],
+      "omissions": [
+        5,
+        0
+      ],
+      "recall_bytes": [
+        19310,
+        19490
+      ]
+    }
+  ],
+  "compact_integration": {
+    "merge_order": [
+      "b5709419f027e7b9d1703b4859bd98c8b1a13af0",
+      "ab7a10b319ca3e6760e5cc8fec8109b8c01dcf99",
+      "441e256540d06c1a9bea133bf9d5ca2469e45055"
+    ],
+    "control_tree": "4a0d02470a210fac08de8c015ef975ee12faabc8",
+    "candidate_tree": "6659c1e56aa3f3a62230bb1a3a381c44f7fc5e9e"
+  },
+  "supplement": {
+    "sha256": "fff0c4eed8f1d5678cf21da6cace69398d0bafa7b28bf64ee42ea795f8d85085",
+    "normalized_sha256": "581919d1757298255e2775eb05eea6fa15a320d9e004f418bfe536bc605bf1ab",
+    "per_pass": {
+      "zero": 13,
+      "positive": 18,
+      "unset": 22,
+      "refusals": 4
+    },
+    "passes": 2
+  }
+}
