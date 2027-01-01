@@ -1,0 +1,254 @@
+"""Replay team recording times through in-process HTTP with assertions enabled."""
+
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+import platform
+import secrets
+import sqlite3
+import subprocess
+import tempfile
+from collections import Counter
+from datetime import UTC, datetime, timedelta, timezone
+from importlib.metadata import version
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+import structlog
+
+from morgan_brain import composition
+from morgan_brain.surfaces import team_memory
+
+US = timedelta(microseconds=1)
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class Clock(datetime):
+    tick = datetime(2025, 1, 1, tzinfo=UTC)
+
+    @classmethod
+    def now(cls, tz):
+        return cls.tick.astimezone(tz)
+
+
+def fixture(panel):
+    dev = panel == "dev"
+    start = datetime.fromisoformat("2024-02-29T23:55Z" if dev else "2025-12-31T23:56Z")
+    zone = timezone(timedelta(minutes=345 if dev else -210))
+    forks = [60_000_000, 60_000_001] if dev else [8_061_015, 59_999_998, 70_300_215]
+    plan = [(0, 4_000_000, []), (120, 59_999_999 if dev else 1, [0])]
+    plan.extend((240 + i * 100, delay, [1]) for i, delay in enumerate(forks))
+    plan.append((600, 0 if dev else 30_000_001, list(range(2, len(plan)))))
+    plan.extend((800, i * (1_500_000 if dev else 2_900_001), []) for i in range(20))
+    events = []
+    cutoffs = {start - US}
+    for index, (second, lag, parents) in enumerate(plan):
+        effective = start + timedelta(seconds=second)
+        recorded = effective + lag * US
+        term = "harbor" if second < 800 else "beacon"
+        events.append((f"{term} {panel} {index} café", effective, recorded, parents))
+        if term == "harbor":
+            cutoffs.update([effective, recorded - US, recorded])
+    probes = [("harbor", t, 5) for t in sorted(cutoffs)]
+    probes.extend(("beacon", events[-1][1] + delta, 20) for delta in (US, timedelta(minutes=2)))
+    return zone, events, probes
+
+
+def configuration(root):
+    config = root / "team.json"
+    agents, env = {}, {}
+    for name, space in [("alice", "alpha"), ("bob", "alpha"), ("other", "beta")]:
+        key = "MORGAN_TEAM_KEY_" + name.upper()
+        env[key] = secrets.token_urlsafe(32)
+        agents[name] = {"token_env": key, "grants": {space: ["read", "write"]}}
+    config.write_bytes(
+        encode(
+            {
+                "version": 1,
+                "agents": agents,
+                "spaces": ["alpha", "beta"],
+                "data_dir": str(root / "db"),
+            }
+        )
+    )
+
+    def client():
+        app = team_memory.build_team_app(team_memory.TeamMemory.from_file(config, env))
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://team")
+
+    async def post(http, method, payload, agent="alice", status=200):
+        auth = env["MORGAN_TEAM_KEY_" + agent.upper()]
+        response = await http.post(
+            "/v1/spaces/alpha/" + method, json=payload, headers={"Authorization": "Bearer " + auth}
+        )
+        assert response.status_code == status, (method, response.status_code)
+        assert response.headers["cache-control"] == "no-store"
+        result = response.json()
+        assert response.content == encode(result)
+        return result
+
+    return client, post
+
+
+async def study(root, panel):
+    zone, events, probes = fixture(panel)
+    client, post = configuration(root)
+    bodies, ids = [], []
+    async with client() as http:
+        for i, (text, effective, recorded, parents) in enumerate(events):
+            Clock.tick = recorded
+            body = {
+                "text": text,
+                "effective_at": effective.astimezone(zone).isoformat(),
+                "request_id": f"{panel}-{i}",
+                "revises": [ids[p] for p in parents],
+            }
+            agent = "bob" if i % 2 else "alice"
+            result = await post(http, "remember", body, agent, 201)
+            ids.append(result["memory_id"])
+            bodies.append((body, agent))
+    assert len(set(ids)) == len(events)
+    Clock.tick += timedelta(days=1)
+    # Replay on a fresh app must retain every original time.
+    async with client() as http:
+        for i, (body, agent) in enumerate(bodies):
+            replay = await post(http, "remember", body, agent, 201)
+            assert replay == {"space": "alpha", "memory_id": ids[i]}
+        denied = await post(
+            http, "recall", {"query": "harbor", "as_of": Clock.tick.isoformat()}, "other", 403
+        )
+        assert denied == {"error": "space_access_denied"}
+        traces = {key: [] for key in ("current", "exact", "bare", "observed")}
+        arms = {key: Counter() for key in ("observed", "late_only", "all", "follow_up")}
+        cases = []
+        for term, at, limit in [("harbor", None, 5), ("beacon", None, 20), *probes]:
+            query = {"query": term, "limit": limit}
+            if at is not None:
+                query["as_of"] = at.astimezone(zone).isoformat()
+            answer = await post(http, "recall", query)
+            rows = answer["memories"]
+            on = {
+                i
+                for i, (text, t, _, _) in enumerate(events)
+                if text.startswith(term) and t <= (at or Clock.tick)
+            }
+            active = on.difference(p for i in on for p in events[i][3])
+            order = [r["memory_id"] for r in rows]
+            assert len(order) == len(active) and set(order) == {ids[i] for i in active}
+            if at is None:
+                traces["current"].append(answer)
+                for row in rows:
+                    _, t, recorded, _ = events[ids.index(row["memory_id"])]
+                    assert ("recorded_at" in row) == (recorded - t > timedelta(minutes=1))
+                    if "recorded_at" in row:
+                        assert row["recorded_at"] == recorded.isoformat()
+                continue
+            refs, extra = [], 0
+            if rows:
+                exact = await post(http, "evidence", {"ids": order, "as_of": query["as_of"]})
+                assert exact["missing_ids"] == []
+                refs = exact["records"]
+                traces["exact"].append(exact)
+                extra = len(encode(exact))
+            bare, late, full, stamps = [], [], [], []
+            for row, ref in zip(rows, refs, strict=True):
+                i = ids.index(row["memory_id"])
+                text, t, recorded, parents = events[i]
+                assert ref["memory_id"] == ids[i] and ref["text"] == text
+                assert (
+                    ref["recorded_at"] == recorded.isoformat()
+                    and ref["effective_at"] == t.isoformat()
+                )
+                assert ref["revises"] == sorted(ids[p] for p in parents)
+                assert ref["agent"] == ("bob" if i % 2 else "alice")
+                assert all(ref[k] == value for k, value in row.items())
+                if term == "harbor" and len(active) > 1:
+                    assert row["revision_state"] == "conflicted"
+                    assert row["eligible_leaf_ids"] == sorted(order)
+                stamp = {"recorded_at": ref["recorded_at"]}
+                plain = {k: v for k, v in row.items() if k != "recorded_at"}
+                original = plain | stamp if recorded - t > timedelta(minutes=1) else plain
+                assert row in (original, plain | stamp)
+                assert len(encode(plain | stamp)) - len(encode(original)) <= 49
+                bare.append(plain)
+                late.append(original | stamp if recorded > at else original)
+                full.append(plain | stamp)
+                stamps.append(recorded > at)
+            traces["bare"].append([query, bare])
+            traces["observed"].append(answer)
+            for name, items in (
+                ("observed", rows),
+                ("late_only", late),
+                ("all", full),
+                ("follow_up", full),
+            ):
+                size = len(encode({"space": "alpha", "memories": items}))
+                captured = sum("recorded_at" in item for item in items)
+                if name == "follow_up":
+                    size = len(encode(answer)) + extra
+                if name == "observed":
+                    assert size == len(encode(answer))
+                arms[name].update(
+                    requests=1 + int(name == "follow_up" and bool(rows)),
+                    response_bytes=size,
+                    exact=captured,
+                    complete=int(captured > 0 and captured == len(rows)),
+                    late_exact=sum(
+                        flag and "recorded_at" in item
+                        for flag, item in zip(stamps, items, strict=True)
+                    ),
+                )
+            cases.append(
+                [
+                    query["as_of"],
+                    term,
+                    len(rows),
+                    sum(stamps),
+                    sum("recorded_at" in row for row in rows),
+                ]
+            )
+    return {
+        "events": len(ids),
+        "fixture": digest(encode([bodies, [e[2].isoformat() for e in events]])),
+        "probes": len(probes),
+        "hits": sum(c[2] for c in cases),
+        "late_hits": sum(c[3] for c in cases),
+        "cases": cases,
+        "arms": arms,
+        "hashes": {k: digest(encode(v)) for k, v in traces.items()},
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("panel", choices=("dev", "confirm"))
+    args = parser.parse_args()
+    if not __debug__:
+        raise RuntimeError("Assertions are required")
+    assert Path(composition.__file__).resolve().parent.parent == Path.cwd()
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.WARNING))
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        patch.object(composition, "datetime", Clock),
+        patch.object(team_memory, "datetime", Clock),
+    ):
+        report = asyncio.run(study(Path(tmp), args.panel))
+    report.update(
+        panel=args.panel,
+        driver=digest(Path(__file__).read_bytes()),
+        python=platform.python_version(),
+        sqlite=sqlite3.sqlite_version,
+        revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        versions={k: version(k) for k in ["httpx", "starlette", "sqlite-vec", "pydantic"]},
+    )
+    print(json.dumps(report, sort_keys=True, separators=(",", ":")))
