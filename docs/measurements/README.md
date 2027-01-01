@@ -34,6 +34,7 @@ make those private artifacts available to a fresh clone.
 | [Authenticated handbook requests](2026-12-31-handbook-requests/README.md) | The paired time saving of 18.15% missed the service gate. Morgan and SQLite both recovered 37 of 40 labelled sources at eight slots. |
 | [Why handbook postings stayed experimental](2026-12-31-handbook-postings/README.md) | The fastest index doubled retained memory on distinct terms. A compact alternative saved 14.39% and 15.64% against a 20% target. |
 | [Recency preference](2026-12-23-recency-preference.md) | Two bounded recency rules on the frozen probes and 72 conversations with two local models; not adopted. |
+| [Cost of revision annotations](2027-01-01-annotation-cost/README.md) | Two independent timings reject skipping annotations past the recall limit. Full record checks stay in place. |
 | [Team notes on LongMemEval-S](2026-12-22-team-notes-longmemeval.md) | 470 English questions through the note store: keywords alone against three local embedding models, and which survive a restart. |
 | [Keyword evidence on LongMemEval-S](2026-12-24-longmemeval-retrieval.md) | All 500 English questions through the handbook's keyword ranker, and 60 through the note store; finds evidence, does not judge answers. |
 | [Hindsight-inspired bounded retrieval](2026-12-29-hindsight-style-retrieval.md) | Frozen 32-case public ablation with equal allocated candidate slots and strict serialized context budget; graph proxy loses to hybrid; temporal parser inactive. |

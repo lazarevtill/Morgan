@@ -1,8 +1,10 @@
 # Cost of annotating events after the eighth hit
 
 Recall maintainers can use this result to decide whether to skip late revision annotations.
-**Reject the optimization.** Even counting every annotation, the upper estimate was below
-2.5% of recall time on each CPU, below the [20% threshold](protocol.md). No runtime change advanced.
+**Reject the optimization.** On the two original runs, even the upper estimates for all
+annotations stayed below 2.5% against a [20% threshold](protocol.md). One subsequent
+[replay](#a-replay-exceeded-the-overhead-limit) failed a timing check. We kept every
+record check and made no runtime change. See the [wave report](wave.md) for related results.
 
 | HYPOTHESIS | OWNER | BASELINE | CANDIDATE | DATASET | QUALITY DELTA | COST DELTA | SECURITY | INDEPENDENT REPRODUCTION | DECISION | EVIDENCE | NEXT STEP |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -54,6 +56,16 @@ We retained the long keyword p99 at 64 events.
 | 9 | 512 hybrid | 9456 / 6384 | 1.84 / 1.09 | 4.715 / 6.109 / 6.531 | 4.411 / 5.031 / 5.137 | 0.939 / 0.932 |
 | 9 | 4096 keyword | 3936 / 1920 | 0.39 / 0.15 | 11.911 / 15.391 / 22.568 | 11.167 / 13.031 / 13.379 | 0.934 / 0.926 |
 | 9 | 4096 hybrid | 10080 / 7008 | 0.42 / 0.25 | 24.456 / 30.480 / 34.921 | 23.169 / 26.131 / 28.815 | 0.936 / 0.914 |
+
+## A replay exceeded the overhead limit
+
+Performance reviewers should exclude the extra run on [CPU 4](replay-4.json) from speed
+estimates. While verifying the recipe, we observed a 1.152 ratio of median block p95s
+at 4,096 events with keyword retrieval. This exceeds 1.10 and invalidates that run.
+[CPU 9](replay-9.json) passed, with a 2.36% share for all annotations and 1.17% after eight.
+All four runs matched the same answer hashes. We kept both replays separate and stopped
+timing. The original screening decision stands. Reproducing timing within the overhead
+limit on every run remains an open problem.
 
 ## Replay and limits
 
