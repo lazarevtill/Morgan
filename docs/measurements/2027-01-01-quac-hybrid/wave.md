@@ -61,14 +61,15 @@ No conclusions follow about generated answers, service authorization or provider
 
 Researchers should use the cheapest comparison that can settle each open question.
 
-1. **Stop reading after enough eligible events.** [Current recall][fusion] loads all events
-   in the fused list before rechecking scope and revision leaves. Count surplus reads first.
-   Keep both rankings and test stopping after k eligible events. Require identical ordering, fact
-   reservations, lineage and failure behavior with missing, foreign and superseded rows.
-2. **Measure reference gaps.** The adapted AIPs yielded zero substantive hits in 57 lookups
+1. **Check invalid recall limits.** Compare negative counts on the SDK, CLI and MCP. Keep
+   existing zero and positive controls and reject any change to supported results or scopes.
+2. **Count unused output copies.** [Current recall][fusion] loads all events in the fused list.
+   Stopping reads early would also skip validation of trailing rows. Keep every scope and
+   revision check. Measure the share of time spent copying records outside the output limit.
+3. **Measure reference gaps.** The adapted AIPs yielded zero substantive hits in 57 lookups
    even at 20 slots. Freeze real reference questions with independently labeled passages,
    absent sources and dated corrections. Check scoped citations before adding retrieval cost.
-3. **Avoid duplicate language tests.** Reuse the [CLDR controls][cldr]. Defer broader changes
+4. **Avoid duplicate language tests.** Reuse the [CLDR controls][cldr]. Defer broader changes
    until natural queries, access rules and evidence budgets can be matched across systems.
 
 [prior]: https://github.com/lazarevtill/Morgan/blob/77f048ee745edd019ccb1b64c1bc40307aa543d3/docs/measurements/2027-01-01-turn-write/wave.md

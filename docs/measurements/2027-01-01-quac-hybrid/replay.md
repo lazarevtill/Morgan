@@ -92,7 +92,9 @@ and anchor combinations and 24 further cases including dialogue resets,
 unavailable anchors, changed future turns and invalid positions. Two initial
 expectations were corrected during fixture development. These additional
 checks were local. The three self-checks above accompany the report.
-No serving, permission or lifecycle behavior changed.
+The coordinator also ran the recipe with the same pinned dependencies
+supplied through `PYTHONPATH`. That third run matched the digest. No
+serving, permission or lifecycle behavior changed.
 
 [design]: https://github.com/lazarevtill/Morgan/commit/4334975320023d4fc75c39d3195432a0e4417956
 [driver]: https://github.com/lazarevtill/Morgan/commit/64e2338a381066cbe3ec9bcf93e310f739d2fd65
