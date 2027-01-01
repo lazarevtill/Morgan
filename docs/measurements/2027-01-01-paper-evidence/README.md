@@ -109,8 +109,11 @@ and inputs private. Set `QASPER_VALIDATION` to the file and `MINILM_MODEL` to th
 directory. Install the project dependencies, `psutil` and the pinned benchmark packages in
 an isolated environment. The reader and [driver](run.py.txt) verify the files before use.
 
-The MiniLM link at the measured revision points to the wrong repository. Its pinned revision
-and [recorded file hashes][identity] identify [paraphrase-MiniLM-L3-v2][model].
+The [frozen protocol][frozen] linked to the wrong MiniLM repository. The [publisher's
+metadata][metadata] for the recorded revision identifies [paraphrase-MiniLM-L3-v2][model].
+The ONNX SHA-256 and the tokenizer Git blob ID matched the local files. Both file
+hashes in the [driver](run.py.txt) agree with the [earlier configuration][identity].
+Only the repository link has been corrected in this copy of the protocol.
 Place `onnx/model_quint8_avx2.onnx` as `model.onnx` beside `tokenizer.json`.
 
 Start a fresh PowerShell session at the root of the clean [measured checkout][revision] with
@@ -157,3 +160,5 @@ verification only. The two development runs share one sample.
 [receipts]: https://github.com/lazarevtill/Morgan/tree/3cc9bca7e10c16da5fd94c8285ce4c2e0b5fde48/docs/measurements/2027-01-01-paper-evidence
 [identity]: ../2026-12-22-handbook-retrieval-tuning.json
 [model]: https://huggingface.co/sentence-transformers/paraphrase-MiniLM-L3-v2/tree/4ca70771034acceecb2e72475f72050fcdde4ddc
+[frozen]: https://github.com/lazarevtill/Morgan/blob/913e22a81ed122ace52a4cd8c4dcb185942f2458/docs/measurements/2027-01-01-paper-evidence/protocol.md
+[metadata]: https://huggingface.co/api/models/sentence-transformers/paraphrase-MiniLM-L3-v2/revision/4ca70771034acceecb2e72475f72050fcdde4ddc?blobs=true

@@ -119,5 +119,5 @@ can be promoted here.
 [fts]: ../../../morgan_brain/memory/store/fts.py
 [words]: ../../../morgan_brain/memory/knowledge/extract.py
 [prior]: https://github.com/lazarevtill/Morgan/blob/09a12e72a20a19061796f3f58d7e002c9272d73b/docs/measurements/2027-01-01-quac-hybrid/protocol.md
-[mini]: https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/4ca70771034acceecb2e72475f72050fcdde4ddc
+[mini]: https://huggingface.co/sentence-transformers/paraphrase-MiniLM-L3-v2/tree/4ca70771034acceecb2e72475f72050fcdde4ddc
 [pool]: ../../../examples/team-memory/onnx_eval_server.py
