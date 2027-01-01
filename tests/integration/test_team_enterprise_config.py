@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import secrets
@@ -16,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from statistics import median
 from time import perf_counter
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -80,6 +82,15 @@ def _expand(config: dict, env: dict[str, str]) -> list[str]:
 
 def _write(path: Path, configuration: dict) -> None:
     path.write_text(json.dumps(configuration), encoding="utf-8")
+
+
+def test_config_checks_for_trailing_data_after_a_short_read(tmp_path: Path) -> None:
+    with patch.object(Path, "open") as opened:
+        read = opened.return_value.__enter__.return_value.read
+        read.side_effect = [json.dumps(_baseline(tmp_path)).encode(), b"!", b""]
+        with pytest.raises(ValueError, match="Invalid team configuration"):
+            read_config(tmp_path / "team.json")
+        assert all(0 < call.args[0] <= io.DEFAULT_BUFFER_SIZE for call in read.call_args_list)
 
 
 async def _remember(api: httpx.AsyncClient, env: dict[str, str], text: str, **kwargs) -> str:
