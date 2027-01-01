@@ -69,7 +69,18 @@ async def score(index, file):
     number, fragment = file["id"], file["label"]["fragment"]
     gold = target(index, file)
     row = {"id": number, "split": gold is None, "file_bytes": file["size"]}
-    hits = {"empty": 0, "direct": 1}
+    # A reader with the pinned checkout can open the first matching section in file order.
+    direct = next(
+        (
+            i
+            for i, c in enumerate(index.chunks)
+            if int(c.path.split("/")[-2].partition("-")[0]) == number
+            and c.heading.strip().casefold() == fragment
+        ),
+        None,
+    )
+    row["direct_line"] = index.chunks[direct].first_line if direct is not None else None
+    hits = {"empty": 0, "direct": int(direct is not None and direct == gold)}
     for key, prefix in (("raw", "KEP-"), ("numeric", "")):
         query = f"{prefix}{number} #{fragment}"
         row[key] = result = await request(index, query, number, fragment, gold)
@@ -128,7 +139,10 @@ async def replay(manifest, index):
         "canonical_manifest_sha256": sha256(packed(manifest)).hexdigest(),
         "chunks": len(index.chunks),
         "indexed": len(files),
-        "unavailable": len(manifest["files"]) - len(files),
+        "unavailable": sum(
+            f["status"] not in ("indexed", "examined example") for f in manifest["files"]
+        ),
+        "examined": sum(f["status"] == "examined example" for f in manifest["files"]),
         "unlabelled": len(files) - len(rows),
         "split": sum(r["split"] for r in rows),
         "bytes": costs,
@@ -164,7 +178,8 @@ def check():
     split = tuple(Chunk("s", "c", path, "Goals", i, i, s) for i, s in enumerate(body.split(), 2))
     miss = asyncio.run(score(HandbookIndex(split, None), file))
     test.assertTrue(miss["split"])
-    test.assertEqual(sum(miss["hits"].values()), 1)
+    test.assertEqual(sum(miss["hits"].values()), 0)
+    test.assertEqual(row["hits"]["direct"], 1)
     with test.assertRaises(ValueError):
         target(HandbookIndex((a,), None), file)
 
