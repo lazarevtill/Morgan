@@ -1,0 +1,165 @@
+"""Run compare.py MAIN B DB_DIR SCREEN.json, or compare.py RECEIPT.json to rescore."""
+
+import asyncio
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+from hashlib import sha256
+from pathlib import Path
+
+import screen
+
+CANDIDATE = "e68bde987efaf2323d1df46a9eb676dc919143c0"
+ORDER = ("AB", "BA") * 6
+
+
+def raw():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+
+
+def clocks():
+    return {
+        "utc_ns": time.time_ns(),
+        "monotonic_ns": time.perf_counter_ns(),
+        "raw_ns": raw(),
+        "cpu_ns": time.process_time_ns(),
+    }
+
+
+def sample(directory):
+    import worker
+
+    worker.configure_logging(logging.WARNING)
+    bracket = []
+
+    def timer():
+        if len(bracket) % 2:
+            value = time.perf_counter_ns()
+            bracket.append(raw())
+            return value
+        bracket.append(raw())
+        return time.perf_counter_ns()
+
+    worker.perf_counter_ns = timer
+    before = clocks()
+    cells = asyncio.run(worker.run(directory, "A"))
+    after = clocks()
+    outer = [stop - start for start, stop in zip(bracket[::2], bracket[1::2], strict=True)]
+    assert len(outer) == 64 * len(cells)
+    for i, row in enumerate(cells.values()):
+        row["raw"] = outer[i * 64 : i * 64 + 64]
+    return {"start": before, "end": after, "cells": cells}
+
+
+def evaluate(records, cell, clock, indexes):
+    def calls(row, key):
+        times = row[key]["cells"][cell][clock]
+        return [times[i] for i in indexes]
+
+    data = screen.savings([(calls(row, "A"), calls(row, "B")) for row in records])
+    arms = data["arms"]
+    arms["B"] = arms.pop("O")
+    data.pop("enough")
+    data["veto"] = [
+        key
+        for key in ("median_total_ns", "median_p95_ns")
+        if 10 * arms["B"][key] > 11 * arms["A"][key]
+    ]
+    return data
+
+
+def score(report):
+    assert report["heads"] == {"A": screen.BASE, "B": CANDIDATE}
+    assert tuple(report["orders"]) == ORDER and len(report["cpu"]) == 1
+    manifest = json.loads((screen.HERE / "manifest.json").read_bytes())["35771"]
+    records = report["runs"]
+    for step, row in zip(ORDER, records, strict=True):
+        assert "".join(row) == step
+        for arm in step:
+            cells = row[arm]["cells"]
+            assert cells.keys() == screen.CASES.keys()
+            for label, cell in cells.items():
+                assert {k: v for k, v in cell.items() if k not in ("ns", "raw")} == report[
+                    "baseline"
+                ][label]
+                for clock in ("ns", "raw"):
+                    assert len(cell[clock]) == 64 and all(
+                        type(t) is int and t > 0 for t in cell[clock]
+                    )
+    results, failures = {}, {}
+    for clock in ("ns", "raw"):
+        failed, scores = [], {}
+        for cell in screen.CASES:
+            scores[cell] = {}
+            kinds = [q["kind"] for q in manifest[cell]["counts"]] * 4
+            for group in ("mix", "common", "miss"):
+                indexes = [i for i, k in enumerate(kinds) if group in ("mix", k)]
+                stat = evaluate(records, cell, clock, indexes)
+                missed = stat["saving"] < 0.20 or stat["wins"] < 10 or stat["ci"][0] <= 0
+                if cell != "all" and group == "mix" and missed:
+                    failed.append(cell + "/target")
+                failed.extend(f"{cell}/{group}/{v}" for v in stat["veto"])
+                scores[cell][group] = stat
+        failures[clock], results[clock] = failed, scores
+    decision = "pass"
+    if failures["ns"] or failures["raw"]:
+        decision = "reject" if set(failures["ns"]) & set(failures["raw"]) else "defer"
+    return {"results": results, "failures": failures, "decision": decision}
+
+
+def run(a, b, directory, source):
+    roots = {"A": a, "B": b}
+    heads = {key: screen.sr.revision(folder) for key, folder in roots.items()}
+    assert heads == {"A": screen.BASE, "B": CANDIDATE}
+    previous = json.loads(source.read_bytes())
+    cpu = sorted(os.sched_getaffinity(0))
+    assert cpu == previous["cpu"] and previous["setup"]["compatible"] == {"B": True, "C": False}
+    assert screen.score(previous) == previous["score"] and previous["score"]["proceed"]
+    baseline = {
+        key: {k: v for k, v in row.items() if k != "ns"}
+        for key, row in previous["runs"][0]["A"].items()
+    }
+
+    def observe(path):
+        data = json.loads(
+            subprocess.check_output(  # noqa: S603 - exact local driver
+                [sys.executable, "-B", Path(__file__).resolve(), "--worker", directory],
+                cwd=path,
+                env={**os.environ, "PYTHONPATH": str(path)},
+            )
+        )
+        assert data["cells"].keys() == baseline.keys()
+        for label, cell in data["cells"].items():
+            assert {k: v for k, v in cell.items() if k not in ("ns", "raw")} == baseline[label]
+        return data
+
+    runs = [{arm: observe(roots[arm]) for arm in order} for order in ORDER]
+    assert heads == {key: screen.sr.revision(folder) for key, folder in roots.items()}
+    return {
+        "heads": heads,
+        "cpu": cpu,
+        "source_sha256": sha256(source.read_bytes()).hexdigest(),
+        "baseline": baseline,
+        "orders": ORDER,
+        "runs": runs,
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    if len(sys.argv) == 2:
+        saved = json.loads(Path(sys.argv[1]).read_bytes())
+        assert score(saved) == saved["score"]
+        print(saved["score"]["decision"], saved["score"]["failures"])
+    else:
+        assert len(os.sched_getaffinity(0)) == 1
+        if sys.argv[1] == "--worker":
+            result = sample(Path(sys.argv[2]))
+        else:
+            result = run(*(Path(v).resolve() for v in sys.argv[1:]))
+            result["score"] = score(result)
+        print(json.dumps(result, separators=(",", ":")))

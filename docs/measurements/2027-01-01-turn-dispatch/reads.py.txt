@@ -1,0 +1,264 @@
+"""Offline two-connection control for reads.md. Run with -B -P and PYTHONPATH=$PWD."""
+
+import asyncio
+import hashlib
+import json
+import random
+import sys
+from contextlib import closing
+from datetime import UTC, datetime
+from itertools import product
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from structlog.testing import capture_logs
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory import snapshot
+from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import Memory, MemoryQuery
+
+PANELS = {"dev": (44291, [0, 1, 2, 5]), "confirmation": (81217, [0, 1, 2, 7])}
+SCOPES = {
+    "selected": ("reader", "harbor"),
+    "sibling": ("reader", "ridge"),
+    "other_owner": ("peer", "harbor"),
+    "empty": ("reader", "vacant"),
+}
+WORDS = {
+    "en": ("copper", "silver", "anchor", "beacon", "signal", "bridge"),
+    "ru": ("медь", "серебро", "якорь", "маяк", "сигнал", "мост"),
+}
+DIM = 16
+
+
+def clock():
+    return datetime(2027, 1, 1, tzinfo=UTC)
+
+
+def fixtures(panel):
+    seed, counts = PANELS[panel]
+    rng = random.Random(seed)
+    schedule = [*product(counts, WORDS, SCOPES), (0, "en", "keyword"), (0, "ru", "write")]
+    for index, (n, lang, scope) in enumerate(schedule):
+        a, b, c = rng.sample(WORDS[lang], 3)
+        text = f"{a} {b}"
+        # Exact text ranks ahead of the longer second match in both indexes.
+        rows = [
+            (f"{seed}-{index}-{i}", key, content)
+            for i, (key, content) in zip(
+                rng.sample(range(1000), 4),
+                [
+                    ("selected", text),
+                    ("selected", f"{text} {c}"),
+                    ("sibling", text),
+                    ("other_owner", text),
+                ],
+                strict=True,
+            )
+        ]
+        wanted = [] if scope == "selected" and n else rows[:2]
+        rng.shuffle(rows)
+        yield {"n": n, "lang": lang, "scope": scope, "text": text, "rows": rows, "wanted": wanted}
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def manifest():
+    return {
+        "driver_sha256_lf": digest(Path(__file__).read_text(encoding="utf-8")),
+        "embedder": "FakeEmbedder",
+        "dim": DIM,
+        "top_k": 8,
+        "clock": clock().isoformat(),
+        "scopes": SCOPES,
+        "controls": ["keyword", "write"],
+        "panels": {
+            name: {
+                "seed": seed,
+                "counts": counts,
+                "fixtures_sha256": digest(encode(list(fixtures(name)))),
+            }
+            for name, (seed, counts) in PANELS.items()
+        },
+    }
+
+
+def event(row):
+    identity, key, content = row
+    owner, project = SCOPES[key]
+    return Memory(
+        id=identity,
+        user_id=owner,
+        project=project,
+        content=content,
+        source="user_stated",
+        author_id=owner,
+        origin_kind="remember",
+        created_at=clock(),
+    )
+
+
+class Recorder(FakeEmbedder):
+    def __init__(self, conn):
+        super().__init__(dim=DIM)
+        self.conn = conn
+        self.calls = []
+        self.hook = None
+        self.limit = None
+
+    async def embed(self, text):
+        assert self.limit is None or len(self.calls) < self.limit, "Unexpected extra embedding"
+        self.calls.append(text)
+        vector = await super().embed(text)
+        assert not self.conn.in_transaction
+        if self.hook:
+            await self.hook(len(self.calls))
+        return vector
+
+
+def stack(conn):
+    embedder = Recorder(conn)
+    module = build_memory_module(conn, embedder=embedder, dim=DIM, clock=clock)
+    return MemoryGate(module), embedder
+
+
+async def read(gate, embedder, case, expected_calls):
+    owner, project = SCOPES["selected"]
+    keyword = case["scope"] == "keyword"
+    query = MemoryQuery(
+        user_id=owner, project=project, text=case["text"], keyword_only=keyword, top_k=8
+    )
+    embedder.limit = expected_calls
+    with capture_logs() as logs:
+        result = await gate.recall(query)
+    assert not embedder.conn.in_transaction
+    assert embedder.calls == [query.text] * expected_calls
+    assert [(m.id, m.user_id, m.project, m.content, m.author_id) for m in result.memories] == [
+        (identity, owner, project, content, owner) for identity, _, content in case["wanted"]
+    ]
+    reason = "keyword_only" if keyword else "no_floor"
+    assert result.reason == (reason if case["wanted"] else "empty")
+    assert result.abstained == (not case["wanted"])
+    done = [entry for entry in logs if entry["event"] == "recall.done"]
+    assert len(done) == 1 and query.text not in encode(done)
+    assert done[0]["query_language"] == case["lang"] and done[0]["reason"] == result.reason
+    assert done[0]["embed_outcome"] == (None if keyword else "ok")
+    return {
+        "calls": len(embedder.calls),
+        "logs": len(done),
+        "reason": result.reason,
+        "ids": [m.id for m in result.memories],
+    }
+
+
+async def run_case(root, case):
+    path = str(root / "reads.db")
+    n, scope = case["n"], case["scope"]
+    erased = []
+    with closing(open_db(path)) as reader, closing(open_db(path)) as writer:
+        gate, probe = stack(reader)
+        controller, writes = stack(writer)
+        for row in case["rows"]:
+            await controller.store(event(row))
+        writes.calls.clear()
+        start = gate.capture_erasure_generation()
+
+        async def maintain(call):
+            if scope == "write" and call == 1:
+                await controller.store(event(("new", "sibling", case["text"])))
+            if call <= n:
+                owner, project = SCOPES[scope]
+                version = controller.data_version()
+                snapshot.take(path, into=root, reason="forget", clock=clock)
+                report = await controller.forget(
+                    user_id=owner, project=project, unchanged_since=version
+                )
+                erased.append(report.memories)
+                assert gate.capture_erasure_generation() == start + call
+                expected = sum(key == scope for _, key, _ in case["rows"]) if call == 1 else 0
+                assert report.memories == expected
+
+        probe.hook = maintain
+        scheduled = await read(gate, probe, case, 0 if scope == "keyword" else n + 1)
+        assert len(erased) == n and not writer.in_transaction
+        assert len(writes.calls) == int(scope == "write")
+    with closing(open_db(path)) as reopened:
+        fresh, probe = stack(reopened)
+        assert fresh.capture_erasure_generation() == start + n
+        for identity, key, _ in case["rows"]:
+            stored = await fresh.get(identity, user_id=SCOPES[key][0])
+            assert (stored is None) == bool(n and scope == key)
+        if scope == "write":
+            stored = await fresh.get("new", user_id=SCOPES["sibling"][0])
+            assert stored is not None and stored.project == SCOPES["sibling"][1]
+        repeated = await read(fresh, probe, case, int(scope != "keyword"))
+        assert repeated["ids"] == scheduled["ids"] and repeated["reason"] == scheduled["reason"]
+    return {
+        "n": n,
+        "lang": case["lang"],
+        "scope": scope,
+        **scheduled,
+        "erased_rows_by_commit": erased,
+        "reopened_calls": repeated["calls"],
+        "reopened_logs": repeated["logs"],
+        "writer_calls": len(writes.calls),
+    }
+
+
+def cap_model(counts, cap):
+    return {
+        "completed": sum(n < cap for n in counts),
+        "query_calls": sum(min(n + 1, cap) for n in counts),
+        "commits": sum(min(n, cap) for n in counts),
+    }
+
+
+async def run(panel):
+    frozen = Path(__file__).with_name("reads-manifest.json").read_text(encoding="utf-8")
+    assert encode(json.loads(frozen)) == encode(manifest()), (
+        "Driver or workload differs from frozen inputs"
+    )
+    rows, controls = [], []
+    for case in fixtures(panel):
+        with TemporaryDirectory() as directory:
+            row = await run_case(Path(directory), case)
+            (rows if row["scope"] in SCOPES else controls).append(row)
+    assert len(rows) == 32 and len(controls) == 2
+    counts = [row["n"] for row in rows]
+    erased = [size for row in rows for size in row["erased_rows_by_commit"]]
+    return {
+        "panel": panel,
+        "manifest_sha256_lf": digest(frozen),
+        "cases": rows,
+        "controls": controls,
+        "observed_excluding_controls": {
+            "reopened": len(rows),
+            "logs": sum(row["logs"] + row["reopened_logs"] for row in rows),
+            "completed": len(rows),
+            "query_calls": sum(row["calls"] for row in rows),
+            "reopened_calls": sum(row["reopened_calls"] for row in rows),
+            "empty": sum(row["reason"] == "empty" for row in rows),
+            "commits": len(erased),
+            "nonempty_commits": sum(size > 0 for size in erased),
+            "memories_erased": sum(erased),
+        },
+        "modeled_caps_excluding_controls_and_reopens": {c: cap_model(counts, c) for c in (1, 2, 3)},
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 2 or sys.argv[1] not in (*PANELS, "--manifest"):
+        sys.exit("Use unoptimized Python with --manifest, dev or confirmation")
+    if sys.argv[1] == "--manifest":
+        print(json.dumps(manifest(), indent=2, sort_keys=True))
+    else:
+        print(encode(asyncio.run(run(sys.argv[1]))))

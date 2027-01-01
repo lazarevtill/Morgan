@@ -105,6 +105,25 @@ async def _ready(child: asyncio.subprocess.Process, session: ModelSession) -> No
     raise ProbeFailure("startup_deadline")
 
 
+async def _finish_guardian(pending: asyncio.Task[asyncio.subprocess.Process]) -> None:
+    """Join launch and shutdown before cancellation can release the workspace."""
+
+    async def reap() -> None:
+        child = await pending
+        await _shutdown(child, 5)
+
+    cleanup = asyncio.create_task(reap())
+    cancelled = None
+    while not cleanup.done():
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    cleanup.result()  # Surface a launch or shutdown failure that raced with cancellation.
+    if cancelled is not None:
+        raise cancelled
+
+
 @asynccontextmanager
 async def managed_model(
     workspace: NoteWorkspace, config: ModelCycle
@@ -126,15 +145,12 @@ async def managed_model(
                     stderr=asyncio.subprocess.DEVNULL,
                 )
             )
-            child = None
             try:
                 child = await asyncio.shield(pending)
                 await _ready(child, session)
                 yield session
             finally:
-                if child is None:
-                    child = await pending
-                await asyncio.shield(_shutdown(child, 5))
+                await _finish_guardian(pending)
 
 
 def _validate_note(note: str) -> None:

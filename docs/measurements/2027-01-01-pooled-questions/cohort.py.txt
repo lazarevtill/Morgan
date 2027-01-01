@@ -1,0 +1,265 @@
+"""Pin a source-disjoint 2Wiki question sample. Keep all text and support labels local."""
+
+import json
+import sys
+from collections import Counter
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from tests.benchmarks.title_cohort import FILES, MUSIQUE, SQUAD, _admitted, digest, tokens
+
+SEED = 51719
+TYPES = ("inference", "bridge_comparison", "comparison", "compositional")
+COLUMNS = ["_id", "type", "question", "context", "supporting_facts"]
+PINS = {
+    "2wiki": (30056098, "c0d8b60b9026b728fb07ad74c5252a0f188f6942e8ba5c02df4dfa369502ea8d"),
+    "hotpot": (171722, "3a1fb6a277a808d8ccb8fd536e8d87f51a49e75588aefa0b7addd5ef93558b58"),
+    "quac": (8929167, "09e622916280ba04c9352acb1bc5bbe80f11a2598f6f34e934c51d9e6570f378"),
+    "doc2dial": (6221970, "94499fa5259f69018d2458cb948552e7a05f424711a95a562bb9e816a515dc23"),
+    "musique": (30439728, FILES[MUSIQUE]),
+    "squad": (4370528, FILES[SQUAD]),
+}
+DIALOGUE = "9b4118e345af47451c84e8e27c1dba2844fcaafeacb059380b4ac8fbb9b62a16"
+
+
+def check(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def pinned(name, path):
+    size, expected = PINS[name]
+    with Path(path).open("rb") as stream:
+        raw = stream.read(size + 1)
+    check(len(raw) == size and sha256(raw).hexdigest() == expected, f"Unexpected {name} bytes")
+    return raw
+
+
+def questions(name, data):
+    if name == "hotpot":
+        for item in json.loads(data)["queries"]:
+            yield item["question"]
+    elif name in ("squad", "quac"):
+        for article in json.loads(data)["data"]:
+            for paragraph in article["paragraphs"]:
+                for item in paragraph["qas"]:
+                    yield item["question"]
+    elif name == "doc2dial":
+        with ZipFile(BytesIO(data)) as archive:
+            raw = archive.read("doc2dial_dial_validation.json")
+        check(sha256(raw).hexdigest() == DIALOGUE, "Unexpected dialogue JSON")
+        for group in json.loads(raw)["dial_data"].values():
+            for chats in group.values():
+                for chat in chats:
+                    for turn in chat["turns"]:
+                        if turn["role"] == "user":
+                            yield turn["utterance"]
+    elif name == "musique":
+        for line in BytesIO(data):
+            item = json.loads(line)
+            yield item["question"]
+            for part in item["question_decomposition"]:
+                yield part["question"]
+    else:
+        raise ValueError("Unknown protected workload")
+
+
+def records(raw):
+    check(pa.__version__ == "24.0.0", "Use PyArrow 24.0.0")
+    source = pq.ParquetFile(pa.BufferReader(raw))
+    check(source.metadata.num_rows == 12576, "Unexpected 2Wiki count")
+    seen = set()
+    for batch in source.iter_batches(batch_size=64, columns=COLUMNS, use_threads=False):
+        check(sorted(batch.schema.names) == sorted(COLUMNS), "Unexpected column selection")
+        for row in batch.to_pylist():
+            qid = row["_id"]
+            check(isinstance(qid, str) and qid and qid not in seen, "Invalid or duplicate ID")
+            seen.add(qid)
+            check(
+                isinstance(row["type"], str) and isinstance(row["question"], str), "Invalid field"
+            )
+            kind = row["type"].replace("-", "_").replace(" ", "_")
+            check(kind in TYPES, "Unknown type")
+            for key in ("context", "supporting_facts"):
+                if isinstance(row[key], str):
+                    row[key] = json.loads(row[key])
+                check(isinstance(row[key], list), "Expected list")
+                for pair in row[key]:
+                    check(
+                        isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str),
+                        "Invalid pair",
+                    )
+            yield kind, row
+    check(len(seen) == source.metadata.num_rows, "Missing rows")
+
+
+def keys(row):
+    yield "question", tokens(row["text"])
+    for title, body in row["passages"]:
+        yield "title", tokens(title)
+        yield "body", tokens(body)
+
+
+def screen(kind, row, protected):
+    reasons = set()
+    text = row["question"]
+    if not _admitted(text):
+        reasons.add("question_screen")
+    if len(row["context"]) != 10:
+        reasons.add("context_count")
+    passages = []
+    for title, lines in row["context"]:
+        check(
+            isinstance(lines, list) and all(isinstance(s, str) for s in lines), "Invalid sentences"
+        )
+        body = " ".join(s.strip() for s in lines)
+        passages.append((title, body))
+        if not _admitted(title + "\n" + body):
+            reasons.add("passage_screen")
+
+    gold = set()
+    for title, index in row["supporting_facts"]:
+        check(type(index) is int, "Invalid support index")
+        matches = [i for i, (name, _) in enumerate(passages) if name == title]
+        if len(matches) == 1:
+            i = matches[0]
+            lines = row["context"][i][1]
+            if 0 <= index < len(lines) and lines[index].strip():
+                gold.add(passages[i])
+                continue
+        reasons.add("unresolved_support")
+    if len(gold) != (4 if kind == "bridge_comparison" else 2):
+        reasons.add("support_count")
+    item = {"id": row["_id"], "type": kind, "text": text, "passages": passages, "gold": gold}
+    normalized = set()
+    for field, value in keys(item):
+        if not value:
+            reasons.add("empty_" + field)
+        elif field == "question":
+            reasons.update(
+                "protected_" + name for name, known in protected.items() if value in known
+            )
+        normalized.add((field, digest(value)))
+    return item, normalized, reasons
+
+
+def assign(rows, dispositions, reasons):
+    # Pop once per inspected row. Only an accepted row binds its keys.
+    projects = {n: [] for n in range(96)}
+    owner = {}
+    for i in range(16):
+        if i == len(TYPES):
+            rest = [row for bucket in rows.values() for row in bucket]
+            rows = {"open": sorted(rest, key=lambda r: r[0], reverse=True)}
+        bucket = rows[TYPES[i] if i < len(TYPES) else "open"]
+        for n in sorted(projects, key=lambda p: digest([SEED, "project", i, p])):
+            while bucket:
+                _, row, normalized = bucket.pop()
+                kind = row["type"]
+                clashes = {
+                    "shared_" + f
+                    for f, k in normalized
+                    if (f, k) in owner and (f == "question" or owner[f, k] != n)
+                }
+                if clashes:
+                    reasons[kind].update(clashes)
+                    dispositions[kind]["conflict"] += 1
+                    continue
+                for key in normalized:
+                    owner[key] = n
+                projects[n].append(row)
+                dispositions[kind]["development" if n % 3 == 0 else "confirmation"] += 1
+                break
+            else:
+                return projects, [i, n]
+    return projects, None
+
+
+def summarize(projects, numbers):
+    membership, sources = [], []
+    counts = Counter()
+    for n in numbers:
+        selected = projects[n]
+        bank = list(dict.fromkeys(p for row in selected for p in row["passages"]))
+        counts.update(row["type"] for row in selected)
+        membership.append([n, [row["id"] for row in selected]])
+        sources.append([n, bank])
+    return {
+        "projects": list(numbers),
+        "counts": dict(counts),
+        "questions": [len(ids) for _, ids in membership],
+        "records": [len(bank) for _, bank in sources],
+        "duplicate_passages": 10 * counts.total() - sum(len(bank) for _, bank in sources),
+        "membership_sha256": digest(membership),
+        "sources_sha256": digest(sources),
+    }
+
+
+def load(paths):
+    """Return public aggregate counts and private rows. Stop when eligible is false."""
+    inputs = dict(zip(PINS, paths, strict=True))
+    protected = {}
+    previous = {}
+    for name in ("squad", "musique", "doc2dial", "quac", "hotpot"):
+        keys_seen = Counter(tokens(q) for q in questions(name, pinned(name, inputs[name])))
+        protected[name] = set(keys_seen) - {()}
+        previous[name] = [keys_seen.total(), len(protected[name])]
+    dispositions = {k: Counter() for k in TYPES}
+    reasons = {k: Counter() for k in TYPES}
+    rows = {k: [] for k in TYPES}
+    counts = Counter()
+    for kind, row in records(pinned("2wiki", inputs["2wiki"])):
+        counts[kind] += 1
+        item, normalized, flags = screen(kind, row, protected)
+        if flags:
+            dispositions[kind]["excluded"] += 1
+            reasons[kind].update(flags)
+        else:
+            rows[kind].append((digest([SEED, "row", item["id"]]), item, normalized))
+    for bucket in rows.values():
+        bucket.sort(key=lambda r: r[0], reverse=True)
+    projects, shortage = assign(rows, dispositions, reasons)
+    for kind, count in counts.items():
+        dispositions[kind]["unused"] = count - dispositions[kind].total()
+        check(dispositions[kind]["unused"] >= 0, "Double counted rows")
+
+    seen, shared = {}, Counter()
+    for n, selected in projects.items():
+        for row in selected:
+            check(row["gold"] <= set(row["passages"]), "Unbound evidence")
+            for field, value in keys(row):
+                key = field, digest(value)
+                if key in seen and (field == "question" or seen[key] != n):
+                    shared[field] += 1
+                seen[key] = n
+    splits = {
+        "development": summarize(projects, range(0, 96, 3)),
+        "confirmation": summarize(projects, [n for n in projects if n % 3]),
+    }
+    enough = all(size >= 80 for split in splits.values() for size in split["records"])
+    return {
+        "seed": SEED,
+        "pins": PINS,
+        "dialogue_sha256": DIALOGUE,
+        "protected_total_and_unique": previous,
+        "total": counts.total(),
+        "by_type": counts,
+        "dispositions": dispositions,
+        "overlapping_reasons": reasons,
+        "first_unfilled_round_project": shortage,
+        "repeated_questions_or_shared_sources": dict(shared),
+        "splits": splits,
+        "eligible": shortage is None and enough and not shared,
+    }, projects
+
+
+if __name__ == "__main__":
+    report, _ = load(sys.argv[1:])
+    sys.stdout.buffer.write(
+        json.dumps(report, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    )

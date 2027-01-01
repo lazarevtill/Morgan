@@ -319,7 +319,9 @@ class LlamaStrictBackend:
                 or not isinstance(message, dict)
                 or message.get("role") != "assistant"
                 or not isinstance(message.get("content"), str)
-                or message.get("tool_calls")
+                or message.get("tool_calls") not in (None, [])
+                or message.get("function_call") is not None
+                or message.get("refusal") not in (None, "")
             ):
                 raise StrictBackendUnavailable(
                     "Generation was truncated or used unsupported tools/content"

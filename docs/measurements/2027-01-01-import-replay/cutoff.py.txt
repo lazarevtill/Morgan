@@ -1,0 +1,59 @@
+"""Localize clock-related symptoms at explicit cutoffs without changing the clock."""
+
+import asyncio
+import json
+import runpy
+from contextlib import closing
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import morgan_brain
+from morgan_brain.composition import build_memory_module
+from morgan_brain.daily_brief import prepare_brief
+from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+
+
+async def observe(db):
+    fixtures = runpy.run_path("tests/integration/test_daily_brief.py")
+    gate = MemoryGate(build_memory_module(db, embedder=FakeEmbedder(dim=4), dim=4))
+    first = fixtures["CUTOFF"]
+    renewal = first + timedelta(seconds=4)
+    original = fixtures["memory"]("first")
+    original.created_at = first
+    revised = fixtures["memory"]("renewed", due="2026-11-07")
+    revised.created_at = renewal
+    revised.revises_event_ids = [original.id]
+    await gate.store(original)
+    await gate.store(revised)
+    request = replace(fixtures["request"](["first"]), follow_revisions=True)
+    previous = db.total_changes
+    result = []
+    for micros, expected in [
+        (-1, "future-dated"),
+        (0, "first"),
+        (4000000, "renewed"),
+        (4000000 - 2469573, "first"),
+        (4000001, "renewed"),
+    ]:
+        try:
+            draft = await prepare_brief(gate, request, as_of=first + timedelta(microseconds=micros))
+        except ValueError as exc:
+            assert str(exc) == "selected commitment is future-dated"
+            observed = "future-dated"
+        else:
+            observed = dict(draft.resolved_ids)["first"]
+        assert observed == expected and db.total_changes == previous
+        result.append([micros, observed])
+    return result
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    assert Path(morgan_brain.__file__).resolve().parents[1] == Path.cwd()
+    with TemporaryDirectory() as tmp, closing(open_db(str(Path(tmp) / "trial.db"))) as conn:
+        print(json.dumps(asyncio.run(observe(conn))))

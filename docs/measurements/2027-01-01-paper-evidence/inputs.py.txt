@@ -1,0 +1,311 @@
+"""QASPER validation admission. Only aggregate counts and hashes leave the reader."""
+
+import json
+import sys
+from collections import Counter, defaultdict
+from hashlib import sha256
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from tests.benchmarks.title_cohort import _admitted
+
+VALIDATION = "089781b91c337d348dd9e8b57cc8adc100ed2d9cab84a6127402bcccf1559222"
+FIELDS = {
+    "id",
+    "title",
+    "abstract",
+    "full_text.section_name",
+    "full_text.paragraphs",
+    "qas.question_id",
+    "qas.question",
+    "qas.answers.annotation_id",
+    "qas.answers.answer.unanswerable",
+    "qas.answers.answer.yes_no",
+    "qas.answers.answer.evidence",
+}
+
+
+def _require(ok):
+    if not ok:
+        raise ValueError("Unexpected QASPER validation input")
+
+
+def _records(path):
+    _require(pa.__version__ == "24.0.0")
+    with Path(path).open("rb") as source:
+        data = source.read(4749128)
+    _require(len(data) == 4749127 and sha256(data).hexdigest() == VALIDATION)
+    table = pq.ParquetFile(pa.BufferReader(data))
+    _require(table.metadata.num_rows == 281)
+    # Project individual leaves below the repeated structs, excluding all worker metadata.
+    paths = [table.schema.column(i).path for i in range(len(table.schema))]
+    leaves = {p.replace(".list.item", "").replace(".list.element", ""): p for p in paths}
+    columns = [leaves[field] for field in sorted(FIELDS)]
+    for batch in table.iter_batches(batch_size=8, columns=columns, use_threads=False):
+        yield from batch.to_pylist()
+
+
+def _digest(value):
+    return sha256(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def _fold(text):
+    return " ".join(text.casefold().split())
+
+
+def _clean(text):
+    return text.replace("\n", " ").strip()
+
+
+def _text(value):
+    _require(value is None or isinstance(value, str))
+    return "" if value is None else value
+
+
+def _pairs(columns, *keys):
+    values = [columns[k] for k in keys]
+    _require(all(isinstance(v, list) for v in values))
+    return zip(*values, strict=True)
+
+
+def _sections(full_text, counts):
+    passages = []
+    flags = set()
+    for heading, paragraphs in _pairs(full_text, "section_name", "paragraphs"):
+        heading = _text(heading)
+        if heading.strip() and not _admitted(heading):
+            flags.add("heading")
+        _require(isinstance(paragraphs, list))
+        for body in paragraphs:
+            _require(isinstance(body, str))
+            if not body.strip():
+                counts["blank_paragraphs"] += 1
+                continue
+            if not _admitted(body):
+                flags.add("body")
+            passages.append([heading, body])
+    if not passages:
+        flags.add("empty")
+    return passages, flags
+
+
+def _lookup(passages):
+    original, cleaned = defaultdict(list), defaultdict(list)
+    for number, (_, body) in enumerate(passages):
+        original[body].append(number)
+        cleaned[_clean(body)].append(number)
+    return original, cleaned
+
+
+def _reference(answer, lookup, items):
+    unknown = answer["unanswerable"]
+    _require(type(unknown) is bool)
+    if unknown:
+        return "unanswerable", []
+    evidence, negative = answer["evidence"], answer["yes_no"] is False
+    _require(answer["yes_no"] is None or type(answer["yes_no"]) is bool)
+    _require(isinstance(evidence, list) and all(isinstance(s, str) for s in evidence))
+    if not evidence:
+        return ("uncited_no" if negative else "uncited_other"), []
+    original, cleaned = lookup
+    selected = set()
+    flags = set()
+    floats = 0
+    for text in evidence:
+        if "FLOAT SELECTED" in text:
+            floats += 1
+            items["float"] += 1
+        elif not text.strip():
+            items["blank"] += 1
+            flags.add("blank")
+        else:
+            hits = original.get(text) or cleaned.get(_clean(text), [])
+            if len(hits) != 1:
+                reason = "ambiguous" if hits else "unmatched"
+                items[reason] += 1
+                flags.add(reason)
+                continue
+            items["original" if text in original else "cleaned"] += 1
+            if hits[0] in selected:
+                items["repeated_selections"] += 1
+            selected.add(hits[0])
+    if floats:
+        return ("figures_only" if floats == len(evidence) else "mixed_figures"), []
+    if flags:
+        return "+".join(sorted(flags)), []
+    return ("valid_no" if negative else "valid_other"), sorted(selected)
+
+
+def _duplicates(counts):
+    return sum(n - 1 for n in counts.values())
+
+
+def _cross_document(groups):
+    shared = [counter for counter in groups.values() if len(counter) > 1]
+    return {"groups": len(shared), "rows": sum(c.total() for c in shared)}
+
+
+def _collect(records):
+    papers, questions, bodies = Counter(), Counter(), Counter()
+    triples, generic = defaultdict(Counter), defaultdict(Counter)
+    totals, paper_flags, question_flags = Counter(), Counter(), Counter()
+    annotations, selections, dispositions = Counter(), Counter(), Counter()
+    documents, labels = [], []
+    for row in records:
+        pid = row["id"]
+        _require(isinstance(pid, str) and pid.strip())
+        papers[pid] += 1
+        title, abstract = _text(row["title"]), _text(row["abstract"])
+        passages, flags = _sections(row["full_text"], totals)
+        for name, value in (("title", title), ("abstract", abstract)):
+            if value.strip() and not _admitted(value):
+                flags.add(name)
+        if passages:
+            bodies[_digest([_fold(body) for _, body in passages])] += 1
+        totals["nonblank_paragraphs"] += len(passages)
+        lookup = _lookup(passages)
+        paper_flags["+".join(sorted(flags)) or "passed"] += 1
+        accepted = []
+        positive = 0
+        for qid, query, answers in _pairs(row["qas"], "question_id", "question", "answers"):
+            _require(isinstance(qid, str) and qid.strip() and isinstance(query, str))
+            questions[qid] += 1
+            triples[_digest([_fold(title), _fold(abstract), _fold(query)])][pid] += 1
+            if query.strip():
+                generic[_digest(_fold(query))][pid] += 1
+            refs = []
+            types = set()
+            for _, annotation in _pairs(answers, "annotation_id", "answer"):
+                kind, ref = _reference(annotation, lookup, selections)
+                annotations[kind] += 1
+                types.add(kind)
+                if ref:
+                    refs.append(ref)
+            if not types:
+                totals["no_annotations"] += 1
+            if refs and "unanswerable" in types:
+                totals["disagreements"] += 1
+            if refs:
+                totals["all_positive_questions"] += 1
+            reason = "blank" if not query.strip() else "passed" if _admitted(query) else "filtered"
+            question_flags[reason] += 1
+            if flags or reason != "passed":
+                dispositions["filtered_paper" if flags else reason] += 1
+                continue
+            accepted.append([qid, query])
+            labels.append([pid, qid, refs])
+            positive += bool(refs)
+            dispositions["eligible" if refs else "without_reference"] += 1
+            if refs and "unanswerable" in types:
+                totals["admitted_disagreements"] += 1
+            totals["admitted_references"] += len(refs)
+            totals["repeated_references"] += len(refs) - len({tuple(r) for r in refs})
+        if accepted:
+            documents.append([pid, title, abstract, passages, accepted])
+            totals["contributing_papers"] += positive > 0
+            totals["admitted_paragraphs"] += len(passages)
+        elif not flags:
+            totals["passed_without_questions"] += 1
+    totals.update(
+        papers=papers.total(),
+        questions=questions.total(),
+        annotations=annotations.total(),
+        admitted_papers=len(documents),
+        admitted_questions=len(labels),
+        eligible_questions=dispositions["eligible"],
+    )
+    _require(totals["papers"] == paper_flags.total())
+    _require(totals["questions"] == dispositions.total() == question_flags.total())
+    _require(len(labels) == dispositions["eligible"] + dispositions["without_reference"])
+    duplicates = {
+        "paper_ids": _duplicates(papers),
+        "question_ids": _duplicates(questions),
+        "paper_bodies": _duplicates(bodies),
+        "full_inputs": _cross_document(triples),
+        "generic_questions": _cross_document(generic),
+    }
+    stops = {
+        "paper_ids": duplicates["paper_ids"] > 0,
+        "question_ids": duplicates["question_ids"] > 0,
+        "paper_bodies": duplicates["paper_bodies"] > 0,
+        "full_inputs": duplicates["full_inputs"]["groups"] > 0,
+        "paper_minimum": totals["contributing_papers"] < 100,
+        "question_minimum": totals["eligible_questions"] < 300,
+    }
+    report = {
+        "eligible": not any(stops.values()),
+        "stops": stops,
+        "duplicates": duplicates,
+        "counts": totals,
+        "papers": paper_flags,
+        "questions": question_flags,
+        "dispositions": dispositions,
+        "annotations": annotations,
+        "selections": selections,
+        "documents_sha256": _digest(documents),
+        "labels_sha256": _digest(labels),
+    }
+    return report, documents, labels
+
+
+def load(path):
+    """Return the report and two private ordered arrays. Check eligibility before use."""
+    report, documents, labels = _collect(_records(path))
+    _require(report["counts"]["papers"] == 281 and report["counts"]["questions"] == 1005)
+    report["validation_sha256"] = VALIDATION
+    return report, documents, labels
+
+
+def _self_check():
+    content = ["first", "first\n", "", "second\nline", "same", "same"]
+    sections = {"section_name": [None], "paragraphs": [content]}
+    paragraphs, flags = _sections(sections, Counter())
+    assert not flags and len(paragraphs) == 5
+    lookup = _lookup(paragraphs)
+    items = Counter()
+
+    def annotation(*evidence):
+        return {"evidence": list(evidence), "unanswerable": False, "yes_no": False}
+
+    def ref(*evidence):
+        return _reference(annotation(*evidence), lookup, items)
+
+    assert ref("second line", "first", "second\nline") == ("valid_no", [0, 2])
+    assert items["repeated_selections"] == 1 and items["cleaned"] == 1
+    assert ref("first ") == ("ambiguous", [])
+    assert ref("same") == ("ambiguous", [])
+    assert ref("first", "none") == ("unmatched", [])
+    assert ref("first", " ") == ("blank", [])
+    assert ref() == ("uncited_no", [])
+    assert ref("FLOAT SELECTED") == ("figures_only", [])
+    assert ref("first", "FLOAT SELECTED") == ("mixed_figures", [])
+    yes = annotation("first")
+    no = dict(yes, unanswerable=True)
+    qas = {
+        "question_id": ["example"],
+        "question": ["Which?"],
+        "answers": [{"annotation_id": ["a", "b", "c"], "answer": [yes, no, yes]}],
+    }
+    row = {"id": "paper", "title": None, "abstract": None, "full_text": sections, "qas": qas}
+    report, docs, labels = _collect([row, dict(row, id="other")])
+    assert labels[0] == ["paper", "example", [[0], [0]]] and docs[0][3] == paragraphs
+    assert report["counts"]["admitted_disagreements"] == 2 and not report["eligible"]
+    assert report["stops"]["full_inputs"] and report["stops"]["paper_bodies"]
+    assert report["stops"]["question_ids"] and not report["stops"]["paper_ids"]
+    try:
+        _collect([dict(row, qas=dict(qas, answers=[]))])
+    except ValueError:
+        return
+    raise AssertionError("Misaligned columns accepted")
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 2:
+        raise SystemExit("Run unoptimized Python with one validation file")
+    _self_check()
+    result, _, _ = load(sys.argv[1])
+    sys.stdout.buffer.write(
+        json.dumps(result, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    )

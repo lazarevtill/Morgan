@@ -1,0 +1,66 @@
+[
+  {
+    "branch": "research/pooled-handbook",
+    "bytes": 33031,
+    "commit": "e0ac7fcddbacb1fd6b622e520a61db0a5e2f9ce3",
+    "name": "pooled-4.json",
+    "path": "docs/measurements/2027-01-01-pooled-handbook/dev-4.json",
+    "sha256": "a55bbb27dc9cb29e800d3d29ef478aac297a13ef7c24c2a4b51cf4998ee5945c"
+  },
+  {
+    "branch": "research/pooled-handbook",
+    "bytes": 33022,
+    "commit": "e0ac7fcddbacb1fd6b622e520a61db0a5e2f9ce3",
+    "name": "pooled-9.json",
+    "path": "docs/measurements/2027-01-01-pooled-handbook/dev-9.json",
+    "sha256": "bd7dfab4880029629c3f28a3e2e810586881f9536c996f3ec8c676d93e19d46d"
+  },
+  {
+    "branch": "research/history-wire",
+    "bytes": 10373,
+    "commit": "b3c5068af1c760b0920e88e4aa462058356fbb83",
+    "name": "history-4.json",
+    "path": "docs/measurements/2027-01-01-history-wire/dev-4-score.json",
+    "sha256": "ffb34cd76cef1ba7c997f4071ac36dd7c3f52c1048d826746cf061de0c6b5942"
+  },
+  {
+    "branch": "research/history-wire",
+    "bytes": 10188,
+    "commit": "b3c5068af1c760b0920e88e4aa462058356fbb83",
+    "name": "history-9.json",
+    "path": "docs/measurements/2027-01-01-history-wire/dev-9-score.json",
+    "sha256": "23295faaf9803dcbb6a7244214d9813a1d96c743248769fadec3f1112c454173"
+  },
+  {
+    "branch": "research/stage-cost",
+    "bytes": 9336,
+    "commit": "6240a63dc7f77ed663a49b2ccc0d9c46be781d74",
+    "name": "stage-4.json",
+    "path": "docs/measurements/2027-01-01-stage-cost/dev-4-score.json",
+    "sha256": "4b9554c0a077d9ae94ca3c42e2392025d470ee31f70182654752bcb273c0ac42"
+  },
+  {
+    "branch": "research/stage-cost",
+    "bytes": 9424,
+    "commit": "6240a63dc7f77ed663a49b2ccc0d9c46be781d74",
+    "name": "stage-9.json",
+    "path": "docs/measurements/2027-01-01-stage-cost/dev-9-score.json",
+    "sha256": "839ce4b991041deec63db83b845aa4c0b57a5e7e803549dbe3f6c0fac539d357"
+  },
+  {
+    "branch": "research/stage-restart",
+    "bytes": 1460,
+    "commit": "a68eab9f4a8fe9ca1a39fde2aa701c81f1a61aa3",
+    "name": "idle-4.json",
+    "path": "docs/measurements/2027-01-01-stage-restart/repeat-4.json",
+    "sha256": "63b9b99c56499b9ef4051d90379e98065036c03ffed590c3e85b8dfda30686cb"
+  },
+  {
+    "branch": "research/stage-restart",
+    "bytes": 1443,
+    "commit": "a68eab9f4a8fe9ca1a39fde2aa701c81f1a61aa3",
+    "name": "idle-9.json",
+    "path": "docs/measurements/2027-01-01-stage-restart/repeat-9.json",
+    "sha256": "612cf72a82be71166de9e832959c1bd8e2746ee10c2f2bbcf5c15c658b12a0c4"
+  }
+]

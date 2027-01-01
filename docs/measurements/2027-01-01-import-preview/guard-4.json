@@ -1,0 +1,1 @@
+{"cli": 11, "descriptors": 14, "first_requests": {"empty_hint": 65536, "exact": 65553, "fifo": 65536, "growth": 65553, "huge": 65536, "invalid": 65553, "over_cap": 65536, "over_hint": 65536, "overflow": 65553, "short": 65553, "shrink": 8388608, "truncated": 65553, "unavailable": 65536, "utf8": 65553}, "passed": true, "streams": 8}

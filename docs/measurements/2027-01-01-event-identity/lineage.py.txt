@@ -1,0 +1,108 @@
+"""Check a correction and its cited facts before and after reopening a local database."""
+
+import asyncio
+import hashlib
+import json
+import tempfile
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import structlog
+
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import MemoryQuery, TemporalFact
+from tests.unit.memory.test_event_revisions import CountingEmbedder, build, event
+
+FIRST = datetime(2024, 11, 3, 5, 30, tzinfo=UTC)
+SECOND = datetime(2024, 11, 3, 6, 30, tzinfo=UTC)
+RECORDED = datetime(2024, 11, 4, tzinfo=UTC)
+TICK = timedelta(microseconds=1)
+SCOPE = {"user_id": "owner", "project": "personal"}
+FOREIGN = ["C", "D", "H", "I"]
+
+
+async def seed(gate):
+    wall = datetime(2024, 11, 3, 1, 30, tzinfo=ZoneInfo("America/New_York"))
+    for identity, fact, local, instant, scope in [
+        ("C", "H", FIRST, FIRST, SCOPE | {"user_id": "peer"}),
+        ("D", "I", FIRST, FIRST, SCOPE | {"project": "work"}),
+        ("A", "F", wall, FIRST, SCOPE),
+        ("B", "G", wall.replace(fold=1), SECOND, SCOPE),
+    ]:
+        assert local.astimezone(UTC) == instant
+        record = event(identity, at=local, parents=["A"] if identity == "B" else [])
+        await gate.store(record.model_copy(update=scope))
+        version = TemporalFact(
+            **scope,
+            id=fact,
+            subject="synthetic",
+            predicate="release",
+            object=identity,
+            valid_from=local,
+            support_event_ids=[identity],
+        )
+        await gate.upsert_fact(version, now=instant)
+
+
+async def observe(gate, at, event_id, fact_id):
+    query = MemoryQuery(**SCOPE, text="synthetic", effective_at=at, keyword_only=True)
+    hits = (await gate.recall(query)).memories
+    facts = await gate.current_facts(**SCOPE, effective_at=at)
+    assert [m.id for m in hits] == ([fact_id, event_id] if event_id else [])
+    assert [f.id for f in facts] == ([fact_id] if fact_id else [])
+    result = await gate.evidence(**SCOPE, evidence_ids=list("ABFG") + FOREIGN, effective_at=at)
+    assert result.missing_ids == FOREIGN
+    assert [r.id for r in result.records] == list("ABFG")
+    a, b, f, g = result.records
+    assert all(hit in result.records for hit in hits)
+    assert (a.revises_event_ids, b.revises_event_ids) == ([], ["A"])
+    assert (f.valid_to, g.valid_to, f.superseded_by, g.superseded_by) == (SECOND, None, "G", None)
+    for root, version, instant in [(a, f, FIRST), (b, g, SECOND)]:
+        assert root.revision_root_id == "A"
+        assert root.eligible_leaf_ids == ([event_id] if event_id else [])
+        assert root.revision_state == ("active" if root.id == event_id else "inactive")
+        assert root.recorded_at == RECORDED and version.recorded_at == instant
+        assert root.author_id == "person:owner" and root.source.value == "user_stated"
+        assert root.created_at == version.valid_from == instant
+        assert version.support_event_ids == [root.id]
+        assert version.support_state == ("current" if version.id == fact_id else "inactive_support")
+    rows = result.records + hits + facts
+    assert all((r.user_id, r.project) == ("owner", "personal") for r in rows)
+    return [r.model_dump(mode="json") for r in rows]
+
+
+async def inspect(path, fresh):
+    with closing(open_db(str(path))) as conn:
+        counter = CountingEmbedder()
+        gate = build(conn, at=RECORDED, embedder=counter)
+        if fresh:
+            await seed(gate)
+        before = conn.serialize(), conn.total_changes, counter.calls
+        assert await gate.store(event("A", at=FIRST)) == "A"
+        assert await gate.store(event("B", at=SECOND, parents=["A"])) == "B"
+        assert before == (conn.serialize(), conn.total_changes, counter.calls)
+        assert counter.calls == (4 if fresh else 0)
+        stamps = conn.execute("SELECT created_at FROM memories WHERE id IN ('A','B') ORDER BY id")
+        assert [r[0] for r in stamps] == ["2024-11-03T01:30:00-04:00", "2024-11-03T01:30:00-05:00"]
+        cases = [
+            (FIRST - TICK, None, None),
+            (FIRST, "A", "F"),
+            (SECOND - TICK, "A", "F"),
+            (SECOND, "B", "G"),
+        ]
+        return [await observe(gate, *case) for case in cases]
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
+    with tempfile.TemporaryDirectory() as folder:
+        db = Path(folder) / "fold.db"
+        panel = asyncio.run(inspect(db, True))
+        assert asyncio.run(inspect(db, False)) == panel
+    digest = hashlib.sha256(json.dumps(panel, sort_keys=True).encode()).hexdigest()
+    receipt = {"cutoffs": len(panel), "reopened": True, "retries": 4, "retry_embeddings": 0}
+    print(json.dumps(receipt | {"sha256": digest}, sort_keys=True))

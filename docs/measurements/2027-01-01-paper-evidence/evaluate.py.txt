@@ -1,0 +1,203 @@
+"""Score whole references once all predictions have been made. No text leaves the caller."""
+
+import hashlib
+import json
+import math
+from collections import Counter
+
+import numpy as np
+
+ARMS = sorted(
+    [
+        "empty",
+        "source",
+        "sqlite",
+        "heading1",
+        "heading2",
+        "morgan",
+        "content",
+        "no_title",
+        "subtract",
+        "rare",
+        "novel",
+        "dense",
+        "rrf",
+        "hybrid",
+    ]
+)
+TARGET = "novel"
+LIMIT = 4096
+K = 5
+
+
+def dump(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def package(rows, order):
+    out = []
+    size = 2
+    for i in order:
+        added = len(rows[i]) + bool(out)
+        if size + added <= LIMIT:
+            out.append(i)
+            size += added
+            if len(out) == K:
+                break
+    wire = b"[" + b",".join(rows[i] for i in out) + b"]"
+    assert len(wire) == size <= LIMIT
+    return out, wire
+
+
+def scores(out, refs):
+    result = []
+    for ref in refs:
+        ranks = [j for j, i in enumerate(out, 1) if i in ref]
+        hit = len(ranks)
+        discounted = sum(1 / math.log2(1 + j) for j in ranks)
+        ideal = sum(1 / math.log2(1 + j) for j in range(1, min(len(ref), K) + 1))
+        result.append(
+            (
+                int(hit == len(ref)),
+                hit / len(ref),
+                1 / ranks[0] if hit else 0,
+                discounted / ideal,
+                2 * hit / (len(out) + len(ref)),
+            )
+        )
+    return tuple(map(max, zip(*result, strict=True)))
+
+
+def uncertainty(clusters, others):
+    data = np.array(clusters, dtype=np.int64)
+    rng = np.random.default_rng(91073)
+    samples = rng.integers(len(data), size=(10000, len(data)))
+    differences = []
+    for indices in np.split(samples, 100):
+        draws = data[indices].sum(axis=1)
+        best = draws[:, others].max(axis=1)
+        differences.extend((draws[:, ARMS.index(TARGET)] - best) / draws[:, -1])
+    return np.percentile(differences, [2.5, 97.5]).tolist()
+
+
+def evaluate(docs, labels, predictions, tokens):
+    clusters = []
+    oracle = multi = positive = pos = 0
+    sums = {key: Counter() for key in ARMS}
+    moves = Counter()
+    ordered = hashlib.sha256()
+    packed = hashlib.sha256()
+    for doc, ranked in zip(docs, predictions, strict=True):
+        paper, _, _, passages, questions = doc
+        rows = [dump([i, t]) for i, (_, t) in enumerate(passages)]
+        hits = [0] * (len(ARMS) + 1)
+        for (qid, _), orders in zip(questions, ranked, strict=True):
+            pid, lid, refs = labels[pos]
+            pos += 1
+            assert (paper, qid) == (pid, lid) and set(orders) == set(ARMS)
+            is_multi = bool(refs) and min(map(len, refs)) > 1
+            if refs:
+                positive += 1
+                hits[-1] += 1
+                multi += is_multi
+                oracle += any(package(rows, ref)[0] == ref for ref in refs)
+            picked = {}
+            outcomes = {}
+            cache = {}
+            for j, key in enumerate(ARMS):
+                ids = orders[key]
+                assert len(ids) == len(set(ids)) <= 20 and all(
+                    type(i) is int and 0 <= i < len(rows) for i in ids
+                )
+                out, wire = package(rows, ids)
+                if wire not in cache:
+                    cache[wire] = tokens(wire.decode())
+                picked[key] = out
+                ordered.update(dump(ids))
+                packed.update(dump(out))
+                s = sums[key]
+                s["tokens"] += cache[wire]
+                s["bytes"] += len(wire)
+                s["paragraphs"] += len(out)
+                s["empty"] += not out
+                if refs:
+                    complete, recall, rr, ndcg, f1 = scores(out, refs)
+                    hits[j] += complete
+                    s["complete"] += complete
+                    s["multi_complete" if is_multi else "single_complete"] += complete
+                    s["recall"] += recall
+                    s["rr"] += rr
+                    s["ndcg"] += ndcg
+                    s["f1"] += f1
+                    outcomes[key] = complete
+            for key in ("content", "morgan"):
+                moves["order_vs_" + key] += orders[TARGET] != orders[key]
+                moves["delivery_vs_" + key] += picked[TARGET] != picked[key]
+            moves["fusion_order"] += orders["rrf"] != orders["hybrid"]
+            moves["fusion_delivery"] += picked["rrf"] != picked["hybrid"]
+            if refs:
+                for k in ARMS:
+                    if outcomes[TARGET] != outcomes[k]:
+                        sums[k]["candidate_gains" if outcomes[TARGET] else "candidate_losses"] += 1
+        if hits[-1]:
+            clusters.append(hits)
+    assert pos == len(labels) == 653 and positive == 517 and multi == 102 and len(clusters) == 181
+    others = [j for j, name in enumerate(ARMS) if name != TARGET]
+    lo, hi = uncertainty(clusters, others)
+    strongest = min(
+        (k for k in ARMS if k != TARGET), key=lambda k: (-sums[k]["complete"], sums[k]["tokens"], k)
+    )
+    a, b = sums[strongest], sums[TARGET]
+    tests = {
+        "coverage": 100 * (b["complete"] - a["complete"]) >= 5 * positive,
+        "lower_bound": lo > 0,
+        "recall": (b["recall"] - a["recall"]) / positive >= -0.02,
+        "multi": 100 * (b["multi_complete"] - a["multi_complete"]) >= -2 * multi,
+        "single": 100 * (b["single_complete"] - a["single_complete"]) >= -2 * (positive - multi),
+        "tokens": 10 * b["tokens"] <= 11 * a["tokens"],
+    }
+    for s in sums.values():
+        assert (
+            s["complete"] <= oracle and s["multi_complete"] + s["single_complete"] == s["complete"]
+        )
+        assert s["complete"] + s["candidate_gains"] - s["candidate_losses"] == b["complete"]
+        for metric in ("recall", "rr", "ndcg", "f1"):
+            s[metric] = s[metric] / positive
+        for metric in ("tokens", "bytes", "paragraphs"):
+            s[metric] = s[metric] / pos
+    return {
+        "arms": sums,
+        "moves": moves,
+        "orders": ordered.hexdigest(),
+        "delivery": packed.hexdigest(),
+        "scored": positive,
+        "queries": pos,
+        "sites": len(clusters),
+        "multi": multi,
+        "feasible": oracle,
+        "strongest": strongest,
+        "delta": (b["complete"] - a["complete"]) / positive,
+        "interval": [lo, hi],
+        "gates": tests,
+        "passed": all(tests.values()),
+    }
+
+
+def check():
+    assert scores([1, 3], [[1, 2], [3, 4]]) == (0, 0.5, 1, 1 / (1 + 1 / math.log2(3)), 0.5)
+    assert scores([1, 3], [[3, 1], [4]]) == (1, 1, 1, 1, 1)
+    assert scores([], [[1]]) == (0, 0, 0, 0, 0)
+    rows = [dump([0, "x" * (LIMIT - 8)]), dump([1, "ü\n"])]
+    assert len(rows[0]) == LIMIT - 2
+    assert package(rows, [0, 1]) == ([0], b"[" + rows[0] + b"]")
+    assert package([rows[0] + b" ", rows[1]], [0, 1]) == ([1], b"[" + rows[1] + b"]")
+    assert package([b"{}"] * 6, range(6))[0] == list(range(5))
+    other = [i for i, k in enumerate(ARMS) if k != TARGET]
+    example = [int(k == TARGET) for k in ARMS] + [1]
+    assert uncertainty([example], other) == [1, 1]
+    opposite = [1 - v for v in example[:-1]] + [1]
+    assert uncertainty([opposite], other) == [-1, -1]
+
+
+if __name__ == "__main__":
+    check()

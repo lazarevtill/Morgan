@@ -1,0 +1,111 @@
+"""Read-only plan checks for the frozen, synthetic owner fixture."""
+
+import json
+from hashlib import sha256
+from itertools import zip_longest
+from struct import pack
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from morgan_brain.memory.store.fts import FtsIndex
+from morgan_brain.memory.store.tables import ProjectColumn
+
+DEPTHS = (1, 8, 16, 40)
+SUFFIX = " ORDER BY rank LIMIT ?"
+
+
+def capture(conn, text, project, candidates):
+    """Observe the actual SELECT without constructing an index or committing."""
+    proxy = Mock(wraps=conn)
+    index = SimpleNamespace(_conn=proxy, _scopes=ProjectColumn(conn, "fts_memories"))
+    ids = FtsIndex.search(
+        index, text, user_id="owner", project=project, top_k=16, candidates=candidates
+    )
+    proxy.execute.assert_called_once()
+    sql, params = proxy.execute.call_args.args
+    assert sql.startswith("SELECT memory_id FROM fts_memories ") and sql.endswith(SUFFIX)
+    assert params[-1] == 16
+    return sql.removesuffix(SUFFIX), params[:-1], ids
+
+
+def plan(conn, sql, args):
+    """Keep outer score and filter instructions. FTS5's internal sort is opaque."""
+    eqp = [r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, args)]
+    steps = []
+    for pc, op, _, p2, _, p4, _, _ in conn.execute("EXPLAIN " + sql, args):
+        if op == "VColumn":
+            steps.append([pc, op, p2])
+        elif op == "Function" and str(p4).startswith("bm25("):
+            steps.append([pc, op, p4])
+        elif op in {"VFilter", "Ne", "NotFound", "Sort", "SorterSort", "ResultRow"}:
+            steps.append([pc, op])
+    return {"eqp": eqp, "steps": steps}
+
+
+def scores(conn, base, params):
+    # Keep diagnostics out of the ordered SELECT so extra projections cannot affect ties.
+    sql = base.replace("memory_id", "memory_id, rank, bm25(fts_memories)", 1)
+    result = {}
+    for mid, rank, direct in conn.execute(sql, params):
+        assert mid not in result
+        result[mid] = (pack(">d", rank).hex(), pack(">d", direct).hex())
+    return result
+
+
+def differences(expected, actual):
+    mismatches = []
+    for depth in DEPTHS:
+        pairs = zip_longest(expected[depth], actual[depth])
+        wrong = [(i, a, b) for i, (a, b) in enumerate(pairs, 1) if a != b]
+        if wrong:
+            position, a, b = wrong[0]
+            mismatches.append(
+                {"depth": depth, "count": len(wrong), "first": position, "A": a, "observed": b}
+            )
+    return mismatches
+
+
+def check(conn, text, project, candidates):
+    if not __debug__ or candidates is None:
+        raise ValueError("Enable assertions and supply the gate's candidate filter")
+    base, params, original = capture(conn, text, project, candidates)
+    simple, scoped, plain = capture(conn, text, project, None)
+    eligible = scores(conn, base, params)
+    scope = scores(conn, simple, scoped)
+    assert eligible.items() <= scope.items()
+    total = conn.execute(
+        "SELECT count(*) FROM fts_memories WHERE fts_memories MATCH ?", (params[0],)
+    ).fetchone()[0]
+    assert len(scope) <= total
+    arms, reference = {}, {}
+    for name, order in (
+        ("A", "rank"),
+        ("B", "rank, rowid"),
+        ("C", "bm25(fts_memories), rowid"),
+        ("S", "rank"),
+    ):
+        source, values, mapping = base, params, eligible
+        if name == "S":
+            source, values, mapping = simple, scoped, scope
+        sql = source + " ORDER BY " + order + " LIMIT ?"
+        rows = {}
+        for depth in DEPTHS:
+            ids = [r[0] for r in conn.execute(sql, [*values, depth])]
+            assert len(set(ids)) == len(ids) == min(depth, len(mapping))
+            if depth == 16 and name in ("A", "S"):
+                assert ids == (original if name == "A" else plain)
+            score_index = 1 if name == "C" else 0
+            rows[depth] = [(mid, mapping[mid][score_index]) for mid in ids]
+        if name == "A":
+            reference = rows
+        arms[name] = {
+            "digest": sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest(),
+            "differences": differences(reference, rows),
+            "excluded_at_16": sum(mid not in eligible for mid, _ in rows[16]),
+            "plan": plan(conn, sql, [*values, 16]),
+        }
+    return {
+        "compatible": {key: not arm["differences"] for key, arm in arms.items()},
+        "counts": {"global": total, "scope": len(scope), "eligible": len(eligible)},
+        "arms": arms,
+    }

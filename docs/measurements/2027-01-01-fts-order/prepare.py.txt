@@ -1,0 +1,110 @@
+"""Seed development databases and inspect keyword plans before timing. Usage: prepare.py DIR."""
+
+import asyncio
+import json
+import logging
+import sqlite3
+import sys
+from contextlib import closing
+from hashlib import file_digest
+from pathlib import Path
+
+import morgan_brain
+from morgan_brain.composition import build_memory_module
+from morgan_brain.logging_setup import configure_logging
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.revisions import RevisionResolver
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.episodic import EpisodicStore
+from morgan_brain.models import Memory
+from tests.benchmarks import scoped_recall as sr
+
+import inputs
+import plans
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+SEED = 35771
+WEIGHT = "bm25(0,0,0,2)"
+
+
+async def seed(conn, projects):
+    gate = MemoryGate(build_memory_module(conn, embedder=None, dim=16, clock=lambda: sr.NOW))
+    for row in inputs.rows(SEED, projects):
+        stored = await gate.store(Memory(**row))
+        assert stored == row["id"]
+    assert not conn.in_transaction
+
+
+def inspect(conn, queries, counts):
+    episodics = EpisodicStore(conn, initialize=False)
+    checks = []
+    for prefix in ("common", "anchor", "target"):
+        i = next(i for i, q in enumerate(queries) if q["text"].startswith(prefix))
+        query, expected = queries[i], counts[i]
+        assert expected["text"] == query["text"] and not query["include_personal"]
+        project = None if query["all_projects"] else query["project"]
+        resolver = RevisionResolver(episodics, conn=conn, at=query["effective_at"])
+        candidates = resolver.ranked_candidates(user_id=query["user_id"], project=project)
+        result = plans.check(conn, query["text"], project, candidates)
+        assert result["counts"] == {k: expected[k] for k in ("global", "scope", "eligible")}
+        checks.append({"text": query["text"], **result})
+    return checks
+
+
+def prepare(directory):
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    assert sr.revision(Path.cwd()) == BASE
+    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+    manifest = json.loads(Path(__file__).with_name("manifest.json").read_bytes())
+    assert inputs.manifest() == manifest
+    directory.mkdir(exist_ok=True)
+    if any(directory.iterdir()):
+        raise ValueError("Expected an empty fixture directory")
+    configure_logging(logging.WARNING)
+    report, hashes = {}, {}
+    for n in (16, 4, 1):
+        path = directory / f"{n}.db"
+        with closing(open_db(str(path))) as conn, closing(open_db(":memory:")) as copy:
+            asyncio.run(seed(conn, n))
+            options = [r[0] for r in conn.execute("PRAGMA compile_options")]
+            # Only the disposable copy gets a persistent nondefault rank mapping.
+            conn.backup(copy)
+            copy.execute(
+                "INSERT INTO fts_memories(fts_memories, rank) VALUES('rank', ?)", (WEIGHT,)
+            )
+            copy.commit()
+            for label in [str(n), "all"] if n == 16 else [str(n)]:
+                queries = inputs.queries(SEED, n, label == "all")
+                counts = manifest[str(SEED)][label]["counts"]
+                normal = inspect(conn, queries, counts)
+                weighted = inspect(copy, queries, counts)
+                assert normal[0]["arms"]["A"]["digest"] != weighted[0]["arms"]["A"]["digest"]
+                report[label] = {"default": normal, "weighted": weighted}
+        assert not path.with_suffix(".db-wal").exists()
+        with path.open("rb") as stream:
+            hashes[path.name] = file_digest(stream, "sha256").hexdigest()
+    return {
+        "revision": BASE,
+        "seed": SEED,
+        "python": sys.version.split()[0],
+        "sqlite": sqlite3.sqlite_version,
+        "compile_options": options,
+        "weighted_rank": WEIGHT,
+        "plan": report,
+        "compatible": {
+            key: all(
+                row["compatible"][key]
+                for cell in report.values()
+                for checks in cell.values()
+                for row in checks
+            )
+            for key in "BC"
+        },
+        "databases": hashes,
+    }
+
+
+if __name__ == "__main__":
+    _, destination = sys.argv
+    print(json.dumps(prepare(Path(destination)), separators=(",", ":")))

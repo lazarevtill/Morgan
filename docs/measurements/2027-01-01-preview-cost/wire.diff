@@ -1,0 +1,142 @@
+diff --git a/morgan_brain/team_artifacts.py b/morgan_brain/team_artifacts.py
+index 742aefe463ff657b0fac9049ffc7a98709cd8ad6..0b35e837929a907e0f8ca2e8c43ece7c186fb0da 100644
+--- a/morgan_brain/team_artifacts.py
++++ b/morgan_brain/team_artifacts.py
+@@ -25,6 +25,7 @@ _ID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]
+ _TEXT = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+ PREFIX = "morgan-artifact-v1\n"
+ _MAX_REPEATED_ROOT_BYTES = 3072
++_MAX_REPEATED_RECORD_BYTES = 3840
+
+
+ class Handoff(BaseModel):
+@@ -238,12 +239,23 @@ def _observation_digest(observation: dict[str, object]) -> str:
+
+
+ def _portable_lineage(
+-    client: TeamMemoryClient, space: str, memory_id: str, artifact: TeamArtifact, text: str
++    client: TeamMemoryClient,
++    space: str,
++    memory_id: str,
++    artifact: TeamArtifact,
++    note: dict[str, object],
+ ) -> tuple[_Lineage, dict[str, object]]:
+     # Include a short root in direct discovery so a closed graph needs only that
+-    # portable snapshot. Bound the cost of repeating the root for deeper graphs.
++    # portable snapshot. Estimate the extra record including JSON escaping and
++    # revision metadata, leaving 256 bytes for portable response fields.
+     initial = None
+-    if artifact.source_ids and len(text.encode("utf-8")) <= _MAX_REPEATED_ROOT_BYTES:
++    text = note["text"]
++    if (
++        artifact.source_ids
++        and isinstance(text, str)
++        and len(text.encode("utf-8")) <= _MAX_REPEATED_ROOT_BYTES
++        and len(_observation_bytes(note)) <= _MAX_REPEATED_RECORD_BYTES
++    ):
+         direct_ids = list(dict.fromkeys([memory_id, *artifact.source_ids]))
+         initial = client.evidence(space, direct_ids, portable_namespace=True)
+         direct = _records(initial)
+@@ -269,7 +281,7 @@ def _resolve(
+         raise ValueError("Artifact not available in this space.")
+     artifact = TeamArtifact.decode(text)
+     if portable:
+-        lineage, evidence = _portable_lineage(client, space, memory_id, artifact, text)
++        lineage, evidence = _portable_lineage(client, space, memory_id, artifact, note)
+     else:
+         lineage = _lineage(client, space, memory_id, artifact)
+         evidence = client.evidence(space, lineage.identities)
+diff --git a/tests/unit/test_team_artifacts.py b/tests/unit/test_team_artifacts.py
+index fff67a9d16ef22df8ce69a94a65d2e300fd56a06..08c6484cb7ec1f0984170670e0ea69bafc3f4b03 100644
+--- a/tests/unit/test_team_artifacts.py
++++ b/tests/unit/test_team_artifacts.py
+@@ -1,5 +1,6 @@
+ from __future__ import annotations
+
++import json
+ from hashlib import sha256
+ from unittest.mock import Mock, call
+
+@@ -7,7 +8,7 @@ import pytest
+ from pydantic import ValidationError
+
+ from morgan_brain.team_artifacts import Handoff, TeamArtifact, export_full_artifact_observation
+-from morgan_brain.team_client import TeamMemoryClient
++from morgan_brain.team_client import TeamMemoryClient, TeamMemoryRequestError
+
+
+ def test_original_text_round_trips_verbatim() -> None:
+@@ -117,16 +118,13 @@ def _snapshot(**notes: str) -> dict:
+     }
+
+
+-@pytest.mark.parametrize("extra", [0, 1])
+-def test_portable_direct_read_uses_encoded_root_byte_limit(extra: int) -> None:
+-    padding = 3072 - len(_summary("a", text="é").encode()) + extra
+-    root = _summary("a", text="é" + "x" * padding)
++def _check_portable_reads(first: dict, *, direct: bool) -> None:
+     client = Mock(spec=TeamMemoryClient)
+-    final = _snapshot(root=root, a="original")
++    final = _snapshot(root=first["records"][0]["text"], a="original")
+     final["records"][0]["revision_state"] = "inactive"
+-    replies = [_snapshot(root=root)]
++    replies = [first]
+     calls = [call("space", ["root"])]
+-    if extra:
++    if not direct:
+         replies.append(_snapshot(a="original"))
+         calls.append(call("space", ["a"]))
+     client.evidence.side_effect = [*replies, final]
+@@ -138,6 +136,52 @@ def test_portable_direct_read_uses_encoded_root_byte_limit(extra: int) -> None:
+     ]
+
+
++@pytest.mark.parametrize("extra", [0, 1])
++def test_portable_direct_read_uses_encoded_root_byte_limit(extra: int) -> None:
++    padding = 3072 - len(_summary("a", text="é").encode()) + extra
++    root = _summary("a", text="é" + "x" * padding)
++    _check_portable_reads(_snapshot(root=root), direct=not extra)
++
++
++@pytest.mark.parametrize("size", [3840, 3841])
++@pytest.mark.parametrize("metadata", [False, True])
++def test_direct_read_counts_escaping_and_revision_metadata(size: int, metadata: bool) -> None:
++    body = "é" if metadata else "é" + '"' * 650
++
++    def first_read(padding: int) -> tuple[dict, int]:
++        root = _summary("a", text=body + "x" * padding)
++        assert len(root.encode()) <= 3072
++        first = _snapshot(root=root)
++        note = first["records"][0]
++        if metadata:
++            note["eligible_leaf_ids"] = [f"{i:064x}" for i in range(24)]
++        encoded = json.dumps(note, ensure_ascii=False, separators=(",", ":")).encode()
++        return first, len(encoded)
++
++    _, base = first_read(0)
++    first, actual = first_read(size - base)
++    assert actual == size
++    _check_portable_reads(first, direct=size == 3840)
++
++
++def test_quote_heavy_root_still_requires_final_portable_authorization() -> None:
++    root = _summary("a", text='"' * 1300)
++    assert len(root.encode()) <= 3072
++    client = Mock(spec=TeamMemoryClient)
++    client.evidence.side_effect = [
++        _snapshot(root=root),
++        _snapshot(a="source"),
++        TeamMemoryRequestError("denied", status=403),
++    ]
++    with pytest.raises(TeamMemoryRequestError, match="denied"):
++        export_full_artifact_observation(client, "space", "root")
++    assert client.evidence.call_args_list == [
++        call("space", ["root"]),
++        call("space", ["a"]),
++        call("space", ["root", "a"], portable_namespace=True),
++    ]
++
++
+ def test_deeper_graph_requires_one_complete_snapshot_in_the_same_namespace() -> None:
+     client = Mock(spec=TeamMemoryClient)
+     root = _summary("a", "b")

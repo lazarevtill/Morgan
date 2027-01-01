@@ -1,0 +1,101 @@
+"""Local citation controls. The response-only query does not read the corpus tables."""
+
+import json
+import sqlite3
+from time import perf_counter_ns
+from unittest import TestCase
+
+
+def build(index):
+    """Build both local controls in the original chunk order."""
+    db = sqlite3.connect(":memory:")
+    size = db.execute("PRAGMA page_size").fetchone()[0]
+    start = perf_counter_ns()
+    db.execute("CREATE TABLE sections (pos INTEGER PRIMARY KEY, number INTEGER, title, line)")
+    db.executemany(
+        "INSERT INTO sections VALUES (?,?,?,?)",
+        (
+            (
+                i,
+                int(c.path.split("/")[-2].split("-")[0]),
+                c.heading.strip().casefold(),
+                c.first_line,
+            )
+            for i, c in enumerate(index.chunks)
+        ),
+    )
+    db.execute("CREATE INDEX by_link ON sections(number,title,line)")
+    db.commit()
+    metadata_ns = perf_counter_ns() - start
+    metadata_bytes = db.execute("PRAGMA page_count").fetchone()[0] * size
+    start = perf_counter_ns()
+    db.execute("CREATE VIRTUAL TABLE terms USING fts5(body)")
+    db.executemany(
+        "INSERT INTO terms(rowid,body) VALUES(?,?)", enumerate(c.searchable for c in index.chunks)
+    )
+    db.commit()
+    return db, {
+        "sqlite": sqlite3.sqlite_version,
+        "fts_ns": perf_counter_ns() - start,
+        "metadata_ns": metadata_ns,
+        "metadata_bytes": metadata_bytes,
+        "additional_fts_bytes": db.execute("PRAGMA page_count").fetchone()[0] * size
+        - metadata_bytes,
+    }
+
+
+def local(connection, index, number, fragment):
+    """One known source and commit. FTS5 uses its default tokenizer and BM25 score."""
+    hits = connection.execute(
+        "SELECT rowid FROM terms WHERE terms MATCH ? ORDER BY rank, rowid LIMIT 20",
+        (f'"{number}" OR "{fragment}"',),
+    )
+    row = connection.execute(
+        "SELECT pos FROM sections WHERE number=? AND title=? ORDER BY line,pos LIMIT 1",
+        (number, fragment.strip().casefold()),
+    ).fetchone()
+    indexed = index.chunks[row[0]].payload() if row else None
+    return [index.chunks[i].payload() for (i,) in hits], indexed
+
+
+def ordered(connection, matches, source, commit, number, fragment):
+    """Sort observed fields only. Recover the original hit by its rank."""
+    row = connection.execute(
+        """
+        WITH hits AS (
+          SELECT key, value ->> '$.path' AS path, value ->> '$.first_line' AS line
+          FROM json_each(?)
+          WHERE value ->> '$.source' = ? AND value ->> '$.commit' = ?
+            AND lower(trim(value ->> '$.heading')) = ?
+            AND value ->> '$.path' GLOB ?
+        )
+        SELECT key FROM hits WHERE (SELECT count(DISTINCT path) FROM hits)=1
+        ORDER BY line,key LIMIT 1
+        """,
+        (json.dumps(matches), source, commit, fragment.casefold(), f"*/{number}-*/README.md"),
+    ).fetchone()
+    return matches[row[0]] if row else None
+
+
+def check():
+    """These controls assume the frozen ASCII headings and proposal path layout."""
+    from morgan_brain.team_handbook import Chunk, HandbookIndex
+
+    test = TestCase()
+    chunks = tuple(
+        Chunk("s", "c", "team/7-demo/README.md", "Summary", n, n, "example") for n in (20, 9)
+    )
+    index = HandbookIndex(chunks, None)
+    db, _ = build(index)
+    hits, first = local(db, index, 7, "summary")
+    test.assertEqual(first, hits[1])
+    test.assertIs(ordered(db, hits, "s", "c", 7, "summary"), hits[1])
+    test.assertIsNone(ordered(db, hits, "s", "old", 7, "summary"))
+    test.assertIsNone(ordered(db, hits, "s", "c", 77, "summary"))
+    hits.append(hits[0] | {"path": "team/7-other/README.md"})
+    test.assertIsNone(ordered(db, hits, "s", "c", 7, "summary"))
+    db.close()
+
+
+if __name__ == "__main__":
+    check()

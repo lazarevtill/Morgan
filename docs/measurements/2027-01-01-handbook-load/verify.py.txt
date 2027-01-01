@@ -1,0 +1,175 @@
+"""Offline pinned handbook acceptance. Use python -B from the clean product root."""
+import asyncio
+import hashlib
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import httpx
+import structlog
+
+from morgan_brain import team_handbook as hb
+from morgan_brain.surfaces import team_memory as tm, team_models
+from tests.benchmarks.handbook_requests import git
+from tests.integration.test_team_handbook import configure, headers
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def repo(root):
+    root.mkdir()
+    git(root, "init", "-q", "--template=")
+    folder = root / "docs"
+    folder.mkdir()
+    (root / "archive.md").mkdir()
+    (root / "archive.md/index.md").write_text("ok")
+    paths = [f"docs/ref-{i:02}.md" for i in reversed(range(34))]
+    for path in paths:
+        (root / path).write_text("# Equal\nneedle\n")
+    (folder / "ref-00.md").chmod(0o755)
+    (root / "empty.md").touch()
+    (root / "bad.md").write_text("a" * 1201)
+    (root / "aside.md").write_text("ignore this")
+    for n in (1, 2):
+        old = "DEC-1" if n == 2 else ""
+        (root / f"dec{n}.md").write_text(
+            f"---\ndecision: DEC-{n}\nstatus: accepted\neffective: 2024-0{n}-01\n"
+            f"supersedes: {old}\n---\n# Review rule DEC-{n}\nReview team\n")
+    pins = []
+    for version in ("red", "blue"):
+        (root / "Shared.md").write_text(f"# Revision\n{version} version\n")
+        git(root, "add", "--", ".")
+        git(root, "commit", "-qm", version)
+        pins.append(git(root, "rev-parse", "HEAD"))
+    (root / "Shared.md").write_text("uncommitted version")
+    return paths, pins
+
+
+def negatives(primary):
+    paths = primary["files"]
+    cases = [
+        (paths[:i] + ["missing.md", "empty.md"], "absent") for i in (0, 31, 32, 33)
+    ] + [
+        (paths[:31] + ["empty.md", "missing.md"], "supported size"),
+        (paths[:32] + ["bad.md", "empty.md"], "overlong line"),
+        (paths[:30] + ["bad.md", "Bad Name.md"], "overlong line"),
+        (paths[:33] + [paths[0]], "repeat handbook files"),
+    ]
+    for names, expected in cases:
+        try:
+            hb.load_handbooks([hb.HandbookSource(**(primary | {"files": names}))])
+        except ValueError as exc:
+            assert expected in str(exc)
+        else:
+            raise AssertionError("accepted malformed input")
+    diagnostics = []
+    for pair in [["archive.md"], ["archive.md", "archive.md/index.md"],
+                 ["archive.md/index.md", "archive.md"], ["archive.md", "archive.md/missing.md"],
+                 ["bad.md", "archive.md", "archive.md/missing.md"]]:
+        try:
+            hb.load_handbooks([hb.HandbookSource(**(primary | {"files": pair}))])
+        except ValueError as exc:
+            diagnostics.append({"Only regular Git blobs can be indexed":"nonregular",
+                "Handbook file is absent from the pinned commit":"absent",
+                "Unexpected Git tree entry":"extra",
+                "Handbook Markdown contains an overlong line":"overlong"}[str(exc)])
+        else:
+            raise AssertionError("accepted directory")
+    return {"priority": len(cases), "directory_diagnostics": diagnostics}
+
+
+async def exercise(tmp):
+    repo_dir = tmp / "repo"
+    paths, (a, b) = repo(repo_dir)
+    cfg, env = configure(tmp, (repo_dir, a), "http://127.0.0.1:1/v1")
+    config = json.loads(cfg.read_text())
+    source = config["handbooks"]["alpha"][0]
+    source["files"] = [*paths, "Shared.md", "dec2.md", "dec1.md"]
+    mirror = source | {"name": "archive", "files": ["Shared.md"], "commit": b}
+    config["handbooks"]["alpha"].append(mirror)
+    config["handbooks"]["beta"] = [source | {"files": ["Shared.md"]}]
+    config["agents"]["writer"]["grants"]["alpha"] = ["read"]
+    cfg.write_text(json.dumps(config))
+    deny = tmp / "deny.json"
+    deny.touch(mode=0o600)
+    deny.write_text('{"version":1,"revoked_agents":[]}')
+    service = tm.TeamMemory.from_file(cfg, env)
+    app = tm.build_team_app(service, revocations=deny)
+    owner = app.state.reload.__self__
+    initial = service.handbooks["alpha"]
+    assert len(initial.chunks) == 40
+    assert [c.path for c in initial.chunks[:34]] == paths
+    assert initial.chunks[-1].source == "archive" and initial.chunks[-1].commit == b
+    replies = []
+
+    async def read(who, space="alpha", status=200, query="needle", cutoff=None):
+        body = {"query": query, "limit": 8}
+        if cutoff:
+            body["as_of"] = cutoff
+        response = await api.post(f"/v1/spaces/{space}/recall", json=body, headers=headers(env, who))
+        assert response.status_code == status
+        replies.append([status, response.json()])
+        if status == 200:
+            result = response.json()["handbook"]
+            assert result["mode"] == "lexical_only"
+            return result["matches"]
+
+    async def check(pin, order):
+        hits = await read("R")
+        assert [(h["path"], h["commit"]) for h in hits] == [(p, pin) for p in order[:8]]
+        version = await read("R", query="version")
+        assert [(r["source"], r["commit"]) for r in version] == [("runbook", pin), ("archive", b)]
+        assert all("uncommitted" not in r["text"] for r in version)
+        for day, doc in [("2024-01-31", "dec1.md"), ("2024-02-01", "dec2.md")]:
+            historical = await read("R", query="review", cutoff=day+"T00:00:00Z")
+            assert [(r["path"], r["commit"]) for r in historical] == [(doc, pin)]
+
+    async def reload(expected):
+        cfg.write_text(json.dumps(config))
+        assert await app.state.reload(cfg, env) is expected
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://team", trust_env=False) as api:
+        await check(a, paths)
+        await read("W")
+        await read("B", status=403)
+        assert [r["commit"] for r in await read("B", "beta", query="version")] == [a]
+        await reload(True)
+        assert owner._service.handbooks["alpha"] is initial
+        config["agents"]["other"]["grants"]["alpha"] = ["read"]
+        deny.write_text('{"version":1,"revoked_agents":["writer"]}')
+        source["commit"] = b
+        source["files"][32] = "missing.md"
+        await reload(False)
+        assert owner._service.handbooks["alpha"] is initial
+        await read("W", status=401)
+        await read("B", status=403)
+        await check(a, paths)
+        source["files"][32] = paths[32]
+        await reload(True)
+        changed = owner._service.handbooks["alpha"]
+        assert changed is not initial
+        await check(b, paths)
+        await read("W", status=401)
+        assert (await read("B"))[0]["commit"] == b
+        assert [r["commit"] for r in await read("B", "beta", query="version")] == [a]
+        source["files"][:34] = reversed(paths)
+        await reload(True)
+        assert owner._service.handbooks["alpha"] is not changed
+        await check(b, paths[::-1])
+    return dict(refusals=negatives(source), reloads=4, requests=len(replies), sha256=digest(replies))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
+    offline = Mock(spec_set=["embed", "embed_batch"])
+    with (tempfile.TemporaryDirectory() as d,
+          patch.object(team_models, "_handbook_embedder", return_value=offline),
+          patch.object(hb, "MIN_SECONDS", float("inf"))):
+        result = asyncio.run(exercise(Path(d)))
+        assert not offline.mock_calls
+    print(json.dumps(result, sort_keys=True))

@@ -190,6 +190,8 @@ class MemoryGate:
 
     async def recall(self, query: MemoryQuery) -> RecallOutcome:
         self._require_scope(query.user_id)
+        if query.top_k < 0:
+            raise ValueError("top_k must be 0 or greater")
         return await self._store.recall(query)
 
     async def evidence(

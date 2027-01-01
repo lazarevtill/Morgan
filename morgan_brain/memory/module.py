@@ -54,7 +54,7 @@ from morgan_brain.memory.knowledge.basis import (
 from morgan_brain.memory.knowledge.extract import (
     content_words,
     extract_entity_names,
-    shared_words,
+    word_scorer,
     words,
 )
 from morgan_brain.memory.recall import language
@@ -243,9 +243,10 @@ class MemoryModule:
         if self._conn.in_transaction:
             raise ValueError("Event preparation requires no active transaction")
         with read_transaction(self._conn):
-            generation = erasure_store.read_generation(self._conn)
-            if expected_generation is not None:
-                erasure_store.require_generation(self._conn, expected_generation)
+            if expected_generation is None:
+                generation = erasure_store.read_generation(self._conn)
+            else:
+                generation = erasure_store.require_generation(self._conn, expected_generation)
             original = memory.model_copy(deep=True)
             original.revises_event_ids = sorted(original.revises_event_ids)
             original.revision_root_id = RevisionResolver(
@@ -568,15 +569,13 @@ class MemoryModule:
         """Currently-valid facts that share a content word with the query, the ones
         sharing most first. A fact has no vector, so its words are the only evidence that it is
         about the question; without any it would take a place from a memory that ranked."""
-        terms = content_words(query.text)
+        score_text = word_scorer(content_words(query.text))
         current: list[TemporalFact] = []
         for project in query.scopes() or (None,):
             current += await self._temporal.current_facts(
                 user_id=query.user_id, project=project, at=resolver.at
             )
-        matched = [
-            (score, fact) for fact in current if (score := shared_words(terms, fact_text(fact)))
-        ]
+        matched = [(score, fact) for fact in current if (score := score_text(fact_text(fact)))]
         matched.sort(key=lambda row: -row[0])
         facts: list[tuple[TemporalFact, str]] = []
         for _, fact in matched:

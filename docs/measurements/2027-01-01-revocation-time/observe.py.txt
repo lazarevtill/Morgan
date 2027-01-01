@@ -1,0 +1,242 @@
+"""Run the revocation fixture in a clean checkout. Only synthetic loopback requests."""
+
+import inspect
+import json
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from traceback import extract_tb
+
+import pytest
+
+import morgan_brain
+from morgan_brain.team_client import TeamMemoryClient, TeamMemoryRequestError
+from tests.integration import test_team_portability_revocation as fixture
+
+MAIN = "d046439ec52519357627ae08ec51989b933b0056"
+TREES = {
+    "main": "5748509d27dc91e2bedda633afb2a0568148e0f2",
+    "preview": "0fd6c3926886ec3527a4c706abc611724d12e0e3",
+}
+EFFECTIVE = datetime(2020, 1, 1, tzinfo=UTC)
+BEFORE = EFFECTIVE - timedelta(microseconds=1)
+PANELS = {
+    "dev": ("2026-12-01T00:00:00+00:00", [None, 2, 5]),
+    "confirmation": ("2026-12-15T12:00:00+00:00", [3, 4, 1]),
+}
+STATES = ["eligible_leaf_count", "eligible_leaf_ids", "revision_state"]
+# First unequal comparison on main -> fixture line, prior portable successes and denials.
+STOPS = {2: (94, 2, 0), 3: (112, 2, 3), 4: (127, 3, 4), 5: (135, 3, 5)}
+
+
+def manifest():
+    driver = Path(__file__).read_text(encoding="utf-8")
+    return {
+        "driver_sha256_lf": sha256(driver.encode()).hexdigest(),
+        "baseline": MAIN,
+        "runtime_git_trees": TREES,
+        "preview_revision": "cdfc4a73f4a7f1d213d389f94a960692a60ce61f",
+        "effective_at": EFFECTIVE.isoformat(),
+        "panels": {
+            name: {"cutoff": cutoff, "direct_ordinals": ordinals}
+            for name, (cutoff, ordinals) in PANELS.items()
+        },
+        "boundary_repeat": {
+            "arm": "B",
+            "panel": "dev",
+            "cutoffs": [BEFORE.isoformat(), EFFECTIVE.isoformat()],
+        },
+    }
+
+
+def checkout(arm):
+    assert Path(morgan_brain.__file__).resolve().parents[1] == Path.cwd()
+    assert Path(fixture.__file__).resolve().parents[2] == Path.cwd()
+    assert not subprocess.check_output(["/usr/bin/git", "status", "--porcelain"])
+    head, tree = subprocess.check_output(
+        ["/usr/bin/git", "rev-parse", "HEAD", "HEAD:morgan_brain"], text=True
+    ).splitlines()
+    assert arm != "A" or head == MAIN
+    assert tree == TREES["preview" if arm == "P" else "main"]
+    return head
+
+
+def validate(result, publications, arm, active):
+    original, withheld, root = publications
+    rows = result["records"]
+    assert result["space"] == "platform" and result["missing_ids"] == []
+    assert [r["memory_id"] for r in rows] == [root, original, withheld]
+    for row in rows:
+        identity = row["memory_id"]
+        text = publications[identity]
+        assert row["agent"] == "writer" and row["text"] == text
+        assert row["content_sha256"] == sha256(text.encode()).hexdigest()
+        assert row["revision_root_id"] == identity and row["revises"] == []
+        assert row["revision_truncated"] is False
+        effective = datetime.fromisoformat(row["effective_at"])
+        latest = datetime.fromisoformat(PANELS["confirmation"][0])
+        assert datetime.fromisoformat(row["recorded_at"]) > latest
+        if arm == "A":
+            assert effective > latest
+        else:
+            assert effective == EFFECTIVE
+        assert row["revision_state"] == ("active" if active else "inactive")
+        assert row["eligible_leaf_ids"] == ([identity] if active else [])
+        assert row["eligible_leaf_count"] == int(active)
+
+
+def changes(first, later):
+    assert first.keys() == later.keys()
+    assert all(first[key] == later[key] for key in first if key != "records")
+    differences = []
+    for left, right in zip(first["records"], later["records"], strict=True):
+        assert left.keys() == right.keys()
+        differences.append(sorted(key for key in left if left[key] != right[key]))
+    assert all(fields == differences[0] for fields in differences)
+    return differences[0]
+
+
+def observe(path, arm, trigger, cutoff, *, boundary=False):
+    test = fixture.test_selective_preview_respects_live_revocation_across_invalid_roster_reload
+    serve, remember, evidence = fixture._serve, TeamMemoryClient.remember, TeamMemoryClient.evidence
+    publications, observations, denied, controls = {}, [], [], []
+    calls = portable = starts = 0
+    stop = max(2, trigger) if arm == "A" and trigger else None
+
+    def isolated(cfg, env, **kwargs):
+        nonlocal starts
+        starts += 1
+        # The fixture launches the server with a minimal environment of its own.
+        env = {**env, "PYTHONDONTWRITEBYTECODE": "1"}
+        for key in ("TMPDIR", "HOME", "XDG_CONFIG_HOME", "MORGAN_DATA_DIR"):
+            env[key] = str(path)
+        return serve(cfg, env, **kwargs)
+
+    def published(client, space, text, **kwargs):
+        assert space == "platform" and kwargs["structured_artifact"] is True
+        assert kwargs["request_id"] == ("original", "withheld", "root")[len(publications)]
+        if arm == "A":
+            assert kwargs.get("effective_at") is None
+        else:
+            assert datetime.fromisoformat(kwargs["effective_at"]) == EFFECTIVE
+        result = remember(client, space, text, **kwargs)
+        identity = result["memory_id"]
+        assert result["space"] == space and identity not in publications
+        publications[identity] = text
+        return result
+
+    def recorded(client, space, ids, **kwargs):
+        nonlocal calls, portable
+        assert space == "platform" and kwargs.get("as_of") is None
+        calls += 1
+        snapshot = kwargs.get("portable_namespace", False)
+        direct = not snapshot and len(ids) == 3
+        ordinal = len(observations) + 1
+        if direct and ordinal == trigger:
+            kwargs["as_of"] = cutoff
+        try:
+            result = evidence(client, space, ids, **kwargs)
+        except TeamMemoryRequestError as exc:
+            denied.append(exc.status)
+            raise
+        if snapshot:
+            portable += 1
+            validate(result, publications, arm, True)
+        if direct:
+            validate(result, publications, arm, not (arm == "A" and ordinal == trigger))
+            observations.append(result)
+            if boundary and ordinal in (1, 5):
+                # Deliberately use the underlying method outside the fixture call counts.
+                before = evidence(client, space, ids, as_of=BEFORE.isoformat())
+                at = evidence(client, space, ids, as_of=EFFECTIVE.isoformat())
+                validate(before, publications, arm, False)
+                assert changes(before, at) == STATES and at == result
+                controls.append((before, at))
+        return result
+
+    failed_line = None
+    with pytest.MonkeyPatch.context() as observer, pytest.MonkeyPatch.context() as patch:
+        observer.setattr(fixture, "_serve", isolated)
+        observer.setattr(TeamMemoryClient, "remember", published)
+        observer.setattr(TeamMemoryClient, "evidence", recorded)
+        kwargs = (
+            {"monkeypatch": patch} if "monkeypatch" in inspect.signature(test).parameters else {}
+        )
+        try:
+            test(tmp_path=path, **kwargs)
+        except AssertionError as exc:
+            frame = extract_tb(exc.__traceback__)[-1]
+            if not stop or frame.filename != fixture.__file__ or frame.lineno != STOPS[stop][0]:
+                raise
+            failed_line = frame.lineno
+
+    line, successes, refusals = STOPS[stop] if stop else (None, 4, 5)
+    assert failed_line == line and len(observations) == (stop or 5)
+    assert starts == (2 if len(observations) == 5 else 1)
+    assert len(publications) == 3 and portable == successes
+    assert denied == [403, 401, 401, 401, 401][:refusals]
+    expected = len(observations) + (2 if arm == "P" else 3) * portable + len(denied)
+    assert calls == expected, (calls, expected)
+    observed = []
+    for ordinal, result in enumerate(observations, start=1):
+        fields = changes(observations[0], result)
+        assert fields == (STATES if ordinal == stop else [])
+        active = sum(row["revision_state"] == "active" for row in result["records"])
+        observed.append({"active": active, "changed": fields})
+    if boundary:
+        assert len(controls) == 2 and controls[0] == controls[1]
+    return {
+        "injected_read": trigger,
+        "completed": failed_line is None,
+        "failure_line": failed_line,
+        "server_starts": starts,
+        "writes": len(publications),
+        "evidence_calls": calls,
+        "portable_successes": portable,
+        "denials": denied,
+        "observations": observed,
+        "extra_boundary_active": [
+            [sum(row["revision_state"] == "active" for row in result["records"]) for result in pair]
+            for pair in controls
+        ],
+    }
+
+
+def run(panel, arm):
+    frozen = Path(__file__).with_name("schedules.json").read_text(encoding="utf-8")
+    assert json.loads(frozen) == manifest()
+    head = checkout(arm)
+    cutoff, triggers = PANELS[panel]
+    assert datetime.fromisoformat(cutoff) > EFFECTIVE
+    results = []
+    for trigger in triggers:
+        with TemporaryDirectory() as directory:
+            results.append(observe(Path(directory), arm, trigger, cutoff))
+    receipt = {
+        "head": head,
+        "panel": panel,
+        "arm": arm,
+        "cases": results,
+        "schedules_sha256_lf": sha256(frozen.encode()).hexdigest(),
+    }
+    if arm == "B" and panel == "dev":
+        with TemporaryDirectory() as directory:
+            receipt["boundary_repeat"] = observe(Path(directory), arm, None, cutoff, boundary=True)
+    assert checkout(arm) == head
+    return receipt
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        sys.exit("Assertions must be enabled")
+    match sys.argv[1:]:
+        case ["--manifest"]:
+            report = manifest()
+        case [panel, arm] if panel in PANELS and arm in ("A", "B", "P"):
+            report = run(panel, arm)
+        case _:
+            sys.exit("Use --manifest or (dev|confirmation) (A|B|P)")
+    print(json.dumps(report, sort_keys=True, indent=2))

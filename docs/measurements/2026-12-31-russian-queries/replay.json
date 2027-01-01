@@ -1,0 +1,97 @@
+{
+  "driver": "1ab4fc5b99467d726882aa4da6678161c2ca770d1ee15366c0c9da07f7e32752",
+  "files": {
+    "dev-new": {
+      "canonical_sha256": "963dd161b3af7318dd95d549c6b1565eddc1d69f597bae9c74f5ea1aac090059",
+      "process": {
+        "4": {
+          "peak_working_set_bytes": 179822592,
+          "wall_seconds": 34.162
+        },
+        "9": {
+          "peak_working_set_bytes": 180543488,
+          "wall_seconds": 34.468
+        }
+      },
+      "same_both_cpus": true,
+      "short_lists": 0
+    },
+    "dev-old": {
+      "canonical_sha256": "d2b1a8ca03e1377622444d731d56923182d74efd6f8dad4f729ebfbb8024a78b",
+      "process": {
+        "4": {
+          "peak_working_set_bytes": 179945472,
+          "wall_seconds": 38.244
+        },
+        "9": {
+          "peak_working_set_bytes": 180715520,
+          "wall_seconds": 35.328
+        }
+      },
+      "same_both_cpus": true,
+      "short_lists": 9
+    },
+    "dev-score": {
+      "canonical_sha256": "5e98b31f5c38be12a0cb3f5e48da27542f58a705454852b9fd9486f139524742",
+      "process": {
+        "4": {
+          "peak_working_set_bytes": 23953408,
+          "wall_seconds": 2.162
+        },
+        "9": {
+          "peak_working_set_bytes": 27824128,
+          "wall_seconds": 2.188
+        }
+      },
+      "same_both_cpus": true
+    },
+    "holdout-new": {
+      "canonical_sha256": "26004d82a842b2e23b710c50073c6235bb5c903db2b6470eae268e4c48ad3de2",
+      "process": {
+        "4": {
+          "peak_working_set_bytes": 179904512,
+          "wall_seconds": 46.995
+        },
+        "9": {
+          "peak_working_set_bytes": 180043776,
+          "wall_seconds": 46.25
+        }
+      },
+      "same_both_cpus": true,
+      "short_lists": 2
+    },
+    "holdout-old": {
+      "canonical_sha256": "3a13b4772dbce32f9c974f6fb79e1a672d0b0b260510da95f2617fe045dc78fb",
+      "process": {
+        "4": {
+          "peak_working_set_bytes": 181030912,
+          "wall_seconds": 50.099
+        },
+        "9": {
+          "peak_working_set_bytes": 179986432,
+          "wall_seconds": 47.031
+        }
+      },
+      "same_both_cpus": true,
+      "short_lists": 16
+    },
+    "holdout-score": {
+      "canonical_sha256": "a558d73b42a21afa24592ffc42f16f6dded163f461684ffee73c91e1feb00a90",
+      "process": {
+        "4": {
+          "peak_working_set_bytes": 25989120,
+          "wall_seconds": 3.57
+        },
+        "9": {
+          "peak_working_set_bytes": 30375936,
+          "wall_seconds": 3.109
+        }
+      },
+      "same_both_cpus": true
+    }
+  },
+  "frozen": "e263a14f4fd1e45abfd863aaca7d6141c8d323bc",
+  "platform": "Windows, CPython 3.12.10, SQLite 3.49.1, sqlite-vec 0.1.9, PyArrow 24.0.0, Unicode 15.0.0",
+  "reviewed_scorer": "410abcbc33da69d6b83920fe43c44378424e0df2763b96baf490e9c3b417e165",
+  "scorer": "cc3951ba64a4889d04049bcabde3db38ac7a330df986661b9c55eb64090758f7"
+}

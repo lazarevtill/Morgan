@@ -1,0 +1,293 @@
+{
+  "base": "d046439ec52519357627ae08ec51989b933b0056",
+  "tree": "417e73b2671acd318ca0b85cf62973c754d0bf25",
+  "commit": "401b4ff6eedb34711349651a269968a5fd9ae59d",
+  "run": "https://github.com/lazarevtill/Morgan/actions/runs/53199404383",
+  "refs": [
+    {
+      "pr": 188,
+      "head": "d20609952362d4f6381caf9f9e9d8c36b77e60cd"
+    },
+    {
+      "pr": 191,
+      "head": "e8fdc6f1acbb15900c124ee44a5297dbbd7344ef"
+    },
+    {
+      "pr": 192,
+      "head": "75c19575ef756b612d548264e1c7e30adeabc7b5"
+    },
+    {
+      "pr": 193,
+      "head": "ab7a10b319ca3e6760e5cc8fec8109b8c01dcf99"
+    },
+    {
+      "pr": 194,
+      "head": "31cb249907024814818a23f56186993ece357ed2"
+    },
+    {
+      "pr": 196,
+      "head": "1808345aacebf48a6428b0efd5b1d42ab2372d0b"
+    },
+    {
+      "pr": 197,
+      "head": "5299636ae4a5a99a9b6a6f5ce3d58de453a3102f"
+    },
+    {
+      "pr": 198,
+      "head": "b5709419f027e7b9d1703b4859bd98c8b1a13af0"
+    },
+    {
+      "pr": 199,
+      "head": "64c4ffd706d4584edeef12c6b34d86130012ad25"
+    },
+    {
+      "pr": 200,
+      "head": "6c6059b4882a2d75368649a388926e8d18b083d4"
+    },
+    {
+      "pr": 201,
+      "head": "80b09773a27d060b5637a1ebc0d616c6e3991ede"
+    },
+    {
+      "pr": 202,
+      "head": "8b867cdcc733e386f52f1ce27e914e1a5bf7dfc6"
+    },
+    {
+      "pr": 203,
+      "head": "742eedb2b13a5c6316038af71a78d87a8b8169f0"
+    },
+    {
+      "pr": 204,
+      "head": "c5cdd3850df3f4162fde5ee8e72e8f918b9aaed5"
+    },
+    {
+      "pr": 205,
+      "head": "d250757bcf18f99222b8125575a87731c17353f0"
+    },
+    {
+      "pr": 206,
+      "head": "40798caf789d2d86f295e7757392aaa3053d313e"
+    },
+    {
+      "pr": 207,
+      "head": "41825138951d5e40529f36f9dd9bab97ee176fbd"
+    },
+    {
+      "pr": 208,
+      "head": "cdfc4a73f4a7f1d213d389f94a960692a60ce61f"
+    },
+    {
+      "pr": 209,
+      "head": "8d782dd2e679ebc0b42da8c38c516456c38e1053"
+    },
+    {
+      "pr": 210,
+      "head": "e79bf78e0f9a78577ffb4a5cb51dd79fd8d21ced"
+    },
+    {
+      "pr": 211,
+      "head": "b36086dc18627fd826346d3433afd7b2a2c63ae4"
+    },
+    {
+      "pr": 212,
+      "head": "2241f01704cf9f04e4c357c4d459ed3e0ee1ee23"
+    },
+    {
+      "pr": 213,
+      "head": "96e4429fe5a0cbf8ee42ff7ec59e77ad4cfb2834"
+    },
+    {
+      "pr": 214,
+      "head": "77f048ee745edd019ccb1b64c1bc40307aa543d3"
+    },
+    {
+      "pr": 215,
+      "head": "e5cd07c99b98d2e7ded923f7514e774add37228f"
+    },
+    {
+      "pr": 216,
+      "head": "3f4c33070ddc77f3af985712e63a86f8610d7e31"
+    },
+    {
+      "pr": 217,
+      "head": "7bbd8baeba981bba29a6e83131974484177e0fb1"
+    },
+    {
+      "pr": 218,
+      "head": "420b4a805f8485beebf4e449b648b223a0f9b56f"
+    },
+    {
+      "pr": 219,
+      "head": "ad10a7e1e62df5de1948f15d5bb8fec116764e6c"
+    },
+    {
+      "pr": 220,
+      "head": "09a12e72a20a19061796f3f58d7e002c9272d73b"
+    },
+    {
+      "pr": 221,
+      "head": "6e7364f4d208fccf7b61fc4fd5a6d70137793c66"
+    },
+    {
+      "pr": 222,
+      "head": "e2023e5eb1f1fdb2078b832d3a1863db52184af3"
+    },
+    {
+      "pr": 223,
+      "head": "be0e3015211d45d71efd1760e6e0cc13f27e4b83"
+    },
+    {
+      "pr": 224,
+      "head": "8fbef25d31c1ac56598b60f8b793b0aa1b5fe145"
+    },
+    {
+      "pr": 225,
+      "head": "a7fabe84c55a051620fff0b9a66cc4385bb12f39"
+    },
+    {
+      "pr": 226,
+      "head": "a77d37b9e0ce4e753ff50a99358b4078f5de9a44"
+    },
+    {
+      "pr": 227,
+      "head": "fe11fb02616dfce003a8adf641d57d92a0eba540"
+    },
+    {
+      "pr": 228,
+      "head": "54becf81ea40a4595b647b5b833f8466e6be5390"
+    },
+    {
+      "pr": 229,
+      "head": "d7b912d4bbd5e386964baeef1bdb6f665d617099"
+    },
+    {
+      "pr": 230,
+      "head": "138d80d8ebcc866305c1f527349815f1a4882602"
+    },
+    {
+      "pr": 231,
+      "head": "d1ed4228f5191b9696f1e477ca0e4e36535c5cb7"
+    },
+    {
+      "pr": 232,
+      "head": "3a0f4ef324036df982932e6f09dcfd7628476e02"
+    },
+    {
+      "pr": 233,
+      "head": "1f0ad614ad9d85967f1da1a2838e4be46debc92c"
+    },
+    {
+      "pr": 234,
+      "head": "93ed8b232620095979882173711e900c4c1c019e"
+    },
+    {
+      "pr": 235,
+      "head": "9ca6ffd113c75777210d1fdd910c80daef3afc43"
+    },
+    {
+      "pr": 236,
+      "head": "1f7096fe31ce109fbf888d64bdfeb8d78021e0be"
+    },
+    {
+      "pr": 237,
+      "head": "99379cd888eda75444fed9f87db521afe7dd44bd"
+    }
+  ],
+  "local": {
+    "checks": [
+      "ruff check .",
+      "ruff format --check .",
+      "mypy morgan_brain",
+      "bandit -c pyproject.toml -r morgan_brain"
+    ],
+    "python": "3.12.3",
+    "selection": [
+      "tests/unit/test_decision_lookup.py",
+      "tests/unit/test_decision_public.py",
+      "tests/unit/test_quac*.py",
+      "tests/unit/test_turn_write.py",
+      "tests/unit/test_handbook_load.py",
+      "tests/unit/test_handbook_snapshot_paths.py",
+      "tests/unit/test_han_*.py",
+      "tests/unit/test_handbook_decisions.py",
+      "tests/unit/test_effective_cost.py",
+      "tests/unit/test_family_cost.py",
+      "tests/unit/test_bounded_eligibility.py",
+      "tests/unit/test_eligibility_reuse.py",
+      "tests/unit/test_conversation_turns.py",
+      "tests/unit/test_shallow_preview.py",
+      "tests/unit/test_preview_cost.py",
+      "tests/unit/memory/store/test_effective_fact_clock.py",
+      "tests/unit/memory/test_historical_backfill.py",
+      "tests/unit/memory/test_durable_evidence.py",
+      "tests/unit/memory/test_event_revisions.py",
+      "tests/unit/test_team_artifacts.py",
+      "tests/integration/test_team_artifact_portability.py",
+      "tests/integration/test_team_context_preview.py",
+      "tests/integration/test_team_context_revalidation.py",
+      "tests/integration/test_team_context_cli.py",
+      "tests/unit/test_fact_words.py",
+      "tests/unit/test_fact_word_collisions.py",
+      "tests/unit/memory/knowledge/test_shared_words.py",
+      "tests/unit/test_recall_limit.py",
+      "tests/integration/test_cli.py",
+      "tests/integration/test_include_personal.py",
+      "tests/integration/test_mcp_server.py",
+      "tests/integration/test_recall_payload_carries_abstained.py",
+      "tests/integration/test_team_memory.py",
+      "tests/integration/test_team_revisions.py",
+      "tests/unit/memory/recall",
+      "tests/unit/memory/test_memory_module.py",
+      "tests/unit/memory/test_recall_effective_clock.py",
+      "tests/unit/memory/test_recall_log_line.py",
+      "tests/unit/surfaces/test_compact_mcp_results.py",
+      "tests/unit/test_recall_cost_guards.py",
+      "tests/unit/test_qasc_pairs.py",
+      "tests/unit/memory/test_immutable_events.py",
+      "tests/unit/app/test_strict_context.py",
+      "tests/unit/app/test_chat_atomic.py",
+      "tests/unit/app/test_chat_lifecycle.py",
+      "tests/unit/app/test_default_conflict_guard.py",
+      "tests/unit/app/test_default_prompt.py",
+      "tests/unit/providers/test_llama_strict.py",
+      "tests/unit/surfaces/test_strict_surface.py",
+      "tests/unit/memory/test_evidence_only_context.py",
+      "tests/unit/test_strict_counts.py",
+      "tests/integration/test_model_cycle.py",
+      "tests/integration/test_owner_loop.py",
+      "tests/integration/test_owner_model.py",
+      "tests/unit/test_owner_loop_expiry.py",
+      "tests/unit/app/test_*import*.py",
+      "tests/unit/memory/test_resumable_import.py",
+      "tests/unit/memory/test_credentials.py",
+      "tests/integration/test_import*.py",
+      "tests/unit/app/test_chat_dispatch.py",
+      "tests/unit/memory/test_forget_prepared_store.py",
+      "tests/integration/test_reembed.py",
+      "tests/integration/test_store_forget_concurrency.py",
+      "tests/integration/test_team_portability_revocation.py"
+    ],
+    "passed": 956,
+    "seconds": 136.41,
+    "package": "da5def98f873cc94570c1a2c3fe01447f2c1c1b0",
+    "tests": "0bf56f11b5062cfda295e9b5be4318708c8c709b",
+    "receipt_replay": [
+      "chat-B-dev.json",
+      "chat-B-confirmation.json",
+      "reads-dev.json",
+      "reads-confirmation.json",
+      "lifecycle.jsonl",
+      "2027-01-01-structured-records/completion-fix-dev.json",
+      "2027-01-01-structured-records/completion-fix-confirmation.json"
+    ]
+  },
+  "ubuntu": {
+    "python": "3.12.16",
+    "job": 164742817379,
+    "passed": 3210,
+    "skipped": 7,
+    "warnings": 2,
+    "subtests": 10,
+    "seconds": 687.3
+  }
+}

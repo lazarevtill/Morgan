@@ -60,6 +60,41 @@ async def test_ordinary_writes_with_reversed_captured_clocks_serialize_without_n
         store._conn.close()
 
 
+@pytest.mark.parametrize("implicit", [False, True], ids=["explicit", "clamped"])
+@pytest.mark.parametrize("duration_us", [-1, 0, 1])
+async def test_finite_assertion_must_outlast_its_effective_start(implicit, duration_us):
+    store = SqliteTemporalStore()
+    captured = datetime(2026, 1, 10, 12, tzinfo=UTC)
+    start = captured + timedelta(microseconds=5)
+    legacy_start = start.replace(tzinfo=None)
+    end = (start + timedelta(microseconds=duration_us)).astimezone(timezone(timedelta(hours=3)))
+    old = TemporalFact(id="old", user_id="u", subject="user", predicate="drink", object="tea")
+    incoming = TemporalFact(
+        id="new",
+        user_id="u",
+        subject="user",
+        predicate="drink",
+        object="water",
+        valid_from=None if implicit else legacy_start,
+        valid_to=end,
+    )
+    try:
+        await store.upsert_fact(old, now=legacy_start if implicit else captured)
+        if duration_us <= 0:
+            before = store._conn.serialize()
+            with pytest.raises(ValueError, match="positive validity interval"):
+                await store.upsert_fact(incoming, now=captured)
+            assert store._conn.serialize() == before
+            assert [f.id for f in await store.current_facts(user_id="u", at=start)] == ["old"]
+        else:
+            await store.upsert_fact(incoming, now=captured)
+            [active] = await store.current_facts(user_id="u", at=start)
+            assert active.id == "new" and active.valid_from == legacy_start
+            assert await store.current_facts(user_id="u", at=end) == []
+    finally:
+        store._conn.close()
+
+
 async def test_past_schedule_does_not_block_existing_backdated_import_semantics():
     store = SqliteTemporalStore()
     try:

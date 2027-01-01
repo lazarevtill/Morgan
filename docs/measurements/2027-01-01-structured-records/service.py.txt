@@ -1,0 +1,170 @@
+"""Compare team admission and exact replay across two trusted local checkouts."""
+
+import asyncio
+import json
+import logging
+import os
+import runpy
+import subprocess
+import sys
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import httpx
+import structlog
+
+from morgan_brain.surfaces import team_memory as service
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+FIXTURE = Path("tests/integration/test_team_enterprise_config.py")
+PREFIX = "morgan-artifact-v1\n"
+SOURCE = 'Plain source {"owner":1,"owner":2}'
+TEAM = runpy.run_path(str(FIXTURE))
+
+
+def identity(name, agent="reader"):
+    return "team-" + sha256(f"platform\0{agent}\0{name}".encode()).hexdigest()
+
+
+def record(duplicate):
+    raw = json.dumps(
+        {
+            "title": "Review",
+            "kind": "handoff",
+            "source_ids": [identity("source", "writer")],
+            "origin": "review",
+            "text": "café 東京",
+            "handoff": {"owner": "next", "status": "proposed", "acceptance": ["Check"]},
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    alternate = r'"\u006fwner": '
+    if duplicate:
+        alternate += '"earlier", "owner": '
+    result = raw.replace('"owner": ', alternate)
+    assert json.loads(result) == json.loads(raw)
+    return PREFIX + result
+
+
+def connect(root, env, *, revoked=False):
+    cfg = root / "team.json"
+    config = TEAM["_baseline"](root)
+    config["agents"]["reader"]["grants"]["platform"].append("write")
+    if revoked:
+        config["agents"]["reader"]["grants"]["platform"].remove("read")
+    TEAM["_write"](cfg, config)
+    app = service.build_team_app(service.TeamMemory.from_file(cfg, env))
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+async def request(api, env, name, text, status, *, actor="reader", flagged=True):
+    result = await api.post(
+        TEAM["PLATFORM"] + "/remember",
+        headers=TEAM["_headers"](env, actor),
+        json={"text": text, "request_id": name, "structured_artifact": flagged},
+    )
+    assert result.status_code in status
+    if result.status_code == 201:
+        assert result.json() == {"memory_id": identity(name, actor), "space": "platform"}
+    else:
+        reason = {
+            400: "invalid_request",
+            403: "space_access_denied",
+            409: "artifact_sources_unavailable",
+        }
+        assert result.json() == {"error": reason[result.status_code]}
+    return result.status_code
+
+
+async def exercise(root, seed):
+    env = TEAM["_credentials"]()
+    source, good, bad = identity("source", "writer"), record(False), record(True)
+    stats = {}
+    async with connect(root, env) as api:
+        if seed:
+            assert await TEAM["_remember"](api, env, SOURCE, request_id="source") == source
+            await request(api, env, "legacy", bad, [201])
+            return
+        stats["valid"] = await request(api, env, "valid", good, [201])
+        stats["write_only"] = await request(api, env, "denied", good, [403], actor="writer")
+        stats["other_space"] = await request(api, env, "denied", good, [403], actor="other")
+        stats["flagged"] = await request(api, env, "typed", bad, [400, 201])
+        stats["prefixed"] = await request(api, env, "prefix", bad, [400, 201], flagged=False)
+        stats["legacy"] = await request(api, env, "legacy", bad, [400, 201])
+        correction = await TEAM["_remember"](
+            api, env, "Current", revises=[source], request_id="fix"
+        )
+        assert correction == identity("fix", "writer")
+
+    async with connect(root, env) as api:
+        stats["valid_replay"] = await request(api, env, "valid", good, [201])
+        stats["legacy_replay"] = await request(api, env, "legacy", bad, [400, 201])
+        stats["inactive_source"] = await request(api, env, "new", good, [409])
+        ids = {
+            source: SOURCE,
+            correction: "Current",
+            identity("valid"): good,
+            identity("legacy"): bad,
+        }
+        absent = [identity("denied", who) for who in ("writer", "other")] + [identity("new")]
+        for flag, key in (("flagged", "typed"), ("prefixed", "prefix")):
+            if stats[flag] == 201:
+                ids[identity(key)] = bad
+            else:
+                absent.append(identity(key))
+        evidence = await TEAM["_evidence"](api, env, [*ids, *absent])
+        rows = {row["memory_id"]: row for row in evidence["records"]}
+        assert rows.keys() == ids.keys() and set(evidence["missing_ids"]) == set(absent)
+        for key, text in ids.items():
+            row = rows[key]
+            assert (
+                row["text"] == text and row["content_sha256"] == sha256(text.encode()).hexdigest()
+            )
+            assert row["agent"] == ("writer" if key in (source, correction) else "reader")
+            assert row["revision_state"] == ("inactive" if key == source else "active")
+            assert row["revises"] == ([source] if key == correction else [])
+        isolated = await api.post(
+            "/v1/spaces/other/evidence",
+            headers=TEAM["_headers"](env, "other"),
+            json={"ids": list(ids)},
+        )
+        assert isolated.status_code == 200
+        assert isolated.json()["records"] == [] and set(isolated.json()["missing_ids"]) == set(ids)
+        stats["observed"] = len(ids)
+        stats["absent"] = len(absent)
+    async with connect(root, env, revoked=True) as api:
+        stats["revoked_replay"] = await request(api, env, "valid", good, [403])
+        result = await api.post(
+            TEAM["PLATFORM"] + "/evidence",
+            headers=TEAM["_headers"](env, "reader"),
+            json={"ids": [source]},
+        )
+        assert result.status_code == 403 and result.json() == {"error": "space_access_denied"}
+    stats["passed"] = all(
+        stats[k] == 400 for k in ("flagged", "prefixed", "legacy", "legacy_replay")
+    )
+    print(json.dumps(stats, sort_keys=True))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+    assert Path(service.__file__).resolve().parents[2] == Path.cwd()
+    if len(sys.argv) == 2:
+        base = str(Path(sys.argv[1]).resolve())
+        with TemporaryDirectory() as tmp:
+            subprocess.run(
+                [sys.executable, "-B", "-P", str(Path(__file__).resolve()), "--seed", tmp],
+                env={**os.environ, "PYTHONPATH": base},
+                cwd=base,
+                check=True,
+            )
+            asyncio.run(exercise(Path(tmp), False))
+    else:
+        assert sys.argv[1] == "--seed" and len(sys.argv) == 3
+        assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == BASE
+        assert not subprocess.check_output(["git", "status", "--porcelain"])
+        asyncio.run(exercise(Path(sys.argv[2]), True))

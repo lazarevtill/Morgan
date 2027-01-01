@@ -73,6 +73,12 @@ and `support_event_ids`; fetch those IDs in a subsequent bounded call. No suppor
 expanded automatically. Legacy facts can have no support IDs; missing support remains uncertainty.
 Event `created_at` and `recorded_at` distinguish asserted time from ingestion time.
 
+In plain text, `morgan evidence` shows the requested `effective_at` when supplied. Each fact
+shows its available `valid_from`, `valid_to` and quoted `superseded_by` ID. A successor
+can be scheduled for later. A support warning describes source eligibility at the query
+time, independently of the fact interval. Use `--json` for the full record and source IDs.
+See the [display checks](measurements/2026-12-31-evidence-display/README.md).
+
 ### Closed historical fact imports
 
 A fact asserted with explicit start and end timestamps and an end no later than the
@@ -85,6 +91,17 @@ transactionally with `HistoricalIntervalConflict`, and existing source-protectio
 take precedence.
 This does not reconcile previously overlapping historical rows, change open-ended backdated
 writes, or partition current facts by author/scope.
+
+### Future-ended fact assertions
+
+SDK writers should submit a finite fact only when its end is later than its effective
+start. For an omitted start the store may advance the captured write clock to a
+predecessor's start under the write lock. If that leaves no positive interval, or if
+an explicit start is at or after the end, the store raises `ValueError` before changing
+the predecessor. Earlier source, support and scheduled-head checks retain precedence.
+This rule applies to new assertions. Explicitly cancelling a future fact with
+`close_fact` can still leave an empty interval. Existing rows are unchanged.
+See the [duration and atomicity checks](measurements/2027-01-01-finite-validity/README.md).
 
 ### Fact source protection
 

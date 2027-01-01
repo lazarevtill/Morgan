@@ -1,0 +1,66 @@
+import asyncio
+import json
+import logging
+import runpy
+import sys
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from morgan_brain.composition import register_the_settings_space
+from morgan_brain.memory.embedder import FakeEmbedder, hash_vector
+from morgan_brain.memory.store import erasure, spaces, vectors
+
+h = SimpleNamespace(**runpy.run_path(str(Path(sys.argv[1]) / "controls.py.txt")))
+h.configure_logging(logging.ERROR)
+
+
+async def check(folder):
+    path = str(Path(folder) / "case.db")
+    out = []
+
+    def watch(c):
+        s = spaces.active(c)
+        out.append([None if s is None else s.model, erasure.read_generation(c)])
+
+    with closing(h.open_db(path)) as first:
+        writer = h.gate(first)
+        for r in h.ROWS:
+            await writer.store(r)
+        watch(first)
+        h.snapshot.take(path, into=Path(folder), reason="before", clock=h.clock)
+
+        class Paused(FakeEmbedder):
+            async def embed_batch(self, texts):
+                assert not first.in_transaction
+                if len(out) == 1:
+                    assert texts == list(h.fingerprint.STRINGS)
+                    with closing(h.open_db(path)) as second:
+                        register_the_settings_space(
+                            second, h.Settings(embedding_model="other", embedding_dim=8)
+                        )
+                        watch(second)
+                return await super().embed_batch(texts)
+
+        result = await h.reembed(
+            first,
+            Paused(8),
+            h.Settings(embedding_model="first", embedding_dim=8),
+            everything=True,
+            clock=h.clock,
+        )
+        watch(first)
+    with closing(h.open_db(path)) as latest:
+        watch(latest)
+        rows = dict(
+            latest.execute(
+                "select m.id,v.embedding from vec_items v join vec_meta m on v.rowid=m.rowid"
+            )
+        )
+        assert rows == {r.id: vectors.pack(hash_vector(r.content, 8)) for r in h.ROWS}
+    return {"states": out, "returned": result.space.model, "embedded": result.embedded}
+
+
+with TemporaryDirectory() as tmp:
+    print(json.dumps(asyncio.run(check(tmp)), sort_keys=True))

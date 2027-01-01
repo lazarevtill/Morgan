@@ -1,0 +1,291 @@
+"""One admitted paper in, paragraph orders out. No answer or reference inputs.
+
+Times exclude encoding. Ingest measures schema creation and writes on open connections.
+prepare_ns covers lexical statistics and the double precision matrix. Per-question
+search_ns separates shared rendering (render), extra SQL checks (parity), and each arm.
+rrf times just the fusion step, reusing the timed dense and sqlite top 40.
+"""
+
+import asyncio
+import sqlite3
+from collections import Counter, defaultdict
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from hashlib import sha256
+from time import perf_counter_ns
+
+import numpy as np
+from structlog.testing import capture_logs
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.knowledge.extract import content_words
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.fts import to_match_query
+from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind
+
+NOW = datetime(2027, 1, 1, tzinfo=UTC)
+OWNER = "synthetic-reader"
+BODY = "SELECT rowid FROM bodies WHERE bodies MATCH ? ORDER BY rank, rowid LIMIT 40"
+HEADED = "SELECT rowid FROM headed WHERE headed MATCH ? ORDER BY bm25(headed, ?, 1), rowid LIMIT 20"
+
+
+def _require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def _requests(question, title_terms, abstract_terms, frequency, count):
+    terms = sorted(content_words(question))
+    no_title = [term for term in terms if term not in title_terms]
+    novel = [term for term in no_title if term not in abstract_terms]
+    rare = [term for term in terms if frequency[term] * 4 <= count]
+    plain = " ".join(terms) or question
+    return {
+        "morgan": question,
+        "content": plain,
+        "no_title": " ".join(no_title) or plain,
+        "subtract": " ".join(novel) or plain,
+        "rare": " ".join(terms + rare) or plain,
+        "novel": " ".join(terms + novel) or plain,
+    }
+
+
+def _index(db, passages):
+    with db:
+        db.execute(
+            "CREATE VIRTUAL TABLE bodies USING fts5(body, tokenize='unicode61 remove_diacritics 2')"
+        )
+        db.execute(
+            "CREATE VIRTUAL TABLE headed USING fts5(heading, body, "
+            "tokenize='unicode61 remove_diacritics 2')"
+        )
+        db.executemany("INSERT INTO bodies VALUES (?)", ((body,) for _, body in passages))
+        db.executemany("INSERT INTO headed VALUES (?, ?)", passages)
+
+
+def _fts(db, text, weight=None):
+    expression = to_match_query(text)
+    if not expression:
+        return []
+    if weight is None:
+        rows = db.execute(BODY, (expression,))
+    else:
+        rows = db.execute(HEADED, (expression, weight))
+    return [rowid - 1 for (rowid,) in rows]
+
+
+class _Vectors:
+    """One exact-text lookup per occurrence, even for duplicates across encoder batches."""
+
+    def __init__(self):
+        self.pending = {}
+
+    async def embed(self, text):
+        _require(text in self.pending, "unexpected gate encoder input")
+        return self.pending.pop(text)
+
+    async def embed_batch(self, texts):
+        return [await self.embed(text) for text in texts]
+
+
+async def _store(conn, cache, project, bodies, vectors):
+    gate = MemoryGate(
+        build_memory_module(conn, embedder=cache, dim=len(vectors[0]), clock=lambda: NOW)
+    )
+    for number, (body, vector) in enumerate(zip(bodies, vectors, strict=True)):
+        cache.pending[body] = vector
+        returned = await gate.store(
+            Memory(
+                id=str(number),
+                user_id=OWNER,
+                project=project,
+                content=body,
+                created_at=NOW,
+                source=MemorySource.TOOL_OBSERVED,
+                origin_kind=OriginKind.IMPORT,
+            )
+        )
+        _require(returned == str(number) and not cache.pending, "unexpected gate write")
+    return gate
+
+
+async def _search(gate, project, bodies, text, *, keyword_only):
+    result = await gate.recall(
+        MemoryQuery(user_id=OWNER, project=project, text=text, keyword_only=keyword_only, top_k=20)
+    )
+    if keyword_only:
+        expected = "keyword_only" if result.memories else "empty"
+    else:
+        expected = "no_floor"
+        _require(len(result.memories) == min(20, len(bodies)), "incomplete hybrid retrieval")
+    _require(
+        result.reason == expected and result.abstained == (expected == "empty"),
+        "unexpected gate fallback",
+    )
+    hits = []
+    for memory in result.memories:
+        _require(memory.id.isdecimal(), "unknown gate evidence ID")
+        number = int(memory.id)
+        _require(
+            0 <= number < len(bodies)
+            and memory.id == str(number)
+            and memory.user_id == OWNER
+            and memory.project == project
+            and memory.content == bodies[number]
+            and memory.source == MemorySource.TOOL_OBSERVED
+            and memory.origin_kind == OriginKind.IMPORT,
+            "unexpected gate evidence",
+        )
+        hits.append(number)
+    return hits
+
+
+def _dense(matrix, norms, vector):
+    query = np.asarray(vector, dtype=np.float64)
+    length = np.linalg.norm(query)
+    _require(np.isfinite(length) and length > 0, "invalid query vector")
+    # Use the same summation order on every row, including duplicates.
+    scores = np.einsum("ij,j->i", matrix, query) / (norms * length)
+    _require(np.isfinite(scores).all(), "invalid cosine")
+    return sorted(range(len(matrix)), key=scores.__getitem__, reverse=True)[:40]
+
+
+def _fuse(dense, lexical):
+    scores = defaultdict(float)
+    for ranking in (dense, lexical):
+        for position, number in enumerate(ranking, start=1):
+            scores[number] += 1 / (60 + position)
+    return sorted(scores, key=scores.__getitem__, reverse=True)[:20]
+
+
+async def _rank(doc, encode, conn, db):
+    pid, title, abstract, passages, questions = doc
+    project = sha256(pid.encode()).hexdigest()
+    bodies = [body for _, body in passages]
+    vectors = []
+    for offset in range(0, len(bodies), 16):
+        batch = bodies[offset : offset + 16]
+        encoded = encode("body", batch)
+        _require(len(encoded) == len(batch), "missing body vector")
+        vectors.extend(encoded)
+
+    start = perf_counter_ns()
+    title_terms, abstract_terms = content_words(title), content_words(abstract)
+    frequency = Counter(term for body in bodies for term in content_words(body))
+    matrix = np.asarray(vectors, dtype=np.float64)
+    norms = np.linalg.norm(matrix, axis=1)
+    _require(np.isfinite(norms).all() and (norms > 0).all(), "invalid body vector")
+    prepare_ns = perf_counter_ns() - start
+
+    cache = _Vectors()
+    start = perf_counter_ns()
+    gate = await _store(conn, cache, project, bodies, vectors)
+    ingest_ns = perf_counter_ns() - start
+    start = perf_counter_ns()
+    _index(db, passages)
+    sqlite_ingest_ns = perf_counter_ns() - start
+    search_ns = defaultdict(list)
+
+    @contextmanager
+    def timed(name):
+        start = perf_counter_ns()
+        yield
+        search_ns[name].append(perf_counter_ns() - start)
+
+    orders = []
+    changed_query = 0
+    for _, question in questions:
+        (query_vector,) = encode("query", [question])
+        hits = {}
+        with timed("empty"):
+            hits["empty"] = []
+        with timed("source"):
+            hits["source"] = list(range(min(20, len(bodies))))
+        with timed("sqlite"):
+            lexical = _fts(db, question)
+            hits["sqlite"] = lexical[:20]
+        for weight in (1, 2):
+            name = f"heading{weight}"
+            with timed(name):
+                hits[name] = _fts(db, question, weight)
+
+        with timed("render"):
+            requests = _requests(question, title_terms, abstract_terms, frequency, len(bodies))
+        changed_query += requests["novel"] != requests["content"]
+        with timed("parity"):
+            controls = {
+                name: _fts(db, text)[:20] for name, text in requests.items() if name != "morgan"
+            }
+            controls["morgan"] = hits["sqlite"]
+        for name, text in requests.items():
+            with timed(name):
+                hits[name] = await _search(gate, project, bodies, text, keyword_only=True)
+            _require(hits[name] == controls[name], f"FTS order mismatch for {name}")
+
+        with timed("dense"):
+            dense = _dense(matrix, norms, query_vector)
+            hits["dense"] = dense[:20]
+        with timed("rrf"):
+            hits["rrf"] = _fuse(dense, lexical)
+        with timed("hybrid"):
+            cache.pending[question] = query_vector
+            hits["hybrid"] = await _search(gate, project, bodies, question, keyword_only=False)
+            _require(not cache.pending, "unused query vector")
+        for order in hits.values():
+            _require(
+                len(order) == len(set(order)) <= 20 and all(0 <= n < len(bodies) for n in order),
+                "invalid paragraph order",
+            )
+        orders.append(hits)
+
+    return orders, {
+        "ingest_ns": ingest_ns,
+        "sqlite_ingest_ns": sqlite_ingest_ns,
+        "prepare_ns": prepare_ns,
+        "search_ns": dict(search_ns),
+        "changed_query": changed_query,
+    }
+
+
+def rank(doc, encode):
+    """Use synchronous encode(kind, texts) once per body batch and once per question."""
+    with (
+        capture_logs(),
+        closing(open_db(":memory:")) as conn,
+        closing(sqlite3.connect(":memory:")) as db,
+    ):
+        return asyncio.run(_rank(doc, encode, conn, db))
+
+
+if __name__ == "__main__":
+    terms = _requests(
+        "rose orange branch", {"rose"}, {"orange"}, Counter(rose=2, orange=1, branch=1), 4
+    )
+    _require(terms["rare"] == "branch orange rose branch orange", "rarity threshold")
+    _require(
+        terms["no_title"] == "branch orange"
+        and terms["subtract"] == "branch"
+        and terms["novel"] == "branch orange rose branch",
+        "metadata weighting",
+    )
+    calls = []
+
+    def synthetic(kind, texts):
+        calls.append((kind, len(texts)))
+        return [[1.0, float(text == "cobalt")] for text in texts]
+
+    rows = [["", "orchid"], ["", "cobalt"]] + [["cobalt", "neutral"]] * 40
+    document = ["paper", "Orchid", "garden", rows, [["a", "orchid cobalt"], ["b", "?"]]]
+    (first, second), times = rank(document, synthetic)
+    _require(
+        calls == [("body", 16), ("body", 16), ("body", 10), ("query", 1), ("query", 1)],
+        "encoder schedule",
+    )
+    _require(len(first) == 14 and times["changed_query"] == 1, "request coverage")
+    _require(
+        first["sqlite"] == first["content"] == [0, 1] and first["novel"] == [1, 0], "weighted FTS"
+    )
+    _require(first["subtract"] == [1] and second["novel"] == [], "request fallbacks")
+    _require(len(first["heading2"]) == 20 and second["dense"][:2] == [0, 2], "control orders")
+    _require(_fuse([2, 1], [1, 2]) == [2, 1], "fusion tie")

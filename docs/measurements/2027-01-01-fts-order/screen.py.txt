@@ -1,0 +1,123 @@
+"""Run python -B screen.py NEW_DIR from main, or rescore an existing JSON receipt."""
+
+import json
+import os
+import resource
+import subprocess
+import sys
+from fractions import Fraction
+from math import ceil
+from pathlib import Path
+from random import Random
+from statistics import median
+from time import monotonic_ns
+
+from tests.benchmarks import scoped_recall as sr
+
+HERE = Path(__file__).resolve().parent
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+ORDERS = ("AO", "OA") * 3
+CASES = {"16": "16.db", "4": "4.db", "all": "16.db"}
+
+
+def percentile(values, q):
+    return sorted(values)[ceil(len(values) * q) - 1]
+
+
+def savings(pairs):
+    changes = [1 - Fraction(sum(right), sum(left)) for left, right in pairs]
+    rng = Random(301)  # noqa: S311 - paired bootstrap
+    draws = [median(rng.choices(changes, k=len(changes))) for _ in range(10_000)]
+    arms = {}
+    for label, calls in zip("AO", zip(*pairs, strict=True), strict=True):
+        pooled = [t for call in calls for t in call]
+        arms[label] = {
+            "pooled_ns": [percentile(pooled, q) for q in (0.50, 0.95, 0.99)],
+            "median_total_ns": median(map(sum, calls)),
+            "median_p95_ns": median(percentile(group, 0.95) for group in calls),
+        }
+    return {
+        "arms": arms,
+        "saving": float(median(changes)),
+        "ci": [float(percentile(draws, q)) for q in (0.025, 0.975)],
+        "wins": sum(x > 0 for x in changes),
+        "enough": median(changes) >= Fraction(1, 5),
+    }
+
+
+def score(receipt):
+    manifest = json.loads((HERE / "manifest.json").read_bytes())["35771"]
+    setup = receipt["setup"]
+    assert setup["revision"] == BASE and setup["seed"] == 35771
+    assert len(receipt["cpu"]) == 1 and tuple(receipt["orders"]) == ORDERS
+    observed, result = {}, {}
+    for order, records in zip(ORDERS, receipt["runs"], strict=True):
+        assert list(records) == list(order)
+        for arm in order:
+            assert records[arm].keys() == CASES.keys()
+            for label, database in CASES.items():
+                row = records[arm][label]
+                assert row["database_sha256"] == setup["databases"][database]
+                assert row["queries_sha256"] == manifest[label]["queries_sha256"]
+                pair = row["ranks_sha256"], row["payload_sha256"]
+                assert all(len(key) == 64 for key in pair)
+                assert pair == observed.setdefault(label, pair)
+                assert len(row["ns"]) == 64 and all(type(x) is int and x > 0 for x in row["ns"])
+    for cell in CASES:
+        totals = {}
+        for group in ("mix", "common", "miss"):
+            kinds = [q["kind"] for q in manifest[cell]["counts"]] * 4
+
+            def select(values, kinds=kinds, group=group):
+                return [t for t, k in zip(values, kinds, strict=True) if group in ("mix", k)]
+
+            totals[group] = savings(
+                [
+                    (select(run["A"][cell]["ns"]), select(run["O"][cell]["ns"]))
+                    for run in receipt["runs"]
+                ]
+            )
+        result[cell] = totals
+    enough = all(result[cell]["mix"]["enough"] for cell in ("16", "4"))
+    return {"cells": result, "proceed": enough and any(setup["compatible"].values())}
+
+
+def run(directory):
+    cpu = sorted(os.sched_getaffinity(0))
+    assert len(cpu) == 1 and sr.revision(Path.cwd()) == BASE
+    assert not directory.exists()
+    start = monotonic_ns()
+
+    def child(script, *args):
+        return json.loads(
+            subprocess.check_output(  # noqa: S603 - local frozen driver
+                [sys.executable, "-B", HERE / script, directory, *args]
+            )
+        )
+
+    setup = child("prepare.py")
+    runs = [{arm: child("worker.py", arm) for arm in order} for order in ORDERS]
+    assert sr.revision(Path.cwd()) == BASE
+    return {
+        "cpu": cpu,
+        "setup": setup,
+        "orders": ORDERS,
+        "runs": runs,
+        "elapsed_ns": monotonic_ns() - start,
+        "child_peak_kib": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+        "bytes": sum(f.stat().st_size for f in directory.iterdir()),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Use Python with assertions enabled")
+    _, target = sys.argv
+    path = Path(target)
+    if path.is_file():
+        data = json.loads(path.read_bytes())
+        assert data["score"] == score(data)
+        print(json.dumps(data["score"]))
+    else:
+        data = run(path)
+        print(json.dumps({**data, "score": score(data)}, separators=(",", ":")))

@@ -65,7 +65,7 @@ class FakeExactBackend:
         if self.generation_hook:
             await self.generation_hook()
         return ChatResult(
-            text=json.dumps(self.answer),
+            text=self.answer if isinstance(self.answer, str) else json.dumps(self.answer),
             model=request.model,
             usage=Usage(input_tokens=count.input_tokens, output_tokens=9),
         )
@@ -296,6 +296,10 @@ async def test_top_one_fork_abstains_and_exposes_both_references(monkeypatch):
         {"answer": "Coffee", "evidence_ids": ["invented"], "abstained": False},
         {"answer": "Coffee", "evidence_ids": [], "abstained": False},
         {"answer": "UNKNOWN", "evidence_ids": ["source"], "abstained": True},
+        '{"answer":"Tea","answer":"Tea","evidence_ids":["source"],"abstained":false}',
+        r'{"answer":"Tea","evidence_ids":["invented"],"evidence_\u0069ds":["source"],'
+        r'"abstained":false}',
+        '{"answer":"Tea","evidence_ids":["source"],"abstained":true,"abstained":false}',
     ],
 )
 async def test_invalid_citations_commit_no_turn(answer):
@@ -837,6 +841,48 @@ async def test_oversized_metadata_bytes_distinct_from_no_evidence():
             config=config,
         )
     assert len(backend.counted) == 1
+
+
+async def test_overlapping_groups_leave_a_count_for_the_smaller_request():
+    backend = FakeExactBackend()
+    config = StrictContextConfig()
+    request = strict_request("fake", config)
+    records = [
+        Memory(id="a", user_id="owner", content="Tea", source="user_stated"),
+        Memory(
+            id="b",
+            user_id="owner",
+            content="Summary",
+            kind="semantic",
+            source="agent_inferred",
+            support_state="current",
+            support_event_ids=["c", "d"],
+        ),
+        Memory(id="c", user_id="owner", content="x" * 5000, source="user_stated"),
+        Memory(id="d", user_id="owner", content="Notes", source="tool_observed"),
+    ]
+    # Removing the last two groups keeps both sources through the fact.
+    groups = [["a"], ["b", "c", "d"], ["c"], ["d"]]
+    closure = EvidenceClosure(records, groups, 1, ["a", "b", "c", "d"], None)
+    history = [Message(user_id="owner", role=Role.USER, content="Earlier")]
+    initial = render_messages([], [], "Tea?")
+    base = await count_request(backend, initial, request)
+    packed = await pack_context(
+        closure,
+        counter=CountedRequest(backend, request, base),
+        history=history,
+        text="Tea?",
+        config=config,
+    )
+    assert [messages for messages, _, _ in backend.counted] == [
+        initial,
+        render_messages(records, history, "Tea?"),
+        render_messages(records, [], "Tea?"),
+        render_messages(records[:1], [], "Tea?"),
+    ]
+    assert packed.records == records[:1]
+    assert packed.counter_calls == len(backend.counted) == 4
+    assert packed.count is backend.counted[-1][2]
 
 
 async def test_budget_can_keep_whole_first_group_and_drop_later_group():

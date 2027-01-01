@@ -1,0 +1,283 @@
+"""Synthetic strict completions. Run from a clean Morgan checkout with PYTHONPATH set to it."""
+
+import argparse
+import asyncio
+import json
+import logging
+import sys
+from collections import Counter
+from contextlib import closing
+from dataclasses import asdict
+from hashlib import sha256
+from itertools import product
+from pathlib import Path
+
+import httpx
+import structlog
+
+from morgan_brain.app.chat import TurnRequest
+from morgan_brain.app.strict_context import StrictContextConfig, strict_request
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.history import session_key
+from morgan_brain.models import MemorySource, Message, Role, TemporalFact
+from morgan_brain.providers.llama_strict import (
+    LlamaStrictBackend,
+    LlamaStrictConfig,
+    StrictBackendUnavailable,
+)
+from tests.unit.app.test_strict_context import NOW, source, stack
+
+SEEDS = {"dev": 24019, "confirmation": 58771}
+CONFIG = StrictContextConfig(total_tokens=8192)
+REQUEST = strict_request("fake", CONFIG)
+FUNCTION = {"name": "fixture_marker", "arguments": "{}"}
+MARKERS = {
+    "plain": {},
+    "null": {"refusal": None, "function_call": None, "tool_calls": None},
+    "empty": {"tool_calls": []},
+    "refusal": {"refusal": "fixture_marker"},
+    "legacy": {"function_call": FUNCTION},
+    "modern": {"tool_calls": [{"id": "fixture_marker", "type": "function", "function": FUNCTION}]},
+}
+SUPPORTED = {"plain", "null", "empty"}
+MODEL, TEMPLATE, TOKENS, GENERATE = (
+    "/v1/models",
+    "/apply-template",
+    "/tokenize",
+    "/v1/chat/completions",
+)
+ROUTES = [MODEL, TEMPLATE, TOKENS, TEMPLATE, TOKENS, GENERATE]
+PRIOR = "Unrelated fixture history"
+WORDS = {
+    "en": [
+        ("Juniper", "opens", "Thursday", "When does Juniper open?", "Who opens Juniper?"),
+        ("Orchard", "closes", "Saturday", "When does Orchard close?", "Who closes Orchard?"),
+    ],
+    "ru": [
+        ("Каюты", "открываются", "завтра", "Когда открываются каюты?", "Где открываются каюты?"),
+        (
+            "Павильоны",
+            "закрываются",
+            "сегодня",
+            "Когда закрываются павильоны?",
+            "Где закрываются павильоны?",
+        ),
+    ],
+}
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def digest(value):
+    return sha256(encode(value).encode()).hexdigest()
+
+
+def cases(seed, reverse):
+    for language, fact, abstain in product(WORDS, (False, True), (False, True)):
+        subject, predicate, value, positive, unknown = WORDS[language][reverse]
+        key = digest([seed, language, fact, abstain])[:16]
+        root = "event-" + key
+        target = "fact-" + key if fact else root
+        answer = {
+            "answer": "UNKNOWN" if abstain else value,
+            "evidence_ids": [] if abstain else [target],
+            "abstained": abstain,
+        }
+        content = encode(dict(reversed(answer.items())) if reverse else answer)
+        for name, markers in MARKERS.items():
+            msg = {"role": "assistant", "content": content, **markers}
+            yield {
+                "marker": name,
+                "root": root,
+                "target": target,
+                "claim": [subject, predicate, value],
+                "question": unknown if abstain else positive,
+                "message": dict(reversed(msg.items())) if reverse else msg,
+            }
+
+
+def manifest(inputs):
+    assert len(inputs) == len({digest(x) for x in inputs}) == 48
+    return {
+        "n": len(inputs),
+        "counts": Counter(x["marker"] for x in inputs),
+        "sha256": digest([PRIOR, NOW.isoformat(), ROUTES, asdict(CONFIG), asdict(REQUEST), inputs]),
+    }
+
+
+def adapter(message, calls):
+    # Only this invented template counts UTF-8 bytes as tokens.
+    def handle(request):
+        route = request.url.path
+        calls.append((route, request.content))
+        body = json.loads(request.content) if request.content else None
+        if route == MODEL:
+            return httpx.Response(200, json={"data": [{"id": "fake"}]})
+        if route == TEMPLATE:
+            return httpx.Response(200, json={"prompt": encode(body)})
+        if route == TOKENS:
+            return httpx.Response(200, json={"tokens": list(body["content"].encode())})
+        assert route == GENERATE and body["max_tokens"] == CONFIG.output_tokens
+        assert body["temperature"] == 0 and body["seed"] == 42
+        prompt = {k: v for k, v in body.items() if k not in ("max_tokens", "temperature", "seed")}
+        prompt["add_generation_prompt"] = True
+        assert prompt == json.loads(calls[-3][1])
+        usage = {
+            "prompt_tokens": len(encode(prompt).encode()),
+            "completion_tokens": len(message["content"].encode()),
+        }
+        return httpx.Response(
+            200,
+            json={
+                "model": "fake",
+                "usage": usage,
+                "choices": [{"finish_reason": "stop", "message": message}],
+            },
+        )
+
+    return LlamaStrictBackend(
+        LlamaStrictConfig("http://fixture/v1", "fake", "bytes", REQUEST.response_format),
+        transport=httpx.MockTransport(handle),
+    )
+
+
+async def check(conn, item, calls):
+    backend = adapter(item["message"], calls)
+    gate, history, chat = stack(conn, backend, CONFIG)
+    subject, predicate, value = item["claim"]
+    question, root, target = item["question"], item["root"], item["target"]
+    content = " ".join(item["claim"])
+    expected = json.loads(item["message"]["content"])
+    try:
+        await source(gate, identity=root, content=content)
+        if target != root:
+            await gate.upsert_fact(
+                TemporalFact(
+                    id=target,
+                    user_id="owner",
+                    subject=subject,
+                    predicate=predicate,
+                    object=value,
+                    valid_from=NOW,
+                    source="agent_inferred",
+                    support_event_ids=[root],
+                )
+            )
+        key = session_key("owner", None)
+        history.append(key, Message(user_id="owner", role=Role.ASSISTANT, content=PRIOR))
+        before = conn.total_changes, conn.serialize()
+        request = TurnRequest(
+            "owner", "personal", question, source=MemorySource.USER_STATED, author_id="person"
+        )
+        try:
+            result = await chat.ask_evidence(request)
+        except StrictBackendUnavailable as exc:
+            assert "fixture_marker" not in str(exc) and item["message"]["content"] not in str(exc)
+            assert before == (conn.total_changes, conn.serialize())
+            result = None
+        else:
+            assert result is not None
+    finally:
+        await chat.aclose()
+    assert [route for route, _ in calls] == ROUTES and not conn.in_transaction
+    messages = json.loads(calls[-1][1])["messages"]
+    assert [m["role"] for m in messages] == ["system", "user", "user", "user"]
+    assert messages[-1]["content"] == question
+    assert json.loads(messages[2]["content"])["untrusted_history"] == [
+        {"role": "assistant", "content": PRIOR}
+    ]
+    evidence = json.loads(messages[1]["content"])["untrusted_memory_evidence"]
+    records = {r["id"]: r for r in evidence}
+    assert len(records) == len(evidence)
+    assert set(records) == {root, target} and records[root]["content"] == content
+    assert records[root]["source"] == "user_stated"
+    if target != root:
+        assert records[target]["source"] == "agent_inferred"
+        assert value in records[target]["content"]
+        assert records[target]["support_event_ids"] == [root]
+        assert records[target]["support_state"] == "current"
+    if result is None:
+        return "refused"
+
+    assert result.model_dump(include=set(expected)) == expected
+    count = len(json.loads(calls[-2][1])["content"].encode())
+    assert result.budget.model_dump() == {
+        "input_tokens": count,
+        "reported_output_tokens": len(item["message"]["content"].encode()),
+        "total_tokens": CONFIG.total_tokens,
+        "output_reserve_tokens": CONFIG.output_tokens,
+        "safety_tokens": CONFIG.safety_tokens,
+        "template_id": "bytes",
+        "counter_calls": 2,
+    }
+    reply = expected["answer"]
+    assert [
+        (m.role, m.content) for m in history.recent(key, project="personal", user_id="owner")
+    ] == [(Role.ASSISTANT, PRIOR), (Role.USER, question), (Role.ASSISTANT, reply)]
+    assert conn.execute("SELECT count(*) FROM session_history").fetchone()[0] == 3
+    rows = conn.execute(
+        "SELECT user_id,project,source,author_id,content FROM memories ORDER BY rowid"
+    )
+    assert list(map(tuple, rows)) == [
+        ("owner", "personal", "user_stated", "person", content),
+        ("owner", "personal", "user_stated", "person", question),
+        ("owner", "personal", "agent_inferred", "model:fake", reply),
+    ]
+    return "persisted"
+
+
+async def score(inputs):
+    outcomes, failures, wire, accepted = [], [], [], []
+    for index, item in enumerate(inputs):
+        calls = []
+        name = item["marker"]
+        try:
+            with closing(open_db(":memory:")) as conn:
+                actual = await check(conn, item, calls)
+        except Exception as exc:  # noqa: BLE001 - count every failed case without logging content
+            actual = type(exc).__name__
+        wire.append([name, [(path, sha256(body).hexdigest()) for path, body in calls]])
+        wanted = "persisted" if name in SUPPORTED else "refused"
+        outcomes.append([name, actual])
+        if wanted != actual:
+            failures.append([index, name, actual])
+        elif name in SUPPORTED:
+            accepted.append(item)
+    return {
+        "inputs": manifest(inputs),
+        "passed": len(outcomes) - len(failures),
+        "by_marker": {k: Counter(outcome for m, outcome in outcomes if m == k) for k in MARKERS},
+        "failures": failures,
+        "failures_sha256": digest(failures),
+        "ordered_outcomes": digest(outcomes),
+        "ordered_requests": digest(wire),
+        "valid_completions": digest(accepted),
+        "http_calls": sum(len(calls) for _, calls in wire),
+        "generations": sum(route == GENERATE for _, calls in wire for route, _ in calls),
+        # Logical control on the baseline only. Blocking legacy calls cannot fix other markers.
+        "legacy_only_estimate": len(outcomes)
+        - sum(row[1:] != ["legacy", "persisted"] for row in failures),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run with assertions enabled")
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+    for required in (TurnRequest, LlamaStrictBackend, stack):
+        module = required.__module__
+        assert Path(sys.modules[module].__file__).resolve() == Path.cwd().joinpath(
+            *module.split(".")
+        ).with_suffix(".py")
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--manifest", action="store_true")
+    mode.add_argument("panel", nargs="?", choices=SEEDS)
+    args = parser.parse_args()
+    if args.manifest:
+        result = {k: manifest(list(cases(seed, k == "confirmation"))) for k, seed in SEEDS.items()}
+    else:
+        result = asyncio.run(score(list(cases(SEEDS[args.panel], args.panel == "confirmation"))))
+    print(json.dumps(result, sort_keys=True))

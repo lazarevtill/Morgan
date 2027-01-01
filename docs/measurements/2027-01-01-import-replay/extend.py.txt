@@ -1,0 +1,19 @@
+"""Extend only the exact replay workload without changing its setup or scorer."""
+
+from hashlib import sha256
+from pathlib import Path
+
+source = Path("cost.py").read_bytes()
+if sha256(source).hexdigest() != "d201bb01b01132daa6fdfffed004180cde20953fb68646021e47ab26448e3584":
+    raise ValueError("Unexpected cost driver")
+code = source.decode()
+for before, after in (
+    ('{"exact": 128, "resume": 32}', '{"exact": 384}'),
+    ("range(count + WARMUP + 1)", "range(count // 3 + WARMUP + 1)"),
+    ("enumerate(files[1:])", "enumerate(files[1:] + files[1 + WARMUP :] * 2)"),
+):
+    if code.count(before) != 1:
+        raise ValueError("Missing measurement step")
+    code = code.replace(before, after)
+with Path("long.py").open("x", encoding="utf-8", newline="\n") as output:
+    output.write(code)

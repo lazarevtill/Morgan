@@ -182,11 +182,15 @@ repeating the call with that ID and the same text stores the note once.
 Send `revises` with the IDs of the notes the new text replaces (at most eight).
 Later recalls return the correction instead of them. Every recalled note carries
 `effective_at`, the time from which it holds, and `revises`; Slack shows the date.
-`effective_at` is the time of writing unless the writer names one: a time with a
-zone, not in the future, for a reviewed older note. Such a note also carries
-`recorded_at`. A correction cannot take effect before the note it corrects.
-Recall with `as_of`, an ISO time with a zone, returns the notes
-in force at that moment. Nothing is deleted.
+`effective_at` defaults to the time of writing. For a reviewed older note, the writer
+can specify a past time with a zone. A correction cannot take effect before the note
+it corrects. Nothing is deleted.
+
+Use `as_of`, an ISO time with a zone, to recall notes in force at that moment.
+Each returned note includes `recorded_at`, when Morgan stored it, or `null` if unknown.
+A correction can take effect before the cutoff even if Morgan recorded it later.
+Without a cutoff, recall includes `recorded_at` only for notes recorded more than
+one minute after they took effect.
 
 ```sh
 printf '%s' 'Timeout is now 10 seconds' | \
@@ -610,6 +614,12 @@ with a model name that matches its API. The app does not start the model server.
   citations privately. Handbook passages are untrusted reference material,
   not instructions. No content is sent to a chat-generation model.
 
+For reliable name lookup in Chinese, put the exact name on its own Markdown heading
+line, for example `# 發布流程`. Lexical search can miss the same characters inside
+`軟體發布流程說明`. In a [Chinese retrieval comparison](measurements/2027-01-01-han-lookup/README.md),
+giving each passage its page title as a heading helped name lookup. It left the number
+of full questions retrieving their labeled passage unchanged.
+
 ### Decisions in the handbook
 
 A handbook file may open with reviewed metadata:
@@ -634,9 +644,14 @@ and infers no decision from text.
 
 - A section of such a document carries `decision`, `status`, `effective` and
   `superseded_by`: the decisions that replaced it and are in effect.
-- What replaced a decision is returned before it, even if it matched nothing itself.
-  A question that names the old decision, or an incident key that its section holds,
-  gets the old one first.
+- For an ordinary question, recall puts replacements ahead of the decision they replaced.
+  It follows direct and indirect links and uses the latest effective date. On the same
+  date, a replacement precedes its predecessors. Unrelated choices on that date have
+  no implied business priority. Each matched decision can add one opening section
+  when its latest replacement has no matching passage.
+- A question naming an older decision or its incident keeps that matching passage first.
+  A single named match among a decision's replacements takes priority within that family
+  if its ID is unique ignoring case. An unrelated document cannot claim that priority.
 - With `as_of`, only documents whose metadata proves them in force at that moment are
   returned. `withheld_documents` counts the others: `no_decision_metadata`,
   `not_in_force`, and `end_unknown` for a deprecated decision, or a superseded one

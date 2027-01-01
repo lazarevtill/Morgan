@@ -1,0 +1,180 @@
+"""Supplemental Linux CPU diagnostic for validate_answer on unique JSON keys."""
+
+import json
+import os
+import platform
+import random
+import subprocess
+import sys
+from hashlib import sha256
+from pathlib import Path
+from statistics import median
+from time import perf_counter_ns, process_time_ns
+
+SCRIPT = Path(__file__).resolve()
+HEADS = {
+    "A": "d046439ec52519357627ae08ec51989b933b0056",
+    "B": "15ce1e50350212a124695e1b958fc9da164a7b4c",
+}
+N = 1000
+CASES = {
+    "short": ("a" * 80, 1),
+    "medium": ("b" * 512, 4),
+    "escaped": ('"茶" café 🍵', 2),
+    "abstain": ("UNKNOWN", 0),
+    "maximum": ("m" * 8192, 32),
+    "length": ("m" * 8193, 32),
+    "width": ("n", 33),
+    "absent": ("o", 1),
+}
+INVALID = {"length", "width", "absent"}
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Check failed: environment, validation parity or timing counts")
+
+
+def worker(pair):
+    import pydantic
+    import pydantic_core
+
+    from morgan_brain.app import strict_context as sc
+
+    module = Path(sc.__file__).resolve()
+    require(module == Path.cwd() / "morgan_brain/app/strict_context.py")
+    ids = [f"id-{i:02}" for i in range(33)]
+    sources = [sc.Memory(id=i, user_id="u", content="Tea", source="user_stated") for i in ids]
+    texts, supplied = {}, {}
+    for name, (answer, width) in CASES.items():
+        expected = {
+            "answer": answer,
+            "evidence_ids": ["missing"] if name == "absent" else ids[:width],
+            "abstained": width == 0,
+        }
+        texts[name] = json.dumps(expected, separators=(",", ":"))
+        supplied[name] = sources[: max(1, width)]
+        try:
+            result = sc.validate_answer(texts[name], supplied[name])
+        except sc.StrictContextError as exc:
+            require(name in INVALID and type(exc) is sc.StrictContextError)
+            require(exc.reason == "citation_invalid" and not exc.evidence_ids)
+        else:
+            require(name not in INVALID and result.model_dump() == expected)
+
+    def call(text, records):
+        try:
+            sc.validate_answer(text, records)
+        except sc.StrictContextError as exc:
+            return exc.reason
+        return "ok"
+
+    order = list(CASES) * N
+    random.Random(3022 + pair).shuffle(order)  # noqa: S311 - paired sample order
+    samples = {c: [] for c in CASES}
+    for name in CASES:
+        for _ in range(100):
+            call(texts[name], supplied[name])
+    start = process_time_ns()
+    for name in order:
+        text, records = texts[name], supplied[name]
+        before = perf_counter_ns()
+        outcome = call(text, records)
+        samples[name].append((perf_counter_ns() - before, outcome))
+    cpu = process_time_ns() - start
+    ranks = {}
+    for name, calls in samples.items():
+        want = "citation_invalid" if name in INVALID else "ok"
+        require(len(calls) == N and all(v == want and ns > 0 for ns, v in calls))
+        ns = sorted(t for t, _ in calls)
+        ranks[name] = [ns[499], ns[949], ns[989]]
+    return {
+        "validator": sha256(module.read_bytes()).hexdigest(),
+        "common": {
+            "pydantic": pydantic.__version__,
+            "core": pydantic_core.__version__,
+            "texts": {k: sha256(v.encode()).hexdigest() for k, v in texts.items()},
+        },
+        "block": {"ns": ranks, "cpu_ns": cpu},
+    }
+
+
+def delta(before, after):
+    change = [b - a for a, b in zip(before, after, strict=True)]
+    return {
+        "A": median(before) / 1000,
+        "B": median(after) / 1000,
+        "delta_us": median(change) / 1000,
+        "relative": median(d / a for d, a in zip(change, before, strict=True)),
+    }
+
+
+def summarize(blocks):
+    result, flags = {}, []
+    for name in CASES:
+        case = result[name] = {}
+        for index, percentile in enumerate(("p50", "p95", "p99")):
+            a, b = [[block[k]["ns"][name][index] for block in blocks] for k in HEADS]
+            stats = case[percentile] = delta(a, b)
+            if name in ("short", "medium") and index == 0:
+                diffs = [y - x for x, y in zip(a, b, strict=True)]
+                rng = random.Random(301)  # noqa: S311 - bootstrap draws
+                draws = sorted(median(rng.choices(diffs, k=8)) for _ in range(10_000))
+                stats["ci95_us"] = [draws[i] / 1000 for i in (249, 9749)]
+                if stats["delta_us"] > 10 and draws[249] > 0:
+                    flags.append(name + "_median")
+            if name == "maximum" and index == 1 and stats["delta_us"] > 100:
+                flags.append("maximum_p95")
+    cpu = delta(*[[block[k]["cpu_ns"] / (N * len(CASES)) for block in blocks] for k in HEADS])
+    return {"latency_us": result, "cpu_us_per_call": cpu, "review_flags": flags}
+
+
+def replay(a, b):
+    (cpu,) = os.sched_getaffinity(0)
+    require(os.getenv("PYTHONHASHSEED") == "0")
+    roots = {"A": Path(a).resolve(), "B": Path(b).resolve()}
+    blocks, checksums, common = [], {}, None
+    for pair in range(8):
+        block = {}
+        for arm in "BA" if pair % 2 else "AB":
+            root = roots[arm]
+            require(
+                subprocess.check_output(["/usr/bin/git", "rev-parse", "HEAD"], cwd=root)
+                .decode()
+                .strip()
+                == HEADS[arm]
+            )
+            require(
+                not subprocess.check_output(["/usr/bin/git", "status", "--porcelain"], cwd=root)
+            )
+            data = json.loads(
+                subprocess.check_output(
+                    [sys.executable, "-B", "-P", str(SCRIPT), "--worker", str(pair)],
+                    cwd=root,
+                    env=dict(os.environ, PYTHONPATH=str(root)),
+                )
+            )
+            common = common or data["common"]
+            require(common == data["common"])
+            require(checksums.setdefault(arm, data["validator"]) == data["validator"])
+            block[arm] = data["block"]
+        blocks.append(block)
+    return {
+        "cpu": cpu,
+        "python": platform.python_version(),
+        "kernel": platform.release(),
+        "script": sha256(SCRIPT.read_bytes()).hexdigest(),
+        "heads": HEADS,
+        "validators": checksums,
+        "per_case_per_block": N,
+        "expected_refusals": sorted(INVALID),
+        "blocks": blocks,
+        **common,
+        **summarize(blocks),
+    }
+
+
+if __name__ == "__main__":
+    mode, arg = sys.argv[1:]
+    report = worker(int(arg)) if mode == "--worker" else replay(mode, arg)
+    print(json.dumps(report, separators=(",", ":")))

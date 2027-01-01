@@ -1,0 +1,23 @@
+{
+  "source": "Manual transcription of the independent run's console traceback; no partial driver JSON was emitted.",
+  "platform": "Ubuntu WSL2, logical CPU 9",
+  "panel": "dev",
+  "arm": "A",
+  "head": "d046439ec52519357627ae08ec51989b933b0056",
+  "observer_head": "84c1db096ee50c8cf398745bfb7b2f393d24c4f1",
+  "driver_sha256_lf": "be5eaa8826734a4ed83de7015e4426a734322c82f180a6e90a29430f77623239",
+  "schedules_sha256_lf": "620a44eb3bae56b2c4c3e3512936ded2c37f46a33a810adf9feb3b052ce6ef4d",
+  "unwrapped_pytest": {"A": "1 passed", "B": "1 passed"},
+  "process_exit": 1,
+  "error": "AssertionError",
+  "stage": "Restarted writer's direct evidence read, ordinal 5",
+  "fixture_file": "tests/integration/test_team_portability_revocation.py",
+  "fixture_line": 135,
+  "observer_path": "observe.py.txt",
+  "observer_lines": [239, 217, 169, 149, 86],
+  "failed_assertion": "revision_state did not equal the expected active or inactive label",
+  "reported_peak_kib": 63896,
+  "reported_wall_seconds": -1.88,
+  "limits": "GNU time printed a negative elapsed interval. It is not a duration estimate or a clock trace. The driver did not report the active schedule, row values or a partial receipt. The stack alone establishes neither the trigger nor the cause.",
+  "disposition": "Unexpected observer failure. Development did not pass. Confirmation withheld."
+}

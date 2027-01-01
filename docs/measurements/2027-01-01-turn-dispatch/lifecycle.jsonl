@@ -1,0 +1,72 @@
+{"mode": "direct", "stage": "query", "action": "swap", "result": "success", "events": ["query", "query"], "retry": false}
+{"mode": "default", "stage": null, "action": "stable", "result": "success", "events": ["query", "answer", "store1", "store2"], "retry": false}
+{"mode": "default", "stage": null, "action": "readonly", "result": "DatabaseNeedsMigration", "events": [], "retry": true}
+{"mode": "default", "stage": "query", "action": "mismatch", "result": "EmbeddingSpaceMismatch", "events": ["query", "query"], "retry": true}
+{"mode": "default", "stage": "query", "action": "width", "result": "EmbeddingSpaceMismatch", "events": ["query", "query"], "retry": true}
+{"mode": "default", "stage": "query", "action": "swap", "result": "StoreInterruptedByForget", "events": ["query", "query"], "retry": true}
+{"mode": "default", "stage": "query", "action": "cancel", "result": "CancelledError", "events": ["query"], "retry": true}
+{"mode": "default", "stage": "query", "action": "refused", "result": "ProviderRefused", "events": ["query"], "retry": true}
+{"mode": "default", "stage": "query", "action": "rollback", "result": "success", "events": ["query", "answer", "store1", "store2"], "retry": false}
+{"mode": "default", "stage": "answer", "action": "swap", "result": "StoreInterruptedByForget", "events": ["query", "answer"], "retry": true}
+{"mode": "default", "stage": "answer", "action": "cancel", "result": "CancelledError", "events": ["query", "answer"], "retry": true}
+{"mode": "default", "stage": "answer", "action": "refused", "result": "ProviderRefused", "events": ["query", "answer"], "retry": true}
+{"mode": "default", "stage": "answer", "action": "rollback", "result": "success", "events": ["query", "answer", "store1", "store2"], "retry": false}
+{"mode": "default", "stage": "store1", "action": "swap", "result": "StoreInterruptedByForget", "events": ["query", "answer", "store1"], "retry": true}
+{"mode": "default", "stage": "store1", "action": "cancel", "result": "CancelledError", "events": ["query", "answer", "store1"], "retry": true}
+{"mode": "default", "stage": "store1", "action": "refused", "result": "ProviderRefused", "events": ["query", "answer", "store1"], "retry": true}
+{"mode": "default", "stage": "store1", "action": "rollback", "result": "success", "events": ["query", "answer", "store1", "store2"], "retry": false}
+{"mode": "default", "stage": "store2", "action": "swap", "result": "StoreInterruptedByForget", "events": ["query", "answer", "store1", "store2"], "retry": true}
+{"mode": "default", "stage": "store2", "action": "cancel", "result": "CancelledError", "events": ["query", "answer", "store1", "store2"], "retry": true}
+{"mode": "default", "stage": "store2", "action": "refused", "result": "ProviderRefused", "events": ["query", "answer", "store1", "store2"], "retry": true}
+{"mode": "default", "stage": "store2", "action": "rollback", "result": "success", "events": ["query", "answer", "store1", "store2"], "retry": false}
+{"mode": "default", "stage": "answer", "action": "unreachable", "result": "ProviderUnreachable", "events": ["query", "answer"], "retry": true}
+{"mode": "default", "stage": "answer", "action": "swap-refused", "result": "ProviderRefused", "events": ["query", "answer"], "retry": true}
+{"mode": "strict", "stage": null, "action": "stable", "result": "success", "events": ["count1", "query", "count2", "answer", "store1", "store2"], "retry": false}
+{"mode": "strict", "stage": null, "action": "readonly", "result": "DatabaseNeedsMigration", "events": [], "retry": true}
+{"mode": "strict", "stage": "query", "action": "mismatch", "result": "EmbeddingSpaceMismatch", "events": ["count1", "query", "query"], "retry": true}
+{"mode": "strict", "stage": "query", "action": "width", "result": "EmbeddingSpaceMismatch", "events": ["count1", "query", "query"], "retry": true}
+{"mode": "strict", "stage": "query", "action": "swap", "result": "store_interrupted_by_forget", "events": ["count1", "query", "query", "count2"], "retry": true}
+{"mode": "strict", "stage": "query", "action": "cancel", "result": "CancelledError", "events": ["count1", "query"], "retry": true}
+{"mode": "strict", "stage": "query", "action": "refused", "result": "ProviderRefused", "events": ["count1", "query"], "retry": true}
+{"mode": "strict", "stage": "query", "action": "rollback", "result": "success", "events": ["count1", "query", "count2", "answer", "store1", "store2"], "retry": false}
+{"mode": "strict", "stage": "answer", "action": "swap", "result": "store_interrupted_by_forget", "events": ["count1", "query", "count2", "answer"], "retry": true}
+{"mode": "strict", "stage": "answer", "action": "cancel", "result": "CancelledError", "events": ["count1", "query", "count2", "answer"], "retry": true}
+{"mode": "strict", "stage": "answer", "action": "refused", "result": "ProviderRefused", "events": ["count1", "query", "count2", "answer"], "retry": true}
+{"mode": "strict", "stage": "answer", "action": "rollback", "result": "success", "events": ["count1", "query", "count2", "answer", "store1", "store2"], "retry": false}
+{"mode": "strict", "stage": "store1", "action": "swap", "result": "store_interrupted_by_forget", "events": ["count1", "query", "count2", "answer", "store1"], "retry": true}
+{"mode": "strict", "stage": "store1", "action": "cancel", "result": "CancelledError", "events": ["count1", "query", "count2", "answer", "store1"], "retry": true}
+{"mode": "strict", "stage": "store1", "action": "refused", "result": "ProviderRefused", "events": ["count1", "query", "count2", "answer", "store1"], "retry": true}
+{"mode": "strict", "stage": "store1", "action": "rollback", "result": "success", "events": ["count1", "query", "count2", "answer", "store1", "store2"], "retry": false}
+{"mode": "strict", "stage": "store2", "action": "swap", "result": "store_interrupted_by_forget", "events": ["count1", "query", "count2", "answer", "store1", "store2"], "retry": true}
+{"mode": "strict", "stage": "store2", "action": "cancel", "result": "CancelledError", "events": ["count1", "query", "count2", "answer", "store1", "store2"], "retry": true}
+{"mode": "strict", "stage": "store2", "action": "refused", "result": "ProviderRefused", "events": ["count1", "query", "count2", "answer", "store1", "store2"], "retry": true}
+{"mode": "strict", "stage": "store2", "action": "rollback", "result": "success", "events": ["count1", "query", "count2", "answer", "store1", "store2"], "retry": false}
+{"mode": "strict", "stage": "answer", "action": "unreachable", "result": "ProviderUnreachable", "events": ["count1", "query", "count2", "answer"], "retry": true}
+{"mode": "strict", "stage": "answer", "action": "swap-refused", "result": "ProviderRefused", "events": ["count1", "query", "count2", "answer"], "retry": true}
+{"mode": "strict", "stage": "count1", "action": "swap", "result": "store_interrupted_by_forget", "events": ["count1", "query", "count2"], "retry": true}
+{"mode": "strict", "stage": "count1", "action": "cancel", "result": "CancelledError", "events": ["count1"], "retry": true}
+{"mode": "strict", "stage": "count1", "action": "refused", "result": "ProviderRefused", "events": ["count1"], "retry": true}
+{"mode": "strict", "stage": "count1", "action": "unreachable", "result": "ProviderUnreachable", "events": ["count1"], "retry": true}
+{"mode": "strict", "stage": "count1", "action": "swap-refused", "result": "ProviderRefused", "events": ["count1"], "retry": true}
+{"mode": "strict", "stage": "count2", "action": "swap", "result": "store_interrupted_by_forget", "events": ["count1", "query", "count2"], "retry": true}
+{"mode": "strict", "stage": "count2", "action": "cancel", "result": "CancelledError", "events": ["count1", "query", "count2"], "retry": true}
+{"mode": "strict", "stage": "count2", "action": "refused", "result": "ProviderRefused", "events": ["count1", "query", "count2"], "retry": true}
+{"mode": "strict", "stage": "count2", "action": "unreachable", "result": "ProviderUnreachable", "events": ["count1", "query", "count2"], "retry": true}
+{"mode": "strict", "stage": "count2", "action": "swap-refused", "result": "ProviderRefused", "events": ["count1", "query", "count2"], "retry": true}
+{"mode": "strict", "stage": "count3", "action": "swap", "result": "store_interrupted_by_forget", "events": ["count1", "query", "count2", "count3"], "retry": true}
+{"mode": "strict", "stage": "count3", "action": "cancel", "result": "CancelledError", "events": ["count1", "query", "count2", "count3"], "retry": true}
+{"mode": "strict", "stage": "count3", "action": "refused", "result": "ProviderRefused", "events": ["count1", "query", "count2", "count3"], "retry": true}
+{"mode": "strict", "stage": "count3", "action": "unreachable", "result": "ProviderUnreachable", "events": ["count1", "query", "count2", "count3"], "retry": true}
+{"mode": "strict", "stage": "count3", "action": "swap-refused", "result": "ProviderRefused", "events": ["count1", "query", "count2", "count3"], "retry": true}
+{"mode": "default", "correction": "answer", "result": "evidence_changed", "retry": true}
+{"mode": "default", "correction": "store1", "result": "evidence_changed", "retry": true}
+{"mode": "default", "correction": "store2", "result": "evidence_changed", "retry": true}
+{"mode": "default", "keyword": null, "events": ["answer"], "retry": false}
+{"mode": "default", "keyword": "answer", "events": ["answer", "answer"], "retry": true}
+{"mode": "strict", "correction": "answer", "result": "evidence_changed", "retry": true}
+{"mode": "strict", "correction": "store1", "result": "evidence_changed", "retry": true}
+{"mode": "strict", "correction": "store2", "result": "evidence_changed", "retry": true}
+{"mode": "strict", "keyword": null, "events": ["count1", "count2", "answer"], "retry": false}
+{"mode": "strict", "keyword": "answer", "events": ["count1", "count2", "answer", "count3", "count4", "answer"], "retry": true}
+{"mode": "strict", "correction": "count2", "result": "evidence_changed", "retry": true}
+{"mode": "strict", "keyword": "count2", "events": ["count1", "count2", "count3", "count4", "answer"], "retry": true}

@@ -521,7 +521,9 @@ class TeamMemory:
             reranked = await self._reranked(query, rows, seconds=model_deadline - monotonic())
         response: dict[str, Any] = {
             "space": space,
-            "memories": [_note(row) for row in (reranked or rows)[:limit]],
+            "memories": [
+                _note(row, historical=as_of is not None) for row in (reranked or rows)[:limit]
+            ],
         }
         if self._note_embedding is not None:
             response["mode"] = "lexical_only" if request.keyword_only else "hybrid"
@@ -566,7 +568,7 @@ async def _delivered(
     return True
 
 
-def _note(row: Memory) -> dict[str, Any]:
+def _note(row: Memory, *, historical: bool = False) -> dict[str, Any]:
     note: dict[str, Any] = {
         "memory_id": row.id,
         "text": row.content,
@@ -575,8 +577,10 @@ def _note(row: Memory) -> dict[str, Any]:
         "effective_at": row.effective_at.isoformat() if row.effective_at else None,
         "revises": row.revises_event_ids,
     }
-    if row.effective_at and row.recorded_at and row.recorded_at - row.effective_at > BACKDATED:
-        note["recorded_at"] = row.recorded_at.isoformat()
+    if historical or (
+        row.effective_at and row.recorded_at and row.recorded_at - row.effective_at > BACKDATED
+    ):
+        note["recorded_at"] = row.recorded_at.isoformat() if row.recorded_at else None
     if row.revision_state == "conflicted":
         # The rivals may rank below the limit or share no word with the query.
         note["revision_state"] = row.revision_state

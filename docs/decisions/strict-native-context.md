@@ -12,6 +12,11 @@ model, template identity and canonical request fingerprint, including the respon
 Accept only positive integer counts (excluding bool) and exact=true. Count final serialized
 messages, including all history and JSON wrappers. At most four counter calls; remove whole
 history turns and then whole evidence groups, never fragments. Refuse oversized base input.
+Overlapping groups can leave the full request unchanged after trimming. Within one turn,
+skip a consecutive repeat of a [verified oversized request][repeated-count]. Count the
+final request afresh and report only actual counter calls.
+
+[repeated-count]: ../measurements/2026-12-31-strict-counts/README.md
 
 Only fixed policy occupies SYSTEM. Memory and historical roles become JSON data in USER
 messages. Preserve durable IDs, provenance, applicability/access labels, effective/recorded
@@ -36,7 +41,10 @@ complete group is dropped. Successful partial packing retains the existing
 bounded prefix policy and response shape; the budget reports the actual request, not
 the number of omitted evidence groups.
 
-Structured answers have answer, evidence_ids and abstained. Validate unique supplied IDs,
+Structured answers require exactly one each of `answer`, `evidence_ids` and `abstained`.
+After the generation and usage checks, reject repeated JSON names with `citation_invalid`
+before saving a turn. Compare names after decoding escapes, even when the values agree.
+Validate unique supplied IDs,
 scoped current source availability and complete supplied trusted roots for a cited inference.
 Citation identity checks do not prove semantic entailment. Any unresolved retrieved family
 conservatively abstains under this contract. A valid abstention may persist atomically;
@@ -65,9 +73,12 @@ separate release gates.
 
 Counter calls have a 10-second timeout; generation has a 60-second timeout. Reported
 output exceeding the reserved cap fails without persistence. Missing/zero input usage or
-disagreement with the count refuses persistence. Only
-finish_reason=stop without tool calls is accepted. The adapter must validate raw
-usage integers before coercion and enforce its advertised output cap.
+disagreement with the count refuses persistence. The adapter accepts one assistant
+text message with `finish_reason=stop`. A refusal, tool call or legacy function call
+fails the turn before persistence even if the text contains a valid answer. These
+fields may be absent or null. An empty `refusal` string and an empty `tool_calls`
+list are also allowed. The adapter must validate raw usage integers before coercion
+and enforce its advertised output cap.
 Full serialized request bytes (including history, metadata and wrappers) are bounded
 before counter transport; oversized context drops whole history/groups and recounts.
 

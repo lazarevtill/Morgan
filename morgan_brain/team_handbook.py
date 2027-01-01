@@ -9,9 +9,10 @@ import re
 import shutil
 import subprocess  # nosec B404
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from itertools import batched
 from pathlib import Path
 from time import monotonic
 from urllib.parse import urlsplit
@@ -133,13 +134,36 @@ def _git(root: Path, *args: str) -> bytes:
         raise ValueError("Cannot read the pinned handbook snapshot") from None
 
 
-def _git_markdown(root: Path, commit: str, path: str) -> str:
-    if not DOC_NAME.fullmatch(path) or len(path) > 240:
-        raise ValueError("Handbook paths must be explicit relative Markdown files")
-    entry = _git(root, "ls-tree", "-zl", commit, "--", path)
-    metadata, sep, filename = entry.partition(b"\t")
-    if not sep or filename != path.encode() + b"\0":
-        raise ValueError("Handbook file is absent from the pinned commit")
+def _tree_entries(root: Path, source: HandbookSource) -> Iterator[tuple[str, bytes]]:
+    """List at most 32 literal paths per Git command, yielding them in configuration order."""
+    # When a .md directory and a descendant are both requested, ls-tree can return
+    # unlisted siblings. Read these sources one path at a time to preserve error order.
+    width = 1 if any(".md/" in path for path in source.files) else 32
+    for batch in batched(source.files, width):
+        entries: dict[str, bytes | None] = {}
+        for path in batch:
+            if len(path) > 240 or not DOC_NAME.fullmatch(path):
+                break  # Consume earlier files before reporting this invalid path.
+            entries[path] = None
+        if entries:
+            listing = _git(root, "ls-tree", "-zl", source.commit, "--", *entries).split(b"\0")
+            if listing.pop():
+                raise ValueError("Incomplete Git tree listing")
+            for entry in listing:
+                fields, _, filename = entry.partition(b"\t")
+                name = filename.decode("ascii")
+                if name not in entries or entries[name] is not None:
+                    raise ValueError("Unexpected Git tree entry")
+                entries[name] = fields
+        for path, metadata in entries.items():
+            if metadata is None:
+                raise ValueError("Handbook file is absent from the pinned commit")
+            yield path, metadata
+        if len(entries) != len(batch):
+            raise ValueError("Handbook paths must be explicit relative Markdown files")
+
+
+def _git_markdown(root: Path, metadata: bytes) -> str:
     mode, kind, blob, size = metadata.decode("ascii").split()
     if mode not in {"100644", "100755"} or kind != "blob" or not REF.fullmatch(blob):
         raise ValueError("Only regular Git blobs can be indexed")
@@ -233,8 +257,8 @@ def load_handbooks(sources: Sequence[HandbookSource]) -> tuple[Chunk, ...]:
             raise ValueError("Handbook source needs an exact commit ID")
         if len(set(source.files)) != len(source.files):
             raise ValueError("Do not repeat handbook files")
-        for path in source.files:
-            text = _git_markdown(root, source.commit, path)
+        for path, metadata in _tree_entries(root, source):
+            text = _git_markdown(root, metadata)
             decision = read_decision(text)
             result.extend(replace(c, decision=decision) for c in _chunks(source, path, text))
             if len(result) > MAX_CHUNKS:
@@ -470,16 +494,40 @@ class HandbookIndex:
         A question that names the old decision, or an incident key it holds, is about that one.
         """
         best: dict[Decision, int] = {}
+        named: set[Decision] = set()
+        successors: dict[Decision, list[Decision]] = {}
         for i in hits:
-            if (decision := self.chunks[i].decision) is not None:
-                best.setdefault(decision, i)
+            decision = self.chunks[i].decision
+            if decision is None:
+                continue
+            if decision not in best:
+                best[decision] = i
+                if _names(query, decision.id):
+                    named.add(decision)
+            if not exact[i] and decision not in successors and decision not in named:
+                successors[decision] = self.log.newer(decision, today)
+
+        # Choose openings before ordering: another matched branch may need its own
+        # replacement ahead of a shared ancestor. A matching passage always wins.
+        id_counts = Counter(d.id.casefold() for d in self._sections) if named else Counter()
+        for newer in successors.values():
+            if newer and newer[0] not in best:
+                best[newer[0]] = self._opening(newer[0])
+            # Only names in this family compete, but IDs must be unambiguous in the space.
+            family_names = named.intersection(newer)
+            if len(family_names) == 1:
+                requested = family_names.pop()
+                if id_counts[requested.id.casefold()] == 1:
+                    newer.remove(requested)
+                    newer.insert(0, requested)
+
         ordered: dict[int, None] = {}
         for i in hits:
             decision = self.chunks[i].decision
-            if decision is not None and not exact[i] and not _names(query, decision.id):
-                for step, new in enumerate(self.log.newer(decision, today)):
-                    if new in best or step == 0:
-                        ordered.setdefault(best.get(new, self._opening(new)))
+            if decision is not None and not exact[i]:
+                for new in successors.get(decision, ()):
+                    if new in best:
+                        ordered.setdefault(best[new])
             ordered.setdefault(i)
         return list(ordered)
 

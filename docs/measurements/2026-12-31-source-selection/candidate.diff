@@ -1,0 +1,98 @@
+diff --git a/morgan_brain/memory/module.py b/morgan_brain/memory/module.py
+index be0970fc555a101a0ce40b40fba8c2a66314b3f7..1ce2c63919456c0fe60af340b3d04218d220ac8a 100644
+--- a/morgan_brain/memory/module.py
++++ b/morgan_brain/memory/module.py
+@@ -712,15 +712,16 @@ class MemoryModule:
+         with read_transaction(self._conn):
+             resolver = RevisionResolver(self._episodics, conn=self._conn, at=self._clock())
+             candidates = resolver.ranked_candidates(user_id=user_id, project=project)
+-            ids = [row[0] for row in self._conn.execute(candidates.sql, candidates.params)]
+-            rows = self._conn.execute(
++            sql = (
+                 "SELECT id FROM memories WHERE kind = 'episodic' "
+-                "AND source IN ('user_stated', 'tool_observed') "
+-                "AND id IN (SELECT value FROM json_each(?)) "
+-                "ORDER BY morgan_effective_us(COALESCE(recorded_at, created_at)) DESC, "
+-                "morgan_effective_us(created_at) DESC, id DESC",
+-                (json.dumps(ids),),
++                "AND source IN ('user_stated', 'tool_observed') AND id IN ("
+             )
++            sql += candidates.sql
++            sql += (
++                ") ORDER BY morgan_effective_us(COALESCE(recorded_at, created_at)) DESC, "
++                "morgan_effective_us(created_at) DESC, id DESC"
++            )
++            rows = self._conn.execute(sql, candidates.params)
+             cited = self._temporal.cited_event_ids(user_id=user_id, project=project)
+             ordered = sorted((row["id"] for row in rows), key=lambda source: source in cited)
+             eligible = (
+diff --git a/tests/unit/memory/knowledge/test_consolidation_selection.py b/tests/unit/memory/knowledge/test_consolidation_selection.py
+index dcc962bbb65009a85f61fa510e9c990e810b1f09..81a771bd41c6d6cf8f58ffc376b18c07a842a537 100644
+--- a/tests/unit/memory/knowledge/test_consolidation_selection.py
++++ b/tests/unit/memory/knowledge/test_consolidation_selection.py
+@@ -2,6 +2,7 @@
+
+ from __future__ import annotations
+
++import sqlite3
+ from datetime import UTC, datetime, timedelta
+
+ import pytest
+@@ -17,13 +18,18 @@ T0 = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+ @pytest.fixture
+-def gate():
++def conn():
+     conn = open_db(":memory:")
++    yield conn
++    conn.close()
++
++
++@pytest.fixture
++def gate(conn):
+     now = T0 + timedelta(days=365)
+-    yield MemoryGate(
++    return MemoryGate(
+         build_memory_module(conn, embedder=FakeEmbedder(dim=16), dim=16, clock=lambda: now)
+     )
+-    conn.close()
+
+
+ async def _store(gate: MemoryGate, count: int) -> None:
+@@ -57,6 +63,35 @@ def _read(gate: MemoryGate) -> list[str]:
+     return gate.newest_consolidation_sources(user_id="u1", project="p")
+
+
++async def test_candidate_ids_stay_in_sqlite_until_source_filtering(gate, conn):
++    await _store(gate, 2)
++    inferred = Memory(
++        id="excluded-inference",
++        user_id="u1",
++        project="p",
++        content="inferred statement",
++        source=MemorySource.AGENT_INFERRED,
++    )
++    await gate.store(inferred)
++    statements = []
++    conn.set_trace_callback(statements.append)
++    try:
++        assert _read(gate) == ["m001", "m000"]
++    finally:
++        conn.set_trace_callback(None)
++    # SQLite traces expand bound values. A rejected candidate need never be sent back.
++    assert statements and all(inferred.id not in sql for sql in statements)
++
++
++async def test_invalid_revision_metadata_is_refused_even_without_admissible_sources(gate, conn):
++    await _store(gate, 1)
++    with conn:
++        conn.execute("UPDATE memories SET source='agent_inferred', revises_event_ids='['")
++    with pytest.raises(sqlite3.OperationalError):
++        _read(gate)
++    assert not conn.in_transaction
++
++
+ async def test_what_an_earlier_run_left_over_is_read_before_what_it_cited(gate):
+     await _store(gate, MAX_SOURCE_INPUTS + 20)
+     first = _read(gate)

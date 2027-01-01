@@ -1,0 +1,98 @@
+import asyncio
+import json
+import logging
+import runpy
+import sys
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from morgan_brain.memory.embedder import FakeEmbedder, hash_vector
+from morgan_brain.memory.store import erasure, spaces, vectors
+
+h = SimpleNamespace(**runpy.run_path(str(Path(sys.argv[1]) / "controls.py.txt")))
+h.configure_logging(logging.ERROR)
+
+
+async def check(folder, width):
+    path = str(Path(folder) / "case.db")
+
+    def snapshot(name):
+        h.snapshot.take(path, into=Path(folder), reason=name, clock=h.clock)
+
+    async def apply(c, name, embedder, dim, force):
+        snapshot("before-" + name)
+        return await h.reembed(
+            c,
+            embedder,
+            h.Settings(embedding_model=name, embedding_dim=dim),
+            everything=force,
+            clock=h.clock,
+        )
+
+    def inspect(c):
+        assert not c.in_transaction
+        sp = spaces.active(c)
+        assert (sp.model, sp.dims) == ("new", width)
+        assert sp.fingerprint == h.fingerprint.pack(
+            [hash_vector(t, width) for t in h.fingerprint.STRINGS]
+        )
+        rows = dict(
+            c.execute("select m.id,v.embedding from vec_items v join vec_meta m on v.rowid=m.rowid")
+        )
+        assert rows == {r.id: vectors.pack(hash_vector(r.content, width)) for r in h.ROWS}
+        return sp, rows, erasure.read_generation(c)
+
+    states = []
+    with closing(h.open_db(path)) as first:
+        writer = h.gate(first)
+        for r in h.ROWS[:-1]:
+            await writer.store(r)
+        await apply(first, "old", FakeEmbedder(8), 8, True)
+        await writer.store(h.ROWS[-1])
+        start = erasure.read_generation(first)
+        calls = []
+
+        class Paused(FakeEmbedder):
+            async def embed_batch(self, texts):
+                assert not first.in_transaction
+                calls.append("F" if texts == list(h.fingerprint.STRINGS) else len(texts))
+                if len(calls) == 1:
+                    assert calls == ["F"]
+                    with closing(h.open_db(path)) as second:
+                        done = await apply(second, "new", FakeEmbedder(width), width, True)
+                        assert (done.embedded, done.kept) == (5, 0)
+                        states.append(inspect(second))
+                return await super().embed_batch(texts)
+
+        try:
+            await apply(first, "old", Paused(8), 8, False)
+        except RuntimeError as error:
+            reason = str(error)
+            assert "space changed" in reason and "retry" in reason
+        else:
+            raise AssertionError("stale work reported success")
+        assert inspect(first) == states[0] and states[0][2] == start + 1
+    with closing(h.open_db(path)) as current:
+        assert inspect(current) == states[0]
+        retry = await apply(current, "new", FakeEmbedder(width), width, False)
+        assert (retry.embedded, retry.kept) == (0, 5)
+        stable = inspect(current)
+        assert stable[:2] == states[0][:2] and stable[2] == start + 2
+    with closing(h.open_db(path)) as latest:
+        assert inspect(latest) == stable
+    return {
+        "width": width,
+        "outer_calls": calls,
+        "reason": reason,
+        "retry": [retry.embedded, retry.kept],
+        "generation": [start, states[0][2], stable[2]],
+    }
+
+
+out = []
+for dim in (8, 16):
+    with TemporaryDirectory() as tmp:
+        out.append(asyncio.run(check(tmp, dim)))
+print(json.dumps(out, sort_keys=True))

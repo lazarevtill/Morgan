@@ -1,0 +1,178 @@
+"""One-response client replay. Import evaluate and summarize for independently frozen spaces."""
+
+import asyncio
+import json
+import runpy
+import sys
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parent
+OLD = runpy.run_path(str(HERE / "score.py.txt"))
+packed = OLD["packed"]
+ABSENT = ("absent_number", "absent_heading")
+
+
+def digest(value):
+    return sha256(packed(value)).hexdigest()
+
+
+async def proposal(index, file, ceiling, sql, db, choose, snapshot):
+    # Capture the actual responses that the earlier scorer validates against complete ranks.
+    responses = {}
+
+    async def search(query, limit, seconds):
+        result = await index.search(query, limit=limit, seconds=seconds)
+        responses[query, limit] = result
+        return result
+
+    view = SimpleNamespace(
+        chunks=index.chunks, _lexical=index._lexical, _rank=index._rank, search=search
+    )
+    prior = await OLD["score"](view, file)
+    target = OLD["target"](index, file)
+    gold = index.chunks[target].payload() if target is not None else None
+    number, fragment = file["id"], file["label"]["fragment"]
+    row = {"id": number, "split": target is None, "missing": {}}
+    for case, n, f in (
+        (None, number, fragment),
+        (ABSENT[0], ceiling + number + 1, fragment),
+        (ABSENT[1], number, f"missingheading{number}"),
+    ):
+        params = ("keps", index.chunks[0].commit, n, f)
+        picks, sizes, lists = {"empty": None}, {"empty": 0}, {}
+        for key, prefix in (("raw", "KEP-"), ("numeric", "")):
+            query = f"{prefix}{n} #{f}"
+            prev = prior[key] if case is None else await OLD["request"](view, query, n, f, None)
+            matches = responses[query, 20]["matches"]
+            lists[key] = matches
+            picks[key] = next(iter(matches), None)
+            picks[key + "_client"] = matches[prev["chosen"] - 1] if prev["chosen"] else None
+            sizes[key], sizes[key + "_client"] = prev["bytes1"], prev["bytes20"]
+        raw, numeric = lists["raw"], lists["numeric"]
+        fts, indexed = sql["local"](db, index, n, f)
+        assert len(fts) <= 20 and all(m == snapshot[(m["path"], m["first_line"])] for m in fts)
+        lists["fts"] = fts
+        picks.update(ordered=sql["ordered"](db, numeric, *params), indexed=indexed, direct=None)
+        for arm, items, strategy in (
+            ("line", numeric, "line"),
+            ("heading", numeric, "heading"),
+            ("raw_line", raw, "line"),
+            ("fts", fts, "line"),
+        ):
+            pick = choose(items, *params, strategy=strategy)
+            assert pick is None or any(pick is m for m in items)
+            if pick is not None and case is None:
+                assert pick == snapshot[(file["path"], pick["first_line"])]
+                assert pick["heading"].strip().casefold() == fragment
+            picks[arm] = pick
+        assert picks["line"] == picks["ordered"]
+        if case is not None:
+            assert indexed is None
+            row["missing"][case] = {k: p is None for k, p in picks.items()}
+            continue
+        for key, prefix in (("raw", "KEP-"), ("numeric", "")):
+            assert digest(responses[f"{prefix}{n} #{f}", 20]) == prior[key]["sha256_20"]
+        picks["direct"] = snapshot.get((file["path"], prior["direct_line"]))
+        assert indexed == picks["direct"]
+        hits = {k: int(p is not None and p == gold) for k, p in picks.items()}
+        assert all(hits[k] == prior["hits"][k] for k in (*OLD["CLIENTS"], "direct"))
+        sizes.update(
+            line=sizes["numeric_client"],
+            heading=sizes["numeric_client"],
+            ordered=sizes["numeric_client"],
+            raw_line=sizes["raw_client"],
+            direct=file["size"],
+            fts=len(packed(fts)),
+            indexed=len(packed(indexed)),
+        )
+        row.update(
+            hits=hits,
+            bytes=sizes,
+            abstained={k: p is None for k, p in picks.items()},
+            rank20={k: m.index(gold) + 1 if gold in m else 0 for k, m in lists.items()},
+            responses_sha256=digest(lists),
+            choices_sha256=digest(picks),
+        )
+    return row
+
+
+def summarize(rows):
+    n = len(rows)
+    assert n and n == len({r["id"] for r in rows})
+    # Reuse the paired whole-client bootstrap, replacing only its tested strategy.
+    test = OLD["compare"]([{"hits": r["hits"] | {"tier20": r["hits"]["line"]}} for r in rows])
+    hits = test["hits"]
+    del hits["tier20"]
+    metrics = {}
+    for k, t in hits.items():
+        empty = sum(r["abstained"][k] for r in rows)
+        metrics[k] = {
+            "hit1": t / n,
+            "abstained": empty,
+            "false": n - empty - t,
+            "bytes": sum(r["bytes"][k] for r in rows),
+            "service_requests": 0 if k in ("empty", "direct", "fts", "indexed") else n,
+            "missing_returns": {a: sum(not r["missing"][a][k] for r in rows) for a in ABSENT},
+        }
+    gates = {
+        "paired_gain": test.pop("decision") == "NEW_PROTOCOL",
+        "retention": all(r["hits"]["line"] >= r["hits"]["numeric_client"] for r in rows),
+        "opening": hits["line"] >= hits["heading"],
+        "budget": metrics["line"]["bytes"] <= metrics["numeric_client"]["bytes"],
+        "absent": not any(metrics["line"]["missing_returns"].values()),
+    }
+    return test | {
+        "metrics": metrics,
+        "split": sum(r["split"] for r in rows),
+        "top20": {k: sum(r["rank20"][k] > 0 for r in rows) for k in rows[0]["rank20"]},
+        "gates": gates,
+        "passed": all(gates.values()),
+        "preferred": "line" if hits["line"] > hits["heading"] else "heading",
+    }
+
+
+async def evaluate(manifest, index):
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    assert index._vectors is None and index._reranker is None
+    files = [f for f in manifest["files"] if f["status"] == "indexed"]
+    assert len(files) == len({f["id"] for f in files})
+    assert {f["path"] for f in files} == {c.path for c in index.chunks}
+    assert all(
+        c.source == "keps" and c.commit == manifest["commit"] and not c.decision
+        for c in index.chunks
+    )
+    snapshot = {(c.path, c.first_line): c.payload() for c in index.chunks}
+    assert len(snapshot) == len(index.chunks) <= 4096
+    assert all(
+        c.heading.strip().casefold() != f"missingheading{f['id']}"
+        for f in files
+        for c in index.chunks
+        if c.path == f["path"]
+    )
+    sql = runpy.run_path(str(HERE / "sql.py.txt"))
+    choose = runpy.run_path(str(HERE / "selector.py.txt"))["choose"]
+    ceiling = max(f["id"] for f in files)
+    db, metrics = sql["build"](index)
+    with closing(db):
+        rows = [
+            await proposal(index, f, ceiling, sql, db, choose, snapshot)
+            for f in files
+            if "fragment" in f["label"]
+        ]
+    return summarize(rows) | {
+        "manifest_sha256": digest(manifest),
+        "sqlite_metrics": metrics,
+        "rows": rows,
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 2:
+        raise SystemExit("Use python -B -P clients.py.txt PINNED_CHECKOUT")
+    data, book = runpy.run_path(str(HERE / "prepare.py.txt"))["prepare"](Path(sys.argv[1]))
+    assert data == json.loads((HERE / "manifest.json").read_bytes()) and data["labels"] >= 20
+    print(packed(asyncio.run(evaluate(data, book))).decode())
