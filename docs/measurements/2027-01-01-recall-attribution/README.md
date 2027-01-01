@@ -6,6 +6,10 @@ first lookups of isolated roots accounted for **20.63%** of recall time on CPU 4
 512 events also missed the 20% minimum per workload. We stopped before implementing
 a fast path and left seed 10957 unused.
 
+The next two studies tested [rowid reuse](reuse.md) and [bounded text IDs](bounded.md).
+Both retained the original reader. See the [wave decisions](wave.md) for the common
+baseline, other trials and ranked follow-ups.
+
 | Hypothesis | Owner | Baseline | Candidate | Dataset | Quality delta | Cost delta | Security | Independent reproduction | Decision | Evidence | Next step |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Isolated roots account for at least 30% of recall time | Memory | `9226100f` | Timed family calls, unchanged logic | Synthetic histories, seed 4199 | Ordered payloads and abstentions matched | 20.63% share, no speedup measured | Scoped eligibility and lineage checked | 20.70%, same three failures | Reject fast path | [CPU 4](cpu-4.json), [CPU 9](cpu-9.json) | Retain the resolver |
@@ -76,4 +80,34 @@ git worktree add --detach "$work/src" b393a4b540d3ecdb79eacd5a177d850e859d7557
 )
 git worktree remove "$work/src"
 echo "$work"
+```
+
+## Rebuilding after a squash
+
+Maintainers with only the merged report can recreate all three runners on the recorded
+base. From the full Git checkout containing this report, run the following instead of
+the first three Bash lines above. The new local commit has its own identity. Its memory
+package tree and four source files must match the measurements. Then continue at the
+opening parenthesis, substituting the appropriate module and output name for each study.
+
+```bash
+set -eu
+work=$(mktemp -d)
+report=$(git rev-parse HEAD)
+git worktree add --detach "$work/src" 9226100f5596468749b3f58f12690eca59c704ae
+(
+  cd "$work/src"
+  git restore --staged --worktree --source="$report" -- \
+    tests/benchmarks/{family_cost,eligibility_reuse,bounded_eligibility}.py
+  git -c user.name=Replay -c user.email=replay@example.invalid \
+    commit -qm 'Restore the measured recall runners'
+  test "$(git rev-parse HEAD:morgan_brain)" = 5748509d27dc91e2bedda633afb2a0568148e0f2
+  cd tests/benchmarks
+  sha256sum --check <<'HASHES'
+17dd96ec29f293dda399a945a39586c3e566fb74ef8558923f45e2670ea8b174  scoped_recall.py
+e0386bf40560a26b533dbbb3f68376573eebad4af263475ce27676f084e34013  family_cost.py
+a0073ce54859bd4a170218cc6d6ee1d5049e5f8d98aaf2c94b25aba9c069942d  eligibility_reuse.py
+b9098c74dac4ee5ddcec2fedee4c5370850615cbec6916f51d3ff713fd82a994  bounded_eligibility.py
+HASHES
+)
 ```

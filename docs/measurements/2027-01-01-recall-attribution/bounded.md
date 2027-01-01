@@ -2,8 +2,8 @@
 
 Storage maintainers should retain the current eligibility path. Reusing IDs saved over
 20% on the four equally weighted workloads, but the [protocol](bounded-protocol.md)
-limited regressions on lexical misses to 10%. With 4,096 events, the median time for
-those requests grew **11.52% on CPU 4 and 11.15% on CPU 9**. Both runs failed only
+limited regressions on lexical misses to 10%. With 4,096 events, median totals for
+eight such calls grew **11.52% on CPU 4 and 11.15% on CPU 9**. Both runs failed only
 this criterion. The experiment stopped before supplementary controls or confirmation.
 
 | Hypothesis | Owner | Baseline | Candidate | Dataset | Quality delta | Cost delta | Security | Independent reproduction | Decision | Evidence | Next step |
@@ -48,9 +48,10 @@ eight block indices jointly across cells 10,000 times with seed 301. The rule re
 a positive lower bound and a point estimate of at least 20%.
 
 B limits the scope to 16,384 physical rows and each eligible text ID to 64 UTF-8 bytes
-without NUL. Escaping can expand the internal array to 6,340,609 bytes. SQLite permits
-at most 1 MiB to cross into Python. B falls back to A for the entire request on a failed
-bound. These fixtures stayed below every limit. Oversized fallback remains unverified.
+without NUL. Escaping can expand the internal array to 6,340,609 bytes. The benchmark's
+SQL filter limits the transfer to Python to 1 MiB. B falls back to A for the entire
+request on a failed bound. The timed fixtures stayed below every limit. Only the
+[unit controls](../../../tests/unit/test_bounded_eligibility.py) exercised fallback.
 
 ## Replay and limits
 
