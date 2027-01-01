@@ -161,8 +161,9 @@ PY
 ```
 
 For fresh timing in the same environment, run the following once for each available CPU
-(4 and 9 on the measured host). The scorer checks the host model and dependency versions
-recorded in the receipt. Keep JSON object order unchanged when rescoring.
+(4 and 9 on the measured host). The scorer checks the recorded processor, Python, SQLite
+and sqlite-vec. Verify Pydantic 2.14.4 and the full candidate revision above against
+`raw.machine` and `raw.heads.B` separately. Preserve JSON object order when rescoring.
 
 ```bash
 for cpu in 4 9; do

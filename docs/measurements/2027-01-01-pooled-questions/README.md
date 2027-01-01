@@ -48,7 +48,8 @@ Reproducers can compare the [CPU 9 reconstruction](independent.json) with the CP
 screen on the same host. Both reached the same stopping slot, type counts and decision.
 The ordered membership digests matched in both panels. For each panel, hash the compact
 UTF-8 JSON array of `[project_number, ordered_question_ids]` pairs in project number order.
-The CPU 4 screen took 12.47 seconds and peaked at 324,947,968 bytes of working memory.
+The CPU 4 operator observed 12.47 seconds and a peak working set of 324,947,968 bytes.
+The selection receipts do not record timing or memory.
 
 | Panel | SHA-256 from both implementations |
 | --- | --- |
