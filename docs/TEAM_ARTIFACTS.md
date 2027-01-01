@@ -122,6 +122,16 @@ Each exact evidence request reads space identity, schema and records in
 the identity read can first appear on the next request, even if the server selects the
 portable cutoff a moment later.
 
+For full exports, fresh previews and revalidation, the SDK first reads the root. If
+the root names sources and its encoded text fits in 3,072 UTF-8 bytes, the next
+authorized read includes the root and its direct sources together. When that read
+covers the whole graph, it is the final snapshot. A correction or grant withdrawal
+after it may therefore fall outside the observation one request earlier. Revalidate
+before relying on retained evidence. Deeper graphs still need a complete final read
+and both portable reads must agree on the namespace. Larger roots follow ordinary
+discovery to limit repeated text. The SDK never combines rows from different snapshots
+into a full observation.
+
 The portable reference is **(source.namespace, memory_id)**, not the local ID alone:
 independent deployments can produce identical local note IDs. The opaque namespace is a
 domain-separated SHA-256 of the server's existing deployment and space IDs, verified against
