@@ -4,7 +4,7 @@ import asyncio
 import json
 import sys
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
@@ -264,4 +264,6 @@ if __name__ == "__main__":
         require(
             frozen == json.loads(SCRIPT.with_name("inputs.json").read_bytes()), "inputs changed"
         )
-        print(encode(asyncio.run(replay(panel, arm, frozen))))
+        with redirect_stdout(sys.stderr):
+            receipt = asyncio.run(replay(panel, arm, frozen))
+        print(encode(receipt))
