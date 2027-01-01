@@ -15,7 +15,9 @@ from unittest.mock import patch
 from mcp.types import CallToolResult, TextContent
 from pydantic_core import to_json
 
-HEAD = "ec464feac62fe2a5da4d44515b10fd3ec7a05a9e"
+HEAD = "9226100f5596468749b3f58f12690eca59c704ae"
+SCHEMA = "78819640db2f9142ead4a681b590526adfe9e39023a741619e1b932b73e2b568"
+DISCOVERY = "2868d52c0ee6567a13c39306476003a8d63e931a086ec833b578745083a98d12"
 TOOLS = {"facts": 8, "recall": 8, "evidence": 4, "inspect_context": 4}
 VOCAB = {
     "cl100k_base": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7",
@@ -75,9 +77,15 @@ def render(wire):
     }
 
 
+def verify_baseline(data):
+    require(data["head"] == HEAD and data["split"] in ("dev", "holdout"), "wrong source or split")
+    require(data["schema"] == SCHEMA and data["discovery"] == DISCOVERY, "changed discovery")
+    require(data["controls"] == 8, "missing controls")
+
+
 def measure(data, split, directory):
-    require(data["head"] == HEAD and data["split"] == split, "wrong source or split")
-    require(re.fullmatch("[0-9a-f]{64}", data["schema"]) and data["controls"] == 8, "preflight")
+    verify_baseline(data)
+    require(data["split"] == split, "wrong split")
     require(isinstance(data["rows"], list), "expected results list")
     expected = {(f, t, n) for f in range(16) for t, k in TOOLS.items() for n in (1, k)}
     texts, rows = [], []
@@ -169,8 +177,8 @@ def unique(pairs):
 
 
 def verify_pair(old, new, head):
+    verify_baseline(old)
     require(re.fullmatch("[a-f0-9]{40}", head) and new["head"] == head != HEAD, "wrong revision")
-    require(re.fullmatch("[a-f0-9]{64}", old["discovery"]), "missing discovery")
     for key in ("discovery", "schema", "split", "controls"):
         require(to_json(old[key]) == to_json(new[key]), "incompatible panel")
 

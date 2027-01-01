@@ -40,7 +40,8 @@ def test_panel_completeness_and_paired_intervals(monkeypatch):
     raw = wire({"facts": [1, 2, 3, 4]})
     data = {
         "head": s.HEAD,
-        "schema": "1" * 64,
+        "schema": s.SCHEMA,
+        "discovery": s.DISCOVERY,
         "controls": 8,
         "split": "dev",
         "rows": [
@@ -92,8 +93,8 @@ def test_candidate_preserves_schemas_successes_and_refusals():
             probes.extend([[tool, False, obj, result], [tool, True, "empty", "error message"]])
         return {
             "head": revision,
-            "schema": "2" * 64,
-            "discovery": "3" * 64,
+            "schema": s.SCHEMA,
+            "discovery": s.DISCOVERY,
             "controls": 8,
             "probes": probes,
             "split": "dev",
@@ -103,6 +104,10 @@ def test_candidate_preserves_schemas_successes_and_refusals():
     a = panel(s.HEAD, None)
     b = panel(head, to_json(obj).decode())
     s.verify_pair(a, b, head)
+    for key in ("discovery", "schema"):
+        changed = {key: "4" * 64}
+        with pytest.raises(ValueError, match="discovery"):
+            s.verify_pair(a | changed, b | changed, head)
     for altered in ({"discovery": "4" * 64}, {"rows": []}, {"rows": a["rows"]}):
         with pytest.raises(ValueError):
             s.verify_pair(a, b | altered, head)

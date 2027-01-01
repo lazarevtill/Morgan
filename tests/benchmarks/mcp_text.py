@@ -33,8 +33,9 @@ from morgan_brain.memory.store.history import SessionHistoryStore
 from morgan_brain.models import Memory, TemporalFact
 from morgan_brain.surfaces.mcp_server import build_server
 
-BASE = "ec464feac62fe2a5da4d44515b10fd3ec7a05a9e"
-SCHEMA = "c6c2727cc3839e6343e8ca21fdfda81a07f2b3d0118a0d73921b74d4cc862a63"
+BASE = "9226100f5596468749b3f58f12690eca59c704ae"
+SCHEMA = "78819640db2f9142ead4a681b590526adfe9e39023a741619e1b932b73e2b568"
+DISCOVERY = "2868d52c0ee6567a13c39306476003a8d63e931a086ec833b578745083a98d12"
 NOW = datetime(2024, 3, 17, 12, tzinfo=UTC)
 AT = NOW.isoformat()
 TOOLS = ("facts", "recall", "evidence", "inspect_context")
@@ -414,7 +415,6 @@ def verify_environment(head=BASE):
 
 async def panel(split, head):
     rows = []
-    discovery = set()
     probes = []
     for i in range(16):
         fixture = Fixture(3709 if split == "dev" else 8161, i)
@@ -422,18 +422,17 @@ async def panel(split, head):
             digest, results, tools, checks = await collect(
                 fixture, Path(tmp), check_controls=i == 0
             )
-        discovery.add(tools)
         probes.extend(checks)
-        check(digest == SCHEMA, "Discovery changed")
+        check(digest == SCHEMA and tools == DISCOVERY, "Discovery changed")
         rows.extend({"fixture": i, **row} for row in results)
-    check(len(discovery) == 1 and len(rows) == 128 and len(probes) == 8, "Incomplete panel")
+    check(len(rows) == 128 and len(probes) == 8, "Incomplete panel")
     return {
         "head": head,
         "split": split,
         "schema": SCHEMA,
         "controls": 8,
         "rows": rows,
-        "discovery": discovery.pop(),
+        "discovery": DISCOVERY,
         "probes": probes,
     }
 
