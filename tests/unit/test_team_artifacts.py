@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from hashlib import sha256
+from unittest.mock import Mock, call
+
 import pytest
 from pydantic import ValidationError
 
-from morgan_brain.team_artifacts import Handoff, TeamArtifact
+from morgan_brain.team_artifacts import Handoff, TeamArtifact, export_full_artifact_observation
+from morgan_brain.team_client import TeamMemoryClient
 
 
 def test_original_text_round_trips_verbatim() -> None:
@@ -31,7 +35,6 @@ def test_lineage_is_bounded_and_cycles_are_not_current() -> None:
     from typing import cast
 
     from morgan_brain.team_artifacts import export_artifact_bundle, resolve_artifact
-    from morgan_brain.team_client import TeamMemoryClient
 
     class EvidenceFixture:
         def __init__(self) -> None:
@@ -90,3 +93,78 @@ def test_publication_refuses_synthetic_credential_shaped_text() -> None:
     artifact = TeamArtifact(kind="capture", title="Note", text=fixture, origin="fixture")
     with pytest.raises(CredentialRefused):
         artifact.encode()
+
+
+def _summary(*sources: str, text: str = "summary") -> str:
+    return TeamArtifact(
+        kind="distill", title="Note", text=text, origin="fixture", source_ids=list(sources)
+    ).encode()
+
+
+def _snapshot(**notes: str) -> dict:
+    return {
+        "namespace": "a" * 64,
+        "observed_at": "2026-01-01T00:00:00Z",
+        "records": [
+            {
+                "memory_id": identity,
+                "text": text,
+                "revision_state": "active",
+                "content_sha256": sha256(text.encode()).hexdigest(),
+            }
+            for identity, text in notes.items()
+        ],
+    }
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_portable_direct_read_uses_encoded_root_byte_limit(extra: int) -> None:
+    padding = 3072 - len(_summary("a", text="é").encode()) + extra
+    root = _summary("a", text="é" + "x" * padding)
+    client = Mock(spec=TeamMemoryClient)
+    final = _snapshot(root=root, a="original")
+    final["records"][0]["revision_state"] = "inactive"
+    replies = [_snapshot(root=root)]
+    calls = [call("space", ["root"])]
+    if extra:
+        replies.append(_snapshot(a="original"))
+        calls.append(call("space", ["a"]))
+    client.evidence.side_effect = [*replies, final]
+    bundle = export_full_artifact_observation(client, "space", "root")
+    assert bundle["current_at_export"] is False
+    assert client.evidence.call_args_list == [
+        *calls,
+        call("space", ["root", "a"], portable_namespace=True),
+    ]
+
+
+def test_deeper_graph_requires_one_complete_snapshot_in_the_same_namespace() -> None:
+    client = Mock(spec=TeamMemoryClient)
+    root = _summary("a", "b")
+    direct = {"root": root, "a": _summary("c"), "b": _summary("c")}
+    discovery = [_snapshot(root=root), _snapshot(**direct), _snapshot(c="source")]
+    final = _snapshot(**direct, c="source")
+    final["records"][1]["revision_state"] = "conflicted"
+    client.evidence.side_effect = [*discovery, final]
+    bundle = export_full_artifact_observation(client, "space", "root")
+    assert bundle["observation"]["records"] == final["records"]
+    assert client.evidence.call_args_list == [
+        call("space", ["root"]),
+        call("space", ["root", "a", "b"], portable_namespace=True),
+        call("space", ["c"]),
+        call("space", ["root", "a", "b", "c"], portable_namespace=True),
+    ]
+    client.evidence.side_effect = [*discovery, final | {"namespace": "b" * 64}]
+    with pytest.raises(ValueError, match="namespace"):
+        export_full_artifact_observation(client, "space", "root")
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_portable_discovery_refuses_a_changed_or_missing_root(changed: bool) -> None:
+    client = Mock(spec=TeamMemoryClient)
+    root = _summary("a")
+    updated = {"root": _summary("a", text="changed")} if changed else {}
+    client.evidence.side_effect = [_snapshot(root=root), _snapshot(**updated, a=_summary("b"))]
+    with pytest.raises(ValueError, match="no longer available"):
+        export_full_artifact_observation(client, "space", "root")
+    assert client.evidence.call_count == 2
