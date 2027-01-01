@@ -1,0 +1,299 @@
+"""Offline strict chat parity oracle. Run from a trusted Morgan checkout."""
+
+import argparse
+import asyncio
+import json
+import runpy
+from contextlib import closing
+from dataclasses import asdict, replace
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from morgan_brain.app.chat import TurnRequest
+from morgan_brain.app.strict_context import (
+    CountedRequest,
+    EvidenceClosure,
+    StrictContextConfig,
+    StrictContextError,
+    pack_context,
+    render_messages,
+    strict_request,
+)
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.history import session_key
+from morgan_brain.models import Memory, MemorySource, Message, Role
+from morgan_brain.providers.context import request_fingerprint
+
+HELPERS = runpy.run_path("tests/unit/app/test_strict_context.py")
+Backend, stack, now = (HELPERS[k] for k in ("FakeExactBackend", "stack", "NOW"))
+TURN = TurnRequest(
+    "u:x", "alpha", 'Tea? "茶"', "s", "fixture", "turn", MemorySource.USER_STATED, "reader"
+)
+KEY = session_key(TURN.user_id, TURN.session_id)
+SCOPE = {"user_id": TURN.user_id, "project": TURN.project}
+CONFIG = StrictContextConfig()
+REQUEST = strict_request("fake", CONFIG)
+BUDGET = "input_budget_exceeded"
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def wire(messages):
+    return json.dumps(
+        {"messages": [m.to_openai() for m in messages], **asdict(REQUEST)}, ensure_ascii=False
+    ).encode()
+
+
+def units(messages):
+    # Replicate the invented test template, independent of the actual count calls.
+    return (
+        len(json.dumps([m.to_openai() for m in messages], ensure_ascii=False))
+        + len(json.dumps(REQUEST.response_format))
+        + 17
+    )
+
+
+def trace(calls, expected):
+    require(len(calls) == len(expected), "call count")
+    out = []
+    for (messages, request, count), want in zip(calls, expected, strict=True):
+        require(request == REQUEST and wire(messages) == wire(want), "payload")
+        require(
+            count.request_fingerprint == request_fingerprint(want, REQUEST)
+            and count.input_tokens == units(want),
+            "counter",
+        )
+        out.append({"wire_sha256": sha256(wire(messages)).hexdigest(), **asdict(count)})
+    return out
+
+
+def histories():
+    patterns = {
+        "empty": [],
+        "short": ["tea"],
+        "escape": ['}"\n\t\\\x01'] * 3,
+        "unicode": ["🍵茶", "чай"],
+        "large": ["茶" * 240] * 10,
+        "single": ["x" * 16384],
+    }
+    return {
+        key: [
+            Message(
+                **SCOPE, role=(Role.SYSTEM, Role.USER, Role.ASSISTANT)[i % 3], content=f"{i} {text}"
+            )
+            for i, text in enumerate(rows)
+        ]
+        for key, rows in patterns.items()
+    }
+
+
+async def seed(conn, prior):
+    gate, history, _ = stack(conn)
+    for i, (owner, project) in enumerate([("u:x", "alpha"), ("u", "alpha"), ("u:x", "beta")]):
+        await gate.store(
+            Memory(
+                user_id=owner,
+                project=project,
+                source="user_stated",
+                id=f"foreign{i}" if i else "source",
+                content="Tea🍵",
+                created_at=now,
+                author_id="keeper",
+                origin_kind="remember",
+            )
+        )
+    for item in prior:
+        history.append(KEY, item, project=TURN.project)
+    for owner, session, project in [
+        ("u", "x:s", "alpha"),
+        ("u:x", "s", "beta"),
+        ("u:x", "z", "alpha"),
+    ]:
+        for i in range(10):
+            history.append(
+                session_key(owner, session),
+                Message(user_id=owner, project=project, role=Role.USER, content=f"unrelated {i}"),
+                project=project,
+            )
+    record = await gate.evidence(**SCOPE, evidence_ids=["source"], effective_at=now)
+    return {
+        "b": render_messages([], [], TURN.text),
+        "e": render_messages(record.records, [], TURN.text),
+        "h": render_messages(record.records, prior, TURN.text),
+    }
+
+
+def state(conn):
+    # Observe the isolated test DB only. Exclude fresh UUIDs, normalize checked cwd.
+    history = conn.execute(
+        "SELECT session_id,user_id,project,role,content FROM session_history ORDER BY id"
+    )
+    events = conn.execute(
+        "SELECT user_id,project,source,content,origin_kind,author_id,client,session_id,scope,cwd "
+        "FROM memories ORDER BY rowid"
+    )
+    return list(map(tuple, history)), list(map(tuple, events))
+
+
+async def exercise(path, prior, limit, tokens, calls, outcome, cap=4):
+    with closing(open_db(path)) as conn:
+        frames = await seed(conn, prior)
+        before, records = state(conn)
+    sizes = {k: len(wire(v)) for k, v in frames.items()}
+    sizes["r"] = sum(len(item.content.encode()) for item in prior)
+    size = sizes[limit[0]] + int(limit[1:])
+    total = units(frames[tokens[0]]) + int(tokens[1:]) + CONFIG.output_tokens + CONFIG.safety_tokens
+    config = replace(CONFIG, max_input_bytes=size, total_tokens=total, max_counter_calls=cap)
+    answer = None
+    if outcome == "citation_invalid":
+        answer = {"answer": "Tea", "evidence_ids": ["foreign1"], "abstained": False}
+    backend = Backend(answer=answer)
+    if outcome == "token_counter_unavailable":
+        backend.count_mutator = lambda count: replace(count, exact=len(backend.counted) == 1)
+    with closing(open_db(path)) as conn:
+        _, _, chat = stack(conn, backend, config)
+        try:
+            result = await chat.ask_evidence(TURN)
+        except StrictContextError as exc:
+            status = exc.reason
+            detail = {"reason": status, "evidence_ids": exc.evidence_ids}
+        else:
+            status = "ok"
+            require(
+                result.evidence_ids == ["source"]
+                and not result.abstained
+                and result.answer == "Tea"
+                and result.user_id == TURN.user_id
+                and result.project == TURN.project
+                and result.budget.counter_calls == len(calls),
+                "answer or citation",
+            )
+            detail = result.model_dump(mode="json")
+    require(status == outcome, "unexpected chat decision")
+    expected = [frames[key] for key in calls]
+    counted = trace(backend.counted, expected)
+    generated = trace(
+        backend.generated, expected[-1:] if outcome in ("ok", "citation_invalid") else []
+    )
+    if status == "ok":
+        for role, content, source, author in [
+            ("user", TURN.text, "user_stated", "reader"),
+            ("assistant", "Tea", "agent_inferred", "model:fake"),
+        ]:
+            before.append((KEY, TURN.user_id, TURN.project, role, content))
+            records.append(
+                (
+                    TURN.user_id,
+                    TURN.project,
+                    source,
+                    content,
+                    "ask",
+                    author,
+                    "fixture",
+                    "turn",
+                    "private",
+                    str(Path.cwd()),
+                )
+            )
+    with closing(open_db(path)) as conn:
+        require(state(conn) == (before, records), "persisted scope, attribution or atomicity")
+        gate, _, _ = stack(conn)
+        result = await gate.evidence(**SCOPE, evidence_ids=["source", "foreign1", "foreign2"])
+        require(
+            [r.id for r in result.records] == ["source"]
+            and set(result.missing_ids) == {"foreign1", "foreign2"},
+            "scope after restart",
+        )
+    normalized = [before, [row[:-1] for row in records]]
+    return {
+        "bytes": size,
+        "raw_history_bytes": sizes["r"],
+        "tokens": total,
+        "outcome": detail,
+        "counted": counted,
+        "generated": generated,
+        "state_sha256": sha256(json.dumps(normalized).encode()).hexdigest(),
+    }
+
+
+async def overlap(prior, reuse):
+    records = [Memory(**SCOPE, id=i, source="user_stated", content=i, created_at=now) for i in "ab"]
+    frames = [render_messages(r, [], TURN.text) for r in ([], records, records[:1])]
+    config = replace(
+        CONFIG,
+        max_input_bytes=len(wire(frames[1])),
+        total_tokens=units(frames[2]) + CONFIG.output_tokens + CONFIG.safety_tokens,
+    )
+    backend = Backend()
+    counter = CountedRequest(
+        backend, REQUEST, await backend.count_request(frames[0], request=REQUEST)
+    )
+    closure = EvidenceClosure(records, [["a"], ["a", "b"], ["b"], ["a", "b"]], 1, ["a", "b"], None)
+    packed = await pack_context(
+        closure, history=prior, text=TURN.text, counter=counter, config=config
+    )
+    expected = frames if reuse else [frames[0], frames[1], frames[1], frames[2]]
+    require(
+        packed.records == records[:1]
+        and packed.counter_calls == len(expected)
+        and packed.messages == frames[2],
+        "overlap",
+    )
+    counted = trace(backend.counted, expected)
+    # SQLite cannot store an unpaired surrogate. Exercise only the in-memory packing contract.
+    bad = [*prior, Message.model_construct(**SCOPE, role=Role.USER, content="\ud800")]
+    try:
+        await pack_context(closure, history=bad, text=TURN.text, counter=counter, config=config)
+    except UnicodeEncodeError:
+        require(len(backend.counted) == len(expected), "malformed history reached counter")
+    else:
+        raise ValueError("malformed history silently dropped")
+    return counted
+
+
+async def run(reuse):
+    rows = histories()
+    cases = {}
+    for key in ("short", "unicode", "escape", "large", "single"):
+        for delta in (-1, 0, 1):
+            cases[f"{key}_{delta}"] = (key, f"h{delta}", "h0", "be" if delta < 0 else "bh", "ok")
+    cases.update(
+        {
+            "none": ("empty", "e0", "e0", "be", "ok"),
+            "raw_below": ("large", "r-1", "e0", "be", "ok"),
+            "raw_equal": ("large", "r0", "e0", "be", "ok"),
+            "raw_above": ("large", "r1", "e0", "be", "ok"),
+            "drop": ("large", "e0", "e0", "be", "ok"),
+            "no_fit": ("large", "e-1", "e0", "b", BUDGET),
+            "no_base": ("large", "b-1", "e0", "", BUDGET),
+            "token_drop": ("unicode", "h0", "h-1", "bhe", "ok"),
+            "token_cap": ("escape", "h0", "h-1", "bh", BUDGET, 2),
+            "token_reject": ("large", "e0", "e-1", "be", BUDGET),
+            "token_base": ("large", "h0", "b-1", "b", BUDGET),
+            "counter": ("large", "e0", "e0", "be", "token_counter_unavailable"),
+            "citation": ("single", "e0", "e0", "be", "citation_invalid"),
+        }
+    )
+    results = {}
+    for name, (kind, *args) in cases.items():
+        with TemporaryDirectory() as directory:
+            results[name] = await exercise(str(Path(directory) / "synthetic.db"), rows[kind], *args)
+    return {
+        "turns": results,
+        "overlap": await overlap(rows["large"], reuse),
+        "malformed": "UnicodeEncodeError",
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--reuse", action="store_true", help="Both arms include PR 192")
+    print(
+        json.dumps(
+            asyncio.run(run(parser.parse_args().reuse)), sort_keys=True, separators=(",", ":")
+        )
+    )
