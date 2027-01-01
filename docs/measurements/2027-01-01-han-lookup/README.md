@@ -8,6 +8,7 @@ Confirmation remained unscored. No production code changed.
 | HYPOTHESIS | OWNER | BASELINE | CANDIDATE | DATASET | QUALITY DELTA | COST DELTA | SECURITY | INDEPENDENT REPRODUCTION | DECISION | EVIDENCE | NEXT STEP |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Exact Han lookup can compete with simple alternatives | Handbook research | Morgan A and best control S | E after a lexical miss | DRCD development | Title Hit@8 +25.69 pp vs A, −28.85 pp vs S | Per-arm cost unmeasured | Offline citation checks only | CPU 9 matched CPU 4 and independent rescoring agreed | REJECT | [Receipt](dev.json) | Use explicit headings for known names |
+| A direct scan can fit the extra 10 ms | Handbook research | No extra scan | At least half of 8–32 adjacent pairs | 4,096 synthetic sections | Ordered results correct in 768 trials, full ranking unmeasured | p95 up to 33.94 ms | Local synthetic inputs | Same four failing cells on both CPUs | REJECT | [Timing](scan.md) | Leave service unchanged |
 
 ## Nine retrieval methods
 
@@ -69,10 +70,38 @@ U matched all 64 excluded queries. Future pair studies should measure abstention
 
 ```mermaid
 flowchart LR
-  D[Topic split] --> A[Offline search] --> R[Compare nine arms] --> X[Stop before confirmation]
+  D[Topic split] --> A[Offline search] --> R[Compare nine arms] --> X[Stop exact lookup]
+  R --> B[Selective question bound] --> C[Measure direct scan] --> Y[Stop before ranking]
 ```
 
 The [service][service] requires embeddings. Live grants and revocation remain untested here.
+
+## Why the question scan stopped early
+
+Search engineers can see where the [second experiment](selective.md) stopped.
+After a lexical miss, 2,040 of 3,499 questions met the eligibility rules.
+At most 1,207 could gain a hit using half of their distinct adjacent pairs.
+Removing the topic group would add a result for 52 queries, including 34
+of the possible gains. These are [bounds](ceiling.json), not scores.
+
+The [scan](scan.py.txt) exceeded its [10 ms limit](scan.md) for both
+16 and 32 pairs, with no matching sections and with all sections matching.
+The table gives milliseconds across 64 calls per cell. Every call returned
+the expected positions. The two runs used different CPUs on the same host.
+
+| Input × pairs | Median 4 | p95 4 | Max 4 | Median 9 | p95 9 | Max 9 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| absent × 8 | 5.214 | 7.354 | 8.262 | 5.495 | 7.165 | 7.423 |
+| absent × 16 | 9.565 | 12.088 | 12.923 | 9.634 | 11.991 | 12.171 |
+| absent × 32 | 17.762 | 19.711 | 20.777 | 18.304 | 20.407 | 20.741 |
+| dense × 8 | 7.546 | 8.980 | 23.060 | 7.721 | 9.925 | 21.954 |
+| dense × 16 | 14.761 | 16.167 | 16.699 | 15.179 | 16.438 | 17.853 |
+| dense × 32 | 29.731 | 32.878 | 33.564 | 30.639 | 33.937 | 34.742 |
+
+The [first run](scan4.json) took 6.40 s and peaked at 65,688 KiB.
+The [replication](scan9.json) took 6.54 s and peaked at 65,648 KiB.
+This excludes creating query pairs and building a response. We did not
+time indexed alternatives, rank the new rule or open confirmation.
 
 ## Evidence and provenance
 
