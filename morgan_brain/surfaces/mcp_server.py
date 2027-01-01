@@ -44,9 +44,11 @@ from uuid import uuid4
 from weakref import WeakKeyDictionary
 
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp.tools import Tool
+from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
 from mcp.server.session import ServerSession
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.types import TextContent, ToolAnnotations
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -166,6 +168,23 @@ READ_ONLY_TOOLS: tuple[str, ...] = tuple(
 _ToolFn = Callable[..., Awaitable[dict[str, Any]]]
 
 
+class _ReadMetadata(FuncMetadata):
+    """Render the text copy of a dictionary read without FastMCP's indentation."""
+
+    def convert_result(self, result: Any) -> Any:
+        if (
+            not isinstance(result, dict)
+            or self.wrap_output
+            or self.output_model is None
+            or self.output_schema is None
+        ):
+            return super().convert_result(result)
+        # Keep the generated model check and the SDK pair for final schema validation.
+        validated = self.output_model.model_validate(result)
+        structured = validated.model_dump(mode="json", by_alias=True)
+        return [TextContent(type="text", text=validated.model_dump_json(by_alias=True))], structured
+
+
 @dataclass
 class MorganMcpServer:
     """A ``FastMCP`` instance plus a direct dispatch table for the seven tools.
@@ -266,7 +285,6 @@ def build_server(settings: Settings | None = None) -> MorganMcpServer:
     passes the one it built for its own flags.
     """
     settings = settings if settings is not None else settings_for("mcp")
-    mcp = FastMCP("morgan")
     session_id = _SessionIds()
 
     async def remember(
@@ -454,8 +472,13 @@ def build_server(settings: Settings | None = None) -> MorganMcpServer:
         "forget": forget,
         "ask_morgan": ask_morgan,
     }
+    tools = []
     for name, fn in dispatch.items():
-        mcp.tool(name=name, annotations=TOOL_ANNOTATIONS[name])(fn)
+        tool = Tool.from_function(fn, name=name, annotations=TOOL_ANNOTATIONS[name])
+        if name in READ_ONLY_TOOLS:
+            tool.fn_metadata = _ReadMetadata.model_validate(tool.fn_metadata, from_attributes=True)
+        tools.append(tool)
+    mcp = FastMCP("morgan", tools=tools)
 
     return MorganMcpServer(mcp=mcp, settings=settings, _dispatch=dispatch)
 
