@@ -13,7 +13,7 @@ Timestamps are passed in, never generated implicitly, so the system stays determ
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from uuid import uuid4
 
@@ -78,6 +78,18 @@ class MemoryKind(str, Enum):
     SEMANTIC = "semantic"  # what's true
 
 
+def event_times_differ(left: object, right: object) -> bool:
+    """Compare aware instants at their selected offsets, as stored in the event's ISO text."""
+    if isinstance(left, datetime) and isinstance(right, datetime):
+        # Named-zone equality can ignore fold or reject the same instant in another zone.
+        # Fixed offsets also avoid converting an extreme local date outside the UTC range.
+        left_offset, right_offset = left.utcoffset(), right.utcoffset()
+        if left_offset is not None and right_offset is not None:
+            left = left.replace(tzinfo=timezone(left_offset))
+            right = right.replace(tzinfo=timezone(right_offset))
+    return left != right
+
+
 class Memory(UserScoped):
     created_at: datetime | None = Field(
         default=None, validation_alias=AliasChoices("created_at", "effective_at")
@@ -125,7 +137,7 @@ class Memory(UserScoped):
                 left = datetime.fromisoformat(left)
             if isinstance(right, str):
                 right = datetime.fromisoformat(right)
-            if left != right:
+            if event_times_differ(left, right):
                 raise ValueError("revision_effective_time: conflicting event time aliases")
         return value
 

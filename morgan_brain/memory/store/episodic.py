@@ -14,7 +14,14 @@ from typing import Any
 
 from morgan_brain.memory.store.tables import Erasure, project_tables
 from morgan_brain.memory.store.transactions import write_transaction
-from morgan_brain.models import PERSONAL_PROJECT, Entity, Memory, MemoryKind, MemorySource
+from morgan_brain.models import (
+    PERSONAL_PROJECT,
+    Entity,
+    Memory,
+    MemoryKind,
+    MemorySource,
+    event_times_differ,
+)
 
 #: The columns migration step 4 added. ``Memory`` validates each from its stored text.
 _PROVENANCE = (
@@ -114,7 +121,9 @@ class EpisodicStore:
             )
             if getattr(memory, name) != getattr(stored, name)
         ]
-        if memory.created_at is not None and memory.created_at != stored.created_at:
+        if memory.created_at is not None and event_times_differ(
+            memory.created_at, stored.created_at
+        ):
             fields.append("created_at")
         if memory.entities and memory.entities != stored.entities:
             fields.append("entities")
