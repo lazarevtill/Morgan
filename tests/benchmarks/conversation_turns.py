@@ -28,7 +28,7 @@ from morgan_brain.logging_setup import configure_logging
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.memory.store.fts import to_match_query
-from morgan_brain.models import Memory, MemoryQuery
+from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind
 
 BASE = "9226100f5596468749b3f58f12690eca59c704ae"
 TREE = "5748509d27dc91e2bedda633afb2a0568148e0f2"
@@ -80,7 +80,9 @@ class Session:
 
 
 def key(row):
-    return row["user_name"], row["conversation_id"]
+    number = row["conversation_id"]
+    assert isinstance(number, int) and not isinstance(number, bool)
+    return row["user_name"], number
 
 
 def prepare(turns, questions):
@@ -89,7 +91,7 @@ def prepare(turns, questions):
     assistants = set()
     locations = {}
     for (user, number), block in groupby(turns, key):
-        assert user and type(number) is int and number not in people[user]
+        assert user and number not in people[user]
         rows = list(block)
         day = rows[0]["conversation_date"]
         session = people[user][number] = Session(day)
@@ -124,7 +126,7 @@ def prepare(turns, questions):
     for row in questions:
         assert row.keys() == COMMON | {"question", "answer", "evidence_turn_ids"}
         user, number = key(row)
-        assert user in people and type(number) is int
+        assert user in people
         session = people[user][number]
         assert row["assistant_name"] in assistants and row["conversation_date"] == session.day
         text, refs = row["question"], row["evidence_turn_ids"]
@@ -287,8 +289,23 @@ async def participant(person, build, sizes, lookup):
             replies.update(session.replies)
             start = tick()
             for identity, body in session.turns.items():
+                # Match import attribution. A user role alone establishes no owner statement.
+                source = (
+                    MemorySource.UNKNOWN
+                    if identity in session.replies
+                    else MemorySource.AGENT_INFERRED
+                )
                 stored = await gate.store(
-                    Memory(**SCOPE, id=identity, content=body, created_at=NOW)
+                    Memory(
+                        **SCOPE,
+                        id=identity,
+                        content=body,
+                        created_at=NOW,
+                        origin_kind=OriginKind.IMPORT,
+                        client="lufy",
+                        session_id=str(number),
+                        source=source,
+                    )
                 )
                 assert stored == identity
             build["gate"] += tick() - start
@@ -413,6 +430,8 @@ def summarize(panel, confirmation):
 
 
 async def screen(panel, confirmation):
+    for person in panel:
+        assert any(q.gold and not q.future for s in person.values() for q in s.questions)
     build, sizes, lookup = Counter(), Counter(), defaultdict(list)
     results = [await participant(person, build, sizes, lookup) for person in panel]
     sensitivity = [[r for r in person if not r[0].future] for person in results]
