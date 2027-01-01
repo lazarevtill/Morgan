@@ -122,15 +122,18 @@ Each exact evidence request reads space identity, schema and records in
 the identity read can first appear on the next request, even if the server selects the
 portable cutoff a moment later.
 
-For full exports, fresh previews and revalidation, the SDK first reads the root. If
-the root names sources and its encoded text fits in 3,072 UTF-8 bytes, the next
-authorized read includes the root and its direct sources together. When that read
-covers the whole graph, it is the final snapshot. A correction or grant withdrawal
-after it may therefore fall outside the observation one request earlier. Revalidate
-before relying on retained evidence. Deeper graphs still need a complete final read
-and both portable reads must agree on the namespace. Larger roots follow ordinary
-discovery to limit repeated text. The SDK never combines rows from different snapshots
-into a full observation.
+For full exports, fresh previews and revalidation, the SDK first reads the root.
+If it names sources, the next authorized read can include the root together with its
+direct sources. This applies when the encoded artifact fits in 3,072 UTF-8 bytes and
+the complete first record fits in 3,840 bytes of compact JSON, including escaping
+and revision metadata. Larger roots follow ordinary discovery. These limits estimate
+the cost of repeating an unchanged root. Metadata can change during discovery.
+
+When the combined read covers the entire graph, it is the final snapshot. This can
+finish one request earlier. A later correction or grant withdrawal falls outside
+the observation. Revalidate before relying on retained evidence. Deeper graphs still
+need a complete final read. If there are two portable reads, their namespaces must
+agree. The SDK never combines rows from different snapshots into a full observation.
 
 The portable reference is **(source.namespace, memory_id)**, not the local ID alone:
 independent deployments can produce identical local note IDs. The opaque namespace is a
