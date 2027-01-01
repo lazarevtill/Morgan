@@ -229,8 +229,8 @@ async def case(folder, panel, spec, plan, arm):
         async def step(name):
             nonlocal after
             assert not conn.in_transaction and not other.in_transaction
-            if name == cut:
-                assert after is None and name != "stable"
+            if name == cut and after is None:
+                assert name != "stable"
                 token = controller.data_version()
                 snap = snapshot.take(
                     path, into=folder / "before", reason="forget", clock=lambda: NOW
