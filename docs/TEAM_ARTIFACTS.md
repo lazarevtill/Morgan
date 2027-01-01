@@ -82,7 +82,10 @@ stored envelope, not just its serialized form.
 
 Inspection retrieves direct references and walks at most 32 unique note IDs,
 then checks the discovered links and revision states in one final scoped read.
-It reports missing, inactive, conflicted, invalid, cyclic and truncated lineage
+Within one inspection Morgan can reuse parsed links from up to 31 parent notes
+of at most 16,000 characters each. The ID and exact text must match the final
+read, which always supplies the revision state.
+Inspection reports missing, inactive, conflicted, invalid, cyclic and truncated lineage
 as not current or incomplete. A current lineage is structural evidence, not
 entailment or proof of a human origin. Plain notes are leaves. There is no claim
 that every source external to Morgan was captured. Inspect individual IDs for

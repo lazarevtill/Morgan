@@ -142,6 +142,7 @@ def publish_artifact(
 class _Lineage(NamedTuple):
     identities: list[str]
     edges: dict[str, list[str]]
+    parent_texts: dict[str, str]
     truncated: bool
     invalid: list[str]
 
@@ -151,6 +152,7 @@ def _lineage(client: TeamMemoryClient, space: str, root_id: str, root: TeamArtif
     # request below obtains their current revision states together.
     ordered = [root_id]
     edges = {root_id: root.source_ids}
+    parent_texts: dict[str, str] = {}
     pending = list(root.source_ids)
     invalid: list[str] = []
     truncated = False
@@ -173,8 +175,11 @@ def _lineage(client: TeamMemoryClient, space: str, root_id: str, root: TeamArtif
                     invalid.append(identity)
                     continue
                 edges[identity] = derived.source_ids
+                # Keep only immutable strings within the service's per-note limit.
+                if type(text) is str and len(text) <= 16_000:
+                    parent_texts[identity] = text
                 pending.extend(derived.source_ids)
-    return _Lineage(ordered, edges, truncated, invalid)
+    return _Lineage(ordered, edges, parent_texts, truncated, invalid)
 
 
 def _cycle(edges: dict[str, list[str]], root: str) -> bool:
@@ -199,12 +204,15 @@ def _cycle(edges: dict[str, list[str]], root: str) -> bool:
 def _observe_lineage(
     space: str, memory_id: str, rows: dict[str, dict[str, object]], lineage: _Lineage
 ) -> tuple[bool, dict[str, object]]:
-    # A restore can change the observed graph between reads. Do not certify a mixed
-    # snapshot: recompute its edge labels from the final exact-ID response.
+    # A restore can change the graph. Reuse only a validated parent's edges when
+    # its exact text is unchanged in this resolution's final authorized response.
     final_edges: dict[str, list[str]] = {}
     for identity, row in rows.items():
         body = row.get("text")
         if isinstance(body, str) and body.startswith(PREFIX):
+            if type(body) is str and body == lineage.parent_texts.get(identity):
+                final_edges[identity] = lineage.edges[identity]
+                continue
             try:
                 final_edges[identity] = TeamArtifact.decode(body).source_ids
             except ValueError:
