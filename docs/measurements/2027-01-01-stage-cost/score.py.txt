@@ -1,0 +1,170 @@
+"""Score one complete 18-line panel: python -B -I score.py.txt PANEL CPU B_SHA INPUT.jsonl."""
+
+import json
+import re
+import sys
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+from random import Random
+from statistics import median
+
+BASE = "83579f02bea8a92e231df99f4bde61dfb7363764"
+DRIVER = "b402b26592a201f15fb923d9f7e74acb830e7e7bab5ed686f024b3d7dec3ee11"
+CELLS = ["all", "backfill", "small", "sparse", "noop", "wide"]
+
+
+def unique(pairs):
+    result = dict(pairs)
+    assert len(result) == len(pairs)
+    return result
+
+
+def schedule(cpu):
+    for i in range(-1, 8):
+        pos = max(i, 0) % len(CELLS)
+        first = (max(i, 0) + int(cpu == 9)) % 2
+        for arm in ("AB"[first], "BA"[first]):
+            yield "steps" if i < 0 else "run", arm, CELLS[pos:] + CELLS[:pos]
+
+
+def verify(cell, n, entry):
+    n = {"small": 256, "wide": 1024}.get(cell, n)
+    initial = {"backfill": 0, "sparse": n - n // 32}.get(cell, n)
+    kept = initial if cell in ("sparse", "noop") else 0
+    a, b = entry["input"], entry["outcome"]
+    assert (a["rows"], a["dims"], a["initial_vectors"]) == (
+        n,
+        1024 if cell == "wide" else 32,
+        initial,
+    )
+    assert (b["embedded"], b["kept"], b["calls"]) == (n - kept, kept, 2 + (n - kept + 15) // 16)
+    assert b["generation"] == (1 if cell == "backfill" else 2)
+    assert min(a["bytes"], b["snapshot"], b["space_id"]) > 0
+    for value in (
+        a["db"],
+        a["corpus"],
+        b["requests"],
+        b["progress"],
+        b["vectors"],
+        b["fingerprint"],
+    ):
+        assert re.fullmatch("[0-9a-f]{64}", value)
+
+
+def load(lines, panel, cpu, head):
+    n = {"dev": 8192, "confirmation": 8193}[panel]
+    assert cpu in (4, 9) and head != BASE and re.fullmatch("[0-9a-f]{40}", head)
+    assert len(lines) == 18
+    data = {"A": [], "B": []}
+    reference = None
+    for raw, (mode, arm, order) in zip(lines, schedule(cpu), strict=True):
+        row = json.loads(raw, object_pairs_hook=unique)
+        assert (row["panel"], row["cpu"], row["head"]) == (panel, cpu, BASE if arm == "A" else head)
+        assert row["driver"] == DRIVER and row["mode"] == mode and row["order"] == order
+        assert row["versions"] == {
+            "python": "3.12.3",
+            "sqlite": "3.45.1",
+            "sqlite_vec": "0.1.9",
+            "pydantic": "2.14.4",
+        }
+        assert 0 < row["rss_kib"] < 256 * 1024
+        cells = row["cells"]
+        assert set(cells) == set(CELLS)
+        if reference is None:
+            reference = cells
+        for cell, entry in cells.items():
+            verify(cell, n, entry)
+            for key in ("input", "outcome"):
+                assert entry[key] == reference[cell][key]
+            if mode == "steps":
+                vm = entry["vm"]
+                assert set(entry) == {"input", "outcome", "vm"}
+                assert all(type(value) is int for value in vm.values())
+                assert 0 < vm["selection"] < vm["total"] and vm["locked_selects"] == 1
+                assert vm["selects"] >= entry["outcome"]["calls"]
+            else:
+                assert set(entry) == {"input", "outcome", "total_ns", "core_ns"}
+                total, core = entry["total_ns"], entry["core_ns"]
+                assert len(total) == len(core) == 2 and all(type(x) is int for x in total + core)
+                assert all(0 < x <= y for x, y in zip(core, total, strict=True))
+        assert cells["all"]["input"] == cells["noop"]["input"]
+        assert (
+            len({cells[k]["outcome"]["vectors"] for k in ("all", "backfill", "sparse", "noop")})
+            == 1
+        )
+        data[arm].append(cells)
+    return data
+
+
+def distribution(values):
+    # With eight pairs, both nearest-rank upper percentiles select the largest sample.
+    return {
+        "min": min(values),
+        "median": median(values),
+        "p95": max(values),
+        "p99": max(values),
+        "max": max(values),
+    }
+
+
+def compare(a, b, draws):
+    pairs = list(zip(a, b, strict=True))
+    savings = [Fraction(x - y, x) for x, y in pairs]
+    changes = [y - x for x, y in pairs]
+    ci = sorted(median(savings[j] for j in draw) for draw in draws)
+    return {
+        "A": distribution(a),
+        "B": distribution(b),
+        "wins": sum(y < x for x, y in pairs),
+        "saving": median(savings),
+        "ci95": [ci[249], ci[9749]],
+        "delta_ns": median(changes),
+        "delta_range_ns": [min(changes), max(changes)],
+    }
+
+
+def score(panel, cpu, head, path):
+    source = Path(path).read_bytes()
+    data = load(source.splitlines(), panel, cpu, head)
+    rng = Random(50317)  # noqa: S311 - reproducible paired resampling
+    draws = [[rng.randrange(8) for _ in range(8)] for _ in range(10000)]
+    cells = {}
+    failures = []
+    for k in CELLS:
+        primary = k in ("all", "backfill")
+        vm = {arm: data[arm][0][k]["vm"] for arm in "AB"}
+        result = {"vm": vm}
+        if primary and vm["B"]["selection"] * 2 > vm["A"]["selection"]:
+            failures.append([k, "selection"])
+        for key in ("total_ns", "core_ns"):
+            result[key] = {}
+            for idx, clock in enumerate(("wall", "cpu")):
+                a, b = ([row[k][key][idx] for row in data[arm][1:]] for arm in "AB")
+                r = compare(a, b, draws)
+                result[key][clock] = r
+                if key == "total_ns":
+                    if primary:
+                        reject = r["saving"] < Fraction(1, 5) or r["wins"] < 7 or r["ci95"][0] <= 0
+                    else:
+                        reject = r["saving"] < Fraction(-1, 10) and r["delta_ns"] > 5000000
+                    if reject:
+                        failures.append([k, clock])
+        cells[k] = result
+    return {
+        "panel": panel,
+        "cpu": cpu,
+        "head": head,
+        "input": sha256(source).hexdigest(),
+        "cells": cells,
+        "failures": failures,
+        "passed": not failures,
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Enable assertions")
+    _, p, c, h, f = sys.argv
+    report = score(p, int(c), h, f)
+    print(json.dumps(report, separators=(",", ":"), sort_keys=True, default=float))
