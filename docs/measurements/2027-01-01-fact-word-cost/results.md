@@ -2,8 +2,8 @@
 
 Memory maintainers can use these results to judge the cost of matching words in full
 keyword-only recall. C saved **54.44% and 53.27%** against A on synthetic confirmation.
-These results cover the [primary protocol](protocol.md) only. Adoption depends on the
-[separate collision test](collision-protocol.md).
+These results cover the [primary protocol](protocol.md) only. Both runs of the
+[separate collision test](collisions.md) rejected C for a repeatable slowdown.
 
 | Arm | Revision | How matching works |
 | --- | --- | --- |

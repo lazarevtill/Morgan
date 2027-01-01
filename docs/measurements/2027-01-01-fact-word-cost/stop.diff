@@ -1,0 +1,53 @@
+diff --git a/morgan_brain/memory/knowledge/extract.py b/morgan_brain/memory/knowledge/extract.py
+index 2b938843c65576d54bc99238147950b7fd1dd936..b9cdd7f57f987b7811975664d3803ea55ca6cc81 100644
+--- a/morgan_brain/memory/knowledge/extract.py
++++ b/morgan_brain/memory/knowledge/extract.py
+@@ -266,6 +266,7 @@ def shared_words(terms: set[str], text: str) -> int:
+
+ def word_scorer(terms: set[str]) -> Callable[[str], int]:
+     """Group one query's terms once for scoring successive facts."""
++    target = len(terms)
+     groups: dict[str, list[str]] = {}
+     for term in terms:
+         groups.setdefault(term[:_MIN_STEM], []).append(term)
+@@ -275,8 +276,12 @@ def word_scorer(terms: set[str]) -> Callable[[str], int]:
+         for word in content_words(text):
+             # Short keys can only coincide for identical words.
+             for term in groups.get(word[:_MIN_STEM], ()):
++                if term in matched:
++                    continue
+                 if word == term or word.startswith(term) or term.startswith(word):
+                     matched.add(term)
++                    if len(matched) == target:
++                        return target
+         return len(matched)
+
+     return score
+diff --git a/tests/unit/memory/knowledge/test_shared_words.py b/tests/unit/memory/knowledge/test_shared_words.py
+index f209b0187703217f5fe8407624db1ad4eb466891..f91b2d728cb479253a9741789c7ea359c4eac957 100644
+--- a/tests/unit/memory/knowledge/test_shared_words.py
++++ b/tests/unit/memory/knowledge/test_shared_words.py
+@@ -2,7 +2,7 @@
+
+ from itertools import product
+
+-from morgan_brain.memory.knowledge.extract import content_words, shared_words
++from morgan_brain.memory.knowledge.extract import content_words, shared_words, word_scorer
+
+
+ def _matches(term, word):
+@@ -27,3 +27,14 @@ def test_shared_words_counts_each_query_term_once():
+         mentioned = content_words(text)
+         expected = sum(any(_matches(term, word) for word in mentioned) for term in terms)
+         assert shared_words(terms, text) == expected, (query, text)
++
++
++def test_scorer_keeps_query_terms_but_starts_each_fact_unmatched():
++    terms = {"user", "username", "cat"}
++    score = word_scorer(terms)
++    terms.intersection_update({"user"})
++    assert score("users usergroup userland cats") == 1
++    assert score("username") == 2
++    assert score("cat usernames") == 3
++    assert score("cats") == 0
++    assert score("cat") == 1
