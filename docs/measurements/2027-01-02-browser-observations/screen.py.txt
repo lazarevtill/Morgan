@@ -1,0 +1,202 @@
+"""Screen pinned MDN API snapshots. Fetch only explicitly, score no retriever."""
+
+import json
+import re
+import sys
+from collections import Counter
+from hashlib import sha1, sha256
+from http.client import HTTPSConnection
+from pathlib import Path
+
+RELEASES = {
+    "5": ("8d93d14c547c275e74132925ff7889f6e32e6d73", "c621c4ac8a21d5afe69a0d539472b6e006a277e8"),
+    "6": ("ebfbddeb6b7afb4c0d958dddb61ac5473917c3c7", "e5fd5beca9bdb1e824a87638775c0be877720dda"),
+}
+LICENSE = "36ffd9dc085d529a7e60e1276d73ae5a030b020313e6c5408593a6ae2af39673"
+BROWSERS = ("chrome", "firefox", "safari")
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def oid(kind, data):
+    return sha1(f"{kind} {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
+
+
+def read(path, host, route, limit):
+    if not path.exists() and sys.argv[1] == "fetch":
+        conn = HTTPSConnection(host, timeout=20)
+        try:
+            conn.request("GET", route, headers={"User-Agent": "Morgan-API-observation-screen"})
+            response = conn.getresponse()
+            assert response.status == 200, (route, response.status)
+            data = response.read(limit + 1)
+            assert len(data) <= limit
+            with path.open("xb") as f:
+                f.write(data)
+        finally:
+            conn.close()
+    assert path.stat().st_size <= limit
+    return path.read_bytes()
+
+
+def sources(root):
+    files = {}
+    base = "/mdn/browser-compat-data/"
+    host = "raw.githubusercontent.com"
+    for version, (commit, tree) in RELEASES.items():
+        folder = root / version
+        if sys.argv[1] == "fetch":
+            folder.mkdir(exist_ok=True)
+        assert digest(read(folder / "LICENSE", host, base + commit + "/LICENSE", 7000)) == LICENSE
+        url = "/repos" + base + "git/trees/" + tree
+        meta = json.loads(read(folder / "tree.json", "api.github.com", url, 400000))
+        assert not meta["truncated"]
+        entries = meta["tree"]
+        raw = b"".join(
+            f"{n['mode'].lstrip('0')} {n['path']}\0".encode() + bytes.fromhex(n["sha"])
+            for n in entries
+        )
+        assert oid("tree", raw) == tree
+        files[version] = {
+            n["path"]: n
+            for n in entries
+            if n["mode"] == "100644" and n["path"].endswith(".json") and n["size"] <= 20000
+        }
+    pool = files["5"].keys() & files["6"].keys()
+    assert len(pool) >= 160
+    names = sorted(pool, key=lambda name: digest(name.encode()))[:160]
+    catalog, rows = {}, {}
+    for version, (commit, tree) in RELEASES.items():
+        hashes = []
+        for name in names:
+            assert re.fullmatch(r"[\w.-]+\.json", name)
+            entry = files[version][name]
+            data = read(root / version / name, host, base + commit + "/api/" + name, entry["size"])
+            assert len(data) == entry["size"] and oid("blob", data) == entry["sha"]
+            hashes.append(f"{name}\t{digest(data)}\n")
+            rows[version, name] = dict(records(json.loads(data)["api"]))
+        catalog[version] = {
+            "commit": commit,
+            "api_tree": tree,
+            "manifest_sha256": digest("".join(hashes).encode()),
+            "bytes": sum(files[version][name]["size"] for name in names),
+        }
+    return (
+        names,
+        rows,
+        {"pool": len(pool), "files": len(names), "license_sha256": LICENSE, **catalog},
+    )
+
+
+def records(node, path=()):
+    for key, value in node.items():
+        if key == "__compat":
+            yield path, (value.get("mdn_url"), value["support"])
+        else:
+            yield from records(value, (*path, key))
+
+
+def statement(data):
+    if isinstance(data, dict) and data.keys() == {"version_added"}:
+        version = data["version_added"]
+        if version is False or (isinstance(version, str) and re.fullmatch(r"\d+(\.\d+)*", version)):
+            return version
+    return None
+
+
+def components(names, rows):
+    urls = {
+        name: {u for v in RELEASES for u, _ in rows[v, name].values() if u}
+        | {"api." + k[0] for v in RELEASES for k in rows[v, name]}
+        for name in names
+    }
+    groups = []
+    for name in names:
+        files, links = {name}, urls[name]
+        for group in groups.copy():
+            if links & group[1]:
+                files |= group[0]
+                links |= group[1]
+                groups.remove(group)
+        groups.append((files, links))
+    return sorted(groups, key=lambda pair: digest("\n".join(sorted(pair[0])).encode()))
+
+
+def events(old, new, counts):
+    stable = all(k in new and new[k][0] == url and url for k, (url, _) in old.items())
+    for key, (url, current) in new.items():
+        if not url or counts["6"][url] != 1:
+            yield from ["ambiguous_or_missing_url"] * len(BROWSERS)
+            continue
+        if key in old:
+            if old[key][0] != url or counts["5"][url] != 1:
+                yield from ["unmatched_identity"] * len(BROWSERS)
+                continue
+        elif not old or not stable or counts["5"][url]:
+            yield from ["uncertain_absence"] * len(BROWSERS)
+            continue
+        for browser in BROWSERS:
+            now = statement(current.get(browser))
+            if now is None:
+                yield "excluded_current"
+            elif key not in old:
+                yield "absent"
+            else:
+                prior = statement(old[key][1].get(browser))
+                if prior is None:
+                    yield "excluded_prior"
+                else:
+                    yield "unchanged" if prior == now else "changed"
+
+
+def screen(names, rows):
+    counts = {v: Counter(u for n in names for u, _ in rows[v, n].values()) for v in RELEASES}
+    panels = [{"events": Counter(), "groups": Counter()} for _ in range(2)]
+    eligible = {"changed", "unchanged", "absent"}
+    exclusions = Counter()
+    total = 0
+    groups = components(names, rows)
+    for files, _links in groups:
+        tally = Counter(
+            kind for name in files for kind in events(rows["5", name], rows["6", name], counts)
+        )
+        present = eligible & tally.keys()
+        exclusions.update({k: v for k, v in tally.items() if k not in eligible})
+        if present:
+            panel = panels[total % 2]
+            panel["events"].update({k: tally[k] for k in present})
+            panel["groups"].update(present | {"all"})
+            panel["groups"]["prior"] += bool(present & {"changed", "unchanged"})
+            total += 1
+    assert sum(p["events"].total() for p in panels) + exclusions.total() == sum(
+        counts["6"].values()
+    ) * len(BROWSERS)
+    for panel in panels:
+        c = panel["groups"]
+        panel["pass"] = (
+            c["all"] >= 30
+            and c["prior"] >= 10
+            and c["changed"] >= 10
+            and c["unchanged"] >= 1
+            and c["absent"] >= 1
+        )
+    return {
+        "components": len(groups),
+        "no_cases": len(groups) - total,
+        "excluded": exclusions,
+        "dev": panels[0],
+        "confirm": panels[1],
+        "decision": "ADMIT" if all(p["pass"] for p in panels) else "DEFER",
+    }
+
+
+if not __debug__ or len(sys.argv) != 3 or sys.argv[1] not in {"fetch", "screen"}:
+    raise SystemExit("Expected fetch|screen CORPUS with assertions enabled")
+assert statement({"version_added": False}) is False
+assert all(statement({"version_added": x}) is None for x in [True, None, "preview", "≤5"])
+assert statement({"version_added": "7.1", "notes": "example"}) is None
+names, rows, receipt = sources(Path(sys.argv[2]))
+if sys.argv[1] == "screen":
+    print(json.dumps({"inputs": receipt, **screen(names, rows)}, sort_keys=True, indent=2))
