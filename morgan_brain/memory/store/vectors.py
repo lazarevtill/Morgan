@@ -240,7 +240,7 @@ def insert_staged(conn: sqlite3.Connection, *, staged: str) -> int:
     conn.execute("DELETE FROM vec_meta WHERE id NOT IN (SELECT id FROM memories)")
     conn.execute(
         "INSERT INTO vec_meta (id, user_id, project, payload) "
-        "SELECT id, user_id, project, json_object('content', content, 'user_id', user_id) "
+        "SELECT id, user_id, project, '{}' "
         "FROM memories WHERE id NOT IN (SELECT id FROM vec_meta)"
     )
     # `staged` is reembed.py's own literal; an identifier takes no bound parameter.

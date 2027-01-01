@@ -299,7 +299,6 @@ class MemoryModule:
                     user_id=memory.user_id,
                     project=memory.project,
                     vector=vector,
-                    payload={"content": memory.content, "user_id": memory.user_id},
                     status=memory.status,
                     scope=memory.scope,
                     author_id=memory.author_id,
