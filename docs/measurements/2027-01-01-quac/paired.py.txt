@@ -36,7 +36,7 @@ for engine, method in cells:
 pos = Counter(key for key, r in zip(components, rows["empty"], strict=True) if not r.negative)
 neg = Counter(components) - pos
 vectors = [[col[key] for col in (pos, neg, *columns)] for key in keys]
-rng = random.Random(301)
+rng = random.Random(301)  # noqa: S311 - reproducible cluster resampling
 draws = []
 for _ in range(10000):
     batch = rng.choices(vectors, k=len(keys))
@@ -45,5 +45,14 @@ for _ in range(10000):
     points = [a * n + b * p for a, b in zip(counts[::2], counts[1::2], strict=True)]
     draws.append((points[0] - max(points[1:])) / (2 * p * n))
 draws.sort()
-print(json.dumps({"clusters": len(keys), "draws": len(draws), "seed": 301,
-                  "conditional_95": [draws[249], draws[9749]]}, sort_keys=True))
+print(
+    json.dumps(
+        {
+            "clusters": len(keys),
+            "draws": len(draws),
+            "seed": 301,
+            "conditional_95": [draws[249], draws[9749]],
+        },
+        sort_keys=True,
+    )
+)
