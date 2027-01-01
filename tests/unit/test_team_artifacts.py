@@ -30,7 +30,7 @@ def test_artifact_rejects_repeated_decoded_names(field: str, extra: str) -> None
         source_ids=["current"],
         handoff=Handoff(owner="reader", status="proposed", acceptance=["Check"]),
     ).encode()
-    with pytest.raises(ValueError, match=r"^Duplicate artifact field\.$"):
+    with pytest.raises(ValueError, match=r"^Invalid artifact JSON\.$"):
         TeamArtifact.decode(note.replace(field, extra + field))
 
 
@@ -40,6 +40,21 @@ def test_artifact_allows_distinct_escaped_fields_and_noncanonical_spacing() -> N
     alternate = encoded.replace('"origin":', r'"or\u0069gin" :  ')
     assert alternate != encoded
     assert TeamArtifact.decode(alternate) == note
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"private":',
+        '{"private":"value"}',
+        "[" * 1500 + "]" * 1500,
+        r'{"kind":"capture","origin":"a","title":"b","text":"\ud800"}',
+        '{"kind":"capture","origin":"a","title":"b","text":"c","schema_version":NaN}',
+    ],
+)
+def test_artifact_rejects_bad_json_without_repeating_input(body: str) -> None:
+    with pytest.raises(ValueError, match=r"^Invalid artifact JSON\.$"):
+        TeamArtifact.decode("morgan-artifact-v1\n" + body)
 
 
 def test_derived_requires_evidence_and_handoff_requires_details() -> None:

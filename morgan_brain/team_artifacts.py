@@ -80,16 +80,21 @@ class TeamArtifact(BaseModel):
     def decode(cls, text: str) -> TeamArtifact:
         if not text.startswith(PREFIX):
             raise ValueError("Note is not a structured team artifact.")
-        raw = text[len(PREFIX) :]
-        artifact = cls.model_validate_json(raw)
-        # Preserve Pydantic's JSON validation, but check the names it collapses at each depth.
-        json.loads(raw, object_pairs_hook=_check_names)
-        return artifact
+        try:
+            return cls.model_validate(_ARTIFACT_JSON.decode(text[len(PREFIX) :]))
+        except (ValueError, RecursionError):
+            # A validation error can include field names supplied by the writer.
+            raise ValueError("Invalid artifact JSON.") from None
 
 
-def _check_names(pairs: list[tuple[str, object]]) -> None:
-    if len(dict(pairs)) != len(pairs):
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
         raise ValueError("Duplicate artifact field.")
+    return fields
+
+
+_ARTIFACT_JSON = json.JSONDecoder(object_pairs_hook=_unique_fields)
 
 
 def _records(result: dict[str, object]) -> dict[str, dict[str, object]]:
