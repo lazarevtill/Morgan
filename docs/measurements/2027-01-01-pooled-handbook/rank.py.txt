@@ -1,0 +1,298 @@
+"""Rank one pooled handbook. No references, domain keys, or turn numbers enter a search.
+
+Each search_* timer measures one component once per request. Suffix _h denotes
+the history input. Reorder and fusion timers exclude their input lists.
+Encoding is timed by the caller. Native count and citation audits are untimed.
+"""
+
+import asyncio
+import math
+import sqlite3
+from collections import defaultdict
+from contextlib import closing, contextmanager
+from time import perf_counter_ns
+
+from morgan_brain import team_handbook as book
+from morgan_brain.memory.credentials import refuse_credentials
+from morgan_brain.memory.store.fts import to_match_query
+
+LIMIT = 20
+CHEAP = {
+    "empty",
+    "source",
+    "lex",
+    "lex_h",
+    "sql",
+    "sql_h",
+    "page",
+    "sql_page",
+    "chunk",
+    "page_c",
+    "page_h",
+}
+EXPENSIVE = {"hybrid", "hybrid_h", "dense", "dense_h", "rrf", "rrf_h"}
+
+
+def _require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+@contextmanager
+def _time(timers, key):
+    start = perf_counter_ns()
+    yield
+    timers[key].append(perf_counter_ns() - start)
+
+
+def _validate(orders, methods, size):
+    _require(orders.keys() == methods, "unexpected set of methods")
+    for hits in orders.values():
+        _require(
+            len(hits) == len(set(hits)) <= LIMIT
+            and all(type(i) is int and 0 <= i < size for i in hits),
+            "invalid chunk order",
+        )
+    return orders
+
+
+def _index(db, texts):
+    with db:
+        db.execute(
+            "CREATE VIRTUAL TABLE docs USING fts5(body, tokenize='unicode61 remove_diacritics 2')"
+        )
+        db.executemany("INSERT INTO docs VALUES (?)", ((text,) for text in texts))
+
+
+def _sql(db, query, limit=-1):
+    expression = to_match_query(query)
+    if not expression:
+        return []
+    rows = db.execute(
+        "SELECT rowid - 1 FROM docs WHERE docs MATCH ? ORDER BY bm25(docs), rowid LIMIT ?",
+        (expression, limit),
+    )
+    return [row[0] for row in rows]
+
+
+def _pages(db, chunks):
+    documents = {}
+    for c in chunks:
+        documents.setdefault(c.document, []).append(c.text)
+    _index(db, ("\n".join(parts) for parts in documents.values()))
+    ids = {key: i for i, key in enumerate(documents)}
+    return [ids[c.document] for c in chunks]
+
+
+def _priority(index, query):
+    names = set(book.IDENTIFIER.findall(query.casefold()))
+    exact = [len(keys & names) for keys in index._lexical.identifiers]
+    return exact, bool(book.IDENTIFIER.fullmatch(query.strip()))
+
+
+def _points(order):
+    return {i: 1 / (10 + rank) for rank, i in enumerate(order, 1)}
+
+
+def _combine(primary, extra, priority, pages=None):
+    """Only reorder primary IDs. Use a complete cosine list as primary for RRF."""
+    exact, bare = priority
+    initial = _points(primary)
+    eligible = (i for i in primary if not bare or exact[i])
+
+    def key(i):
+        secondary = i if pages is None else pages[i]
+        return -exact[i], -(initial[i] + extra.get(secondary, 0)), i
+
+    return sorted(eligible, key=key)[:LIMIT]
+
+
+def _position(row):
+    return row["source"], row["commit"], row["path"], row["first_line"]
+
+
+class _Audit:
+    def __init__(self, index):
+        self.positions = {_position(c.payload()): i for i, c in enumerate(index.chunks)}
+        _require(
+            len(self.positions) == len(index.chunks)
+            and all(c.decision is None for c in index.chunks),
+            "invalid citation inventory",
+        )
+        self.postings = defaultdict(set)
+        for i, terms in enumerate(index._lexical.documents):
+            for term in terms:
+                self.postings[term].add(i)
+
+    def verify(self, index, query, response, priority, cosine=None):
+        mode = "lexical_only" if cosine is None else "hybrid"
+        _require(
+            response.keys() == {"mode", "matches"} and response["mode"] == mode,
+            "unexpected fallback or reranking",
+        )
+        expected = set()
+        for term in book._terms(query):
+            expected.update(self.postings.get(term, ()))
+        if cosine is not None:
+            expected.update(i for i, score in enumerate(cosine) if score > 0.2)
+        exact, bare = priority
+        if bare:
+            expected = {i for i in expected if exact[i]}
+        hits = []
+        for row in response["matches"]:
+            i = self.positions.get(_position(row))
+            _require(i in expected and row == index.chunks[i].payload(), "citation mismatch")
+            hits.append(i)
+        _require(len(hits) == min(LIMIT, len(expected)), "incomplete native results")
+        return hits
+
+
+async def _cheap(pair, index, audit, passages, documents, pages, timers):
+    orders = {}
+    with _time(timers, "search_empty"):
+        orders["empty"] = []
+    with _time(timers, "search_source"):
+        orders["source"] = list(range(min(LIMIT, len(index.chunks))))
+    bonus = {}
+    priorities = {}
+    for suffix, query in zip(("", "_h"), pair, strict=True):
+        with _time(timers, "search_lex" + suffix):
+            response = await index.search(query, LIMIT, seconds=0)
+        with _time(timers, "search_identifiers" + suffix):
+            priorities[suffix] = _priority(index, query)
+        orders["lex" + suffix] = audit.verify(index, query, response, priorities[suffix])
+        with _time(timers, "search_sql" + suffix):
+            orders["sql" + suffix] = _sql(passages, query, LIMIT)
+        with _time(timers, "search_pages" + suffix):
+            bonus[suffix] = _points(_sql(documents, query))
+    for name, base, secondary, suffix in (
+        ("page", "lex", "_h", ""),
+        ("sql_page", "sql", "_h", ""),
+        ("page_c", "lex", "", ""),
+        ("page_h", "lex_h", "_h", "_h"),
+    ):
+        with _time(timers, "search_" + name):
+            orders[name] = _combine(orders[base], bonus[secondary], priorities[suffix], pages)
+    with _time(timers, "search_chunk"):
+        orders["chunk"] = _combine(orders["lex"], _points(orders["lex_h"]), priorities[""])
+    return _validate(orders, CHEAP, len(index.chunks))
+
+
+async def lexical(chunks, queries, timers):
+    with (
+        closing(sqlite3.connect(":memory:")) as passages,
+        closing(sqlite3.connect(":memory:")) as documents,
+    ):
+        with _time(timers, "build_lex"):
+            index = book.HandbookIndex(chunks, None)
+        audit = _Audit(index)
+        with _time(timers, "build_sql"):
+            _index(passages, (c.searchable for c in chunks))
+        with _time(timers, "build_pages"):
+            pages = _pages(documents, chunks)
+        return [
+            await _cheap(pair, index, audit, passages, documents, pages, timers) for pair in queries
+        ]
+
+
+class _Inputs:
+    """Deliver each precomputed batch or query vector once, checking the requested text."""
+
+    def __init__(self, chunks, encode):
+        self.batches = []
+        for start in range(0, len(chunks), 16):
+            texts = [c.searchable for c in chunks[start : start + 16]]
+            vectors = encode("body", texts)
+            _require(len(vectors) == len(texts), "missing document vector")
+            self.batches.append((texts, vectors))
+        self.batches.reverse()
+        self.pending = None
+
+    async def embed_batch(self, texts):
+        expected, vectors = self.batches.pop()
+        _require(texts == expected, "changed document input")
+        return vectors
+
+    async def embed(self, query):
+        _require(self.pending is not None and query == self.pending[0], "changed query input")
+        vector = self.pending[1]
+        self.pending = None
+        return vector
+
+
+async def _expensive(pair, index, audit, passages, inputs, encode, timers):
+    orders = {}
+    for suffix, query in zip(("", "_h"), pair, strict=True):
+        refuse_credentials(query)
+        (vector,) = encode("query", [query])
+        inputs.pending = (query, vector)
+        with _time(timers, "search_hybrid" + suffix):
+            response = await index.search(query, LIMIT)
+        _require(inputs.pending is None, "unused query vector")
+        with _time(timers, "search_dense" + suffix):
+            unit = book._normal(vector)
+            cosine = [math.sumprod(row, unit) for row in index._vectors]
+            dense = sorted(range(len(cosine)), key=cosine.__getitem__, reverse=True)
+            orders["dense" + suffix] = dense[:LIMIT]
+        with _time(timers, "search_all_sql" + suffix):
+            sql = _sql(passages, query)
+        with _time(timers, "search_rrf" + suffix):
+            priority = _priority(index, query)
+            orders["rrf" + suffix] = _combine(dense, _points(sql), priority)
+        orders["hybrid" + suffix] = audit.verify(index, query, response, priority, cosine)
+    return _validate(orders, EXPENSIVE, len(index.chunks))
+
+
+async def semantic(chunks, queries, encode, timers):
+    inputs = _Inputs(chunks, encode)
+    with closing(sqlite3.connect(":memory:")) as passages:
+        with _time(timers, "build_hybrid"):
+            index = book.HandbookIndex(chunks, inputs)
+            await index.prepare()
+        _require(
+            not inputs.batches and len(index._vectors) == len(chunks), "unused document vectors"
+        )
+        audit = _Audit(index)
+        with _time(timers, "build_all_sql"):
+            _index(passages, (c.searchable for c in chunks))
+        return [
+            await _expensive(pair, index, audit, passages, inputs, encode, timers)
+            for pair in queries
+        ]
+
+
+async def _check():
+    chunks = tuple(
+        book.Chunk("fixture", "a" * 40, f"p{i // 2:03}.md", "", i + 1, i + 1, text)
+        for i, text in enumerate(
+            ["basil", "violet", "basil", "orchid", "XY-42", "XY", "42"] + ["garden"] * 16
+        )
+    )
+    questions = [("basil", "orchid basil"), ("XY-42", "XY-42"), ("?", "?")]
+    calls = []
+
+    def encode(kind, texts):
+        calls.append((kind, len(texts)))
+        return [[1.0, 0.0] if "basil" in text else [0.0, 1.0] for text in texts]
+
+    timers = defaultdict(list)
+    a, b, c = await lexical(chunks, iter(questions), timers)
+    _require(a["lex"] == a["page"] == [0, 2], "source tie or pool changed")
+    _require(a["page_h"][0] == 3, "history lookup")
+    _require(b["page"] == b["sql_page"] == b["chunk"] == [4], "bare identifier")
+    _require(not c["lex"] and not c["sql"] and not c["page"], "empty expression")
+    x, y, z = await semantic(chunks, iter(questions), encode, timers)
+    _require(x["hybrid"] == [0, 2] and x["dense"][:2] == [0, 2], "semantic floor")
+    _require(y["rrf"] == y["hybrid"] == [4], "hybrid identifier")
+    _require(z["dense"] == z["rrf"] == z["hybrid"] and len(z["dense"]) == LIMIT, "dense tie")
+    _require(calls == [("body", 16), ("body", 7)] + [("query", 1)] * 6, "encoder schedule")
+    for k, v in timers.items():
+        _require(len(v) == (1 if k.startswith("build_") else 3), "timer sample count")
+    plain = ([0, 0, 0], False)
+    _require(_combine([2, 1, 0], {0: 1 / 11}, plain) == [0, 2, 1], "missing secondary rank")
+    _require(_combine([2, 1, 0], {0: 1 / 11}, ([0, 1, 0], False)) == [1, 0, 2], "priority")
+    _require(_combine([0, 2], _points([1, 2, 0]), plain, [0, 0, 1]) == [2, 0], "page rank")
+
+
+if __name__ == "__main__":
+    asyncio.run(_check())
