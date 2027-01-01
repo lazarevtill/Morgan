@@ -79,6 +79,22 @@ Main never started the second pass needed to inject cancellation, drift or anoth
 erasure. Counting those differences as additional observed data losses would
 overstate the evidence.
 
+## What happens during the opening fingerprint
+
+Operators checking the limits of the guard can replay three further schedules on
+the [candidate][head]. These follow-up probes were added after the decision.
+They do not enter the 52-case panels.
+
+- A [competing rebuild](opening.py.txt) commits while the first command waits for
+  its opening fingerprint. The second model has width 8 or 16. In [both cases](opening.json)
+  the first command refuses to commit. After reopening, a fresh retry with the new model
+  keeps all five vectors. The wider rebuild causes five extra submissions to the old
+  embedder before the refusal. Earlier requests cannot be recalled.
+- A second connection makes only a [first registration](registration.py.txt) in a
+  database with no active model. The generation stays at zero. The
+  [forced rebuild](registration.json) then installs its requested model and five vectors. Reopening preserves the result.
+  This case does not test concurrent writes by the newly registered model.
+
 ## Replay the comparisons
 
 Independent engineers can reproduce the stored JSON with the [original environment][env]
@@ -127,6 +143,10 @@ do
   test "$status" = 1
   cmp "$out/$driver.json" "$d/main-$driver.json"
   run "$B" "$d/$driver.py.txt" | cmp - "$d/candidate-$driver.json"
+done
+for driver in opening registration
+do
+  run "$B" "$d/$driver.py.txt" "$d" | cmp - "$d/$driver.json"
 done
 ```
 
