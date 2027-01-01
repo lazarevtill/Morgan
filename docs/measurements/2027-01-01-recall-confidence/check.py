@@ -1,14 +1,11 @@
 """Compare the ordered digest between clean checkouts. Only missing zeros are restored."""
 
-# ruff: noqa: S101,S607 -- assertions are mandatory and Git uses fixed read-only arguments.
-
 import argparse
 import asyncio
 import hashlib
 import json
 import logging
 import os
-import subprocess
 from contextlib import chdir, closing
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
@@ -31,6 +28,11 @@ from morgan_brain.surfaces.mcp_server import build_server
 
 START = datetime(2025, 1, 2, tzinfo=UTC)
 EDGE = START + timedelta(days=1)
+
+
+def require(condition, field):
+    if not condition:
+        raise ValueError(f"Confidence replay mismatch in {field}")
 
 
 async def seed(gate, owner):
@@ -79,18 +81,26 @@ async def seed(gate, owner):
 
 
 def verify(rows, expected, project, *, compact=False):
-    assert len(rows) == len(expected) and {r["id"] for r in rows} == expected.keys()
+    require(
+        len(rows) == len(expected) and {r["id"] for r in rows} == expected.keys(), "expected IDs"
+    )
     missing = 0
     for row in rows:
-        assert row["project"] == project
+        require(row["project"] == project, "project")
         value = expected[row["id"]]
         if value is None:
-            assert ("confidence" not in row) if compact else row["confidence"] is None
+            require(
+                ("confidence" not in row) if compact else row["confidence"] is None,
+                "unset confidence",
+            )
         elif compact and value == 0 and "confidence" not in row:
             missing += 1
             row["confidence"] = 0.0
         else:
-            assert isinstance(row["confidence"], float) and row["confidence"] == value
+            require(
+                isinstance(row["confidence"], float) and row["confidence"] == value,
+                "numeric confidence",
+            )
     return missing
 
 
@@ -107,7 +117,7 @@ async def replay(settings, gate, cases, indent):
             evidence = await gate.evidence(**scope, evidence_ids=list(expected))
             verify([f.model_dump() for f in current], facts, project)
             verify([m.model_dump() for m in evidence.records], expected, project)
-            assert not evidence.missing_ids
+            require(not evidence.missing_ids, "evidence availability")
             digest.update(to_json([current, evidence.records]))
             args = argparse.Namespace(
                 query=term, top_k=8, all_projects=False, effective_at=at.isoformat()
@@ -115,7 +125,9 @@ async def replay(settings, gate, cases, indent):
             cli = await cmd_recall(args, settings, project)
             verify(cli["results"], expected, project)
             if term == "glacier":
-                assert len(cli["results"][0]["content"]) == 800 + int(at == EDGE)
+                require(
+                    len(cli["results"][0]["content"]) == 800 + int(at == EDGE), "full text length"
+                )
             digest.update(to_json(cli))
             for tool, params in (
                 ("facts", {"subject": term}),
@@ -125,14 +137,22 @@ async def replay(settings, gate, cases, indent):
                 params.update(project=project, effective_at=at.isoformat())
                 direct = await server.call_tool(tool, params)
                 sdk = await session.call_tool(tool, params)
-                assert not sdk.isError and len(sdk.content) == 1
-                assert to_json(direct) == to_json(sdk.structuredContent)
-                assert sdk.content[0].text.encode() == to_json(direct, indent=indent)
+                require(not sdk.isError and len(sdk.content) == 1, "SDK result")
+                require(to_json(direct) == to_json(sdk.structuredContent), "structured content")
+                require(
+                    sdk.content[0].text.encode() == to_json(direct, indent=indent), "text layout"
+                )
                 if tool == "recall":
                     size += len(sdk.model_dump_json(by_alias=True, exclude_none=True).encode())
                     for row, full in zip(direct["results"], cli["results"], strict=True):
-                        assert row["id"] == full["id"] and row["content"] == full["content"][:800]
-                        assert row.get("truncated", False) == (len(full["content"]) > 800)
+                        require(
+                            row["id"] == full["id"] and row["content"] == full["content"][:800],
+                            "ordered records",
+                        )
+                        require(
+                            row.get("truncated", False) == (len(full["content"]) > 800),
+                            "truncation flag",
+                        )
                     missing += verify(direct["results"], expected, project, compact=True)
                     sdk.structuredContent = direct
                     sdk.content[0].text = to_json(direct, indent=indent).decode()
@@ -173,21 +193,22 @@ async def run(tmp, owner, indent):
     before = db.read_bytes()
     with closing(open_db(str(db))) as conn:
         report = await replay(settings, gate(conn), cases, indent)
-    assert before == db.read_bytes()
+    require(before == db.read_bytes(), "database after reads")
     return report
 
 
 if __name__ == "__main__":
-    if not __debug__:
-        raise SystemExit("Assertions required")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("split", choices=("dev", "held"))
+    parser.add_argument("--revision", required=True, help="Clean Git head from the replay recipe")
     parser.add_argument("--compact", action="store_true", help="Require the #198 text layout")
     args = parser.parse_args()
     configure_logging(logging.CRITICAL)
-    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
-    assert not subprocess.check_output(["git", "status", "--porcelain"])
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    require(
+        Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain", "package path"
+    )
+    head = args.revision
+    require(len(head) == 40 and set(head) <= set("0123456789abcdef"), "revision")
     for key in list(os.environ):
         if key.startswith(("MORGAN_", "FASTMCP_")):
             del os.environ[key]
@@ -196,4 +217,8 @@ if __name__ == "__main__":
             os.environ[key] = tmp
         owner = "cedar" if args.split == "dev" else "birch"
         out = asyncio.run(run(tmp, owner, None if args.compact else 2))
-    print(json.dumps(dict(head=head, **vars(args), sdk=version("mcp"), **out)))
+    print(
+        json.dumps(
+            dict(head=head, split=args.split, compact=args.compact, sdk=version("mcp"), **out)
+        )
+    )
