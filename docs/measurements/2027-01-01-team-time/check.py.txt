@@ -1,0 +1,36 @@
+"""Compare actual authenticated HTTP responses with the frozen audit criteria."""
+
+import json
+import sys
+from pathlib import Path
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+a, b = [json.loads(Path(p).read_bytes()) for p in sys.argv[1:]]
+assert a["revision"] == "d046439ec52519357627ae08ec51989b933b0056"
+assert b["revision"] == "419ace0342fcf91f992ac47e9981a8ec4357fe37"
+assert (
+    a["driver"] == b["driver"] == "59787c3a839aef0853bfb4bd054509f799138ae9682cce05936acdd645e31d32"
+)
+assert a["panel"] in ("dev", "confirm")
+for key in a.keys() | b.keys():
+    if key not in {"revision", "hashes", "arms", "cases"}:
+        assert a[key] == b[key], key
+for key in ("current", "exact", "bare"):
+    assert a["hashes"][key] == b["hashes"][key], key
+for before, after in zip(a["cases"], b["cases"], strict=True):
+    assert before[:4] == after[:4] and after[4] == after[2]
+base = a["arms"]["observed"]
+actual = b["arms"]["observed"]
+other = a["arms"]["follow_up"]
+assert actual == a["arms"]["all"]
+assert actual["exact"] == a["hits"] == sum(case[2] for case in a["cases"])
+assert actual["late_exact"] == a["late_hits"] == sum(case[3] for case in a["cases"])
+assert actual["complete"] == sum(case[2] > 0 for case in a["cases"])
+assert actual["exact"] > max(base["exact"], a["arms"]["late_only"]["exact"])
+assert actual["requests"] == a["probes"] == len(a["cases"])
+assert other["requests"] == a["probes"] + actual["complete"]
+extra = actual["response_bytes"] - base["response_bytes"]
+assert 0 <= extra <= 49 * (actual["exact"] - base["exact"])
+assert actual["response_bytes"] < other["response_bytes"]
+print(a["panel"], "pass", actual, "extra bytes", extra)

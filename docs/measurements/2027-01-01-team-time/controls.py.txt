@@ -1,0 +1,156 @@
+"""Synthetic ASGI grant checks. Simulate one legacy null at the gate response boundary."""
+
+import asyncio
+import json
+import logging
+import sys
+from dataclasses import replace
+from datetime import datetime
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+import httpx
+import structlog
+
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.surfaces import team_memory
+from morgan_brain.team_client import TeamMemoryClient
+from morgan_brain.team_mcp import NOTICE, build_server
+from tests.integration.test_team_revisions import Api, team
+
+EFFECTIVE = "2026-03-01T12:00:00+00:00"
+CUTOFF = "2026-03-01T14:00:15+02:00"
+RECORDED = "2026-03-01T12:00:30+00:00"
+READ = {"query": "history", "as_of": CUTOFF}
+
+
+def compact(row):
+    return {
+        k: row[k]
+        for k in ("memory_id", "agent", "text", "effective_at", "instruction_like", "revises")
+    }
+
+
+async def exercise(path, env, arm):
+    ids = {}
+    record = {}
+    exact = {"as_of": CUTOFF, "ids": []}
+    recall, evidence = MemoryGate.recall, MemoryGate.evidence
+    for restarted in (False, True):
+        app = team_memory.build_team_app(team_memory.TeamMemory.from_file(path, env))
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://team") as http:
+            client = Api(http, env)
+
+            async def post(agent, space, op, body, status=200, *, client=client):
+                response = await http.post(
+                    f"/v1/spaces/{space}/{op}", json=body, headers=client.auth(agent)
+                )
+                assert (
+                    response.status_code == status
+                    and response.headers["cache-control"] == "no-store"
+                )
+                if status == 403:
+                    assert response.json() == {"error": "space_access_denied"}
+                return response.json()
+
+            if not restarted:
+                for space, writer in (("platform", "SLACK"), ("sales", "OUT")):
+                    body = {
+                        "text": space + " history",
+                        "request_id": "trial",
+                        "effective_at": EFFECTIVE,
+                    }
+                    with patch("morgan_brain.composition.datetime") as clock:
+                        clock.now.return_value = datetime.fromisoformat(RECORDED)
+                        ids[space] = (await post(writer, space, "remember", body, 201))["memory_id"]
+                exact["ids"] = list(ids.values())
+                for space in ids:
+                    result = await post("LOCAL", space, "evidence", exact)
+                    (row,) = result["records"]
+                    assert row["memory_id"] == ids[space] and row["recorded_at"] == RECORDED
+                    assert result["missing_ids"] == [i for i in ids.values() if i != ids[space]]
+                    record[space] = row
+                cfg = json.loads(path.read_text())
+                del cfg["agents"]["local-agent"]["grants"]["platform"]
+                path.write_text(json.dumps(cfg))
+                assert await app.state.reload(path, env)
+
+            for op, body in (("recall", READ), ("evidence", exact)):
+                await post("LOCAL", "platform", op, body, 403)
+                await post("OUT", "platform", op, body, 403)
+            for space, reader in (("platform", "SLACK"), ("sales", "LOCAL")):
+                row = record[space]
+                expected = compact(row)
+                for body in ({"query": "history"}, READ | {"as_of": None}):
+                    assert await post(reader, space, "recall", body) == {
+                        "space": space,
+                        "memories": [expected],
+                    }
+                old = await post(reader, space, "evidence", exact)
+                assert old["records"] == [row]
+                stamped = expected | {"recorded_at": RECORDED} if arm == "B" else expected
+                assert await post(reader, space, "recall", READ) == {
+                    "space": space,
+                    "memories": [stamped],
+                }
+
+            expected = compact(record["sales"])
+
+            async def legacy_recall(self, query):
+                outcome = await recall(self, query)
+                return replace(
+                    outcome,
+                    memories=[m.model_copy(update={"recorded_at": None}) for m in outcome.memories],
+                )
+
+            async def legacy_evidence(self, **kw):
+                outcome = await evidence(self, **kw)
+                return replace(
+                    outcome,
+                    records=[m.model_copy(update={"recorded_at": None}) for m in outcome.records],
+                )
+
+            with (
+                patch.object(MemoryGate, "recall", legacy_recall),
+                patch.object(MemoryGate, "evidence", legacy_evidence),
+            ):
+                legacy = await post("LOCAL", "sales", "evidence", exact)
+                assert legacy["records"] == [record["sales"] | {"recorded_at": None}]
+                current = await post("LOCAL", "sales", "recall", {"query": "history"})
+                assert current == {"space": "sales", "memories": [expected]}
+                historical = await post("LOCAL", "sales", "recall", READ)
+                assert historical == {
+                    "space": "sales",
+                    "memories": [expected | {"recorded_at": None} if arm == "B" else expected],
+                }
+
+    sdk = Mock(spec=TeamMemoryClient)
+    sdk.recall.return_value = historical
+    _, result = await build_server(sdk).call_tool("recall", {"space": "sales", **READ})
+    assert result == {"untrusted": True, "notice": NOTICE, **historical}
+    sdk.recall.assert_called_once_with("sales", "history", limit=5, as_of=CUTOFF)
+    return {
+        "as_of_keys": sorted(historical["memories"][0]),
+        "current_keys": sorted(current["memories"][0]),
+        "post_revoke_403": 8,
+        "restarted": True,
+        "legacy_gate_stub": True,
+        "mcp_sdk_stub": True,
+    }
+
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+arm, revision = sys.argv[1:]
+assert arm in ("A", "B") and len(revision) == 40
+assert (
+    Path(team_memory.__file__).resolve() == Path("morgan_brain/surfaces/team_memory.py").resolve()
+)
+structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+with TemporaryDirectory() as tmp:
+    receipt = asyncio.run(exercise(*team(Path(tmp)), arm))
+receipt.update(driver=sha256(Path(__file__).read_bytes()).hexdigest(), revision=revision, arm=arm)
+print(json.dumps(receipt, separators=(",", ":"), sort_keys=True))
