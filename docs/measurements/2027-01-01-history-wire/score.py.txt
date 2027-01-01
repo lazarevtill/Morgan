@@ -1,0 +1,184 @@
+"""Score one strict history operator and panel. See protocol.md for the frozen thresholds."""
+
+import argparse
+import json
+import re
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+from statistics import median
+
+HEAD = {
+    "A": "d046439ec52519357627ae08ec51989b933b0056",
+    "B": "de77b5c414b4ca11ab5e97e0304dd1eeb37c5034",
+    "C": "9419d7a7a61638651f58a2950afa085a4683499d",
+}
+DRIVER = "ce812bfa2eb6ff9731fee4faf6b4802d41cd54f53e656d4cc689dd1757592273"
+MANIFEST = {
+    "dev": "5f6f7e0f235e3bad15f42f448cee53fc1bde35a64fba7be8ac1fb08e6db88f4b",
+    "confirmation": "df650c85b568bc6fe05cb7eda0c33c9e6c3b07c5fc4d49e4ebad47490124a787",
+}
+VERSIONS = {"python": "3.12.3", "sqlite": "3.45.1", "sqlite_vec": "0.1.9", "pydantic": "2.14.4"}
+ORDER = "ABCACBBACBCACABCBA"
+PEAK = ("ascii", "multibyte")
+TIMED = ("empty", "ordinary")
+BOUNDARY = {"minus": -1, "equal": 0, "plus": 1}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate key")
+    return obj
+
+
+def positive(value):
+    return type(value) is int and 0 < value < 2**63
+
+
+def validate(row, arm, panel, cpu):
+    fixed = {
+        "head": HEAD[arm],
+        "arm": arm,
+        "panel": panel,
+        "cpu": cpu,
+        "versions": VERSIONS,
+        "driver": DRIVER,
+        "manifest": MANIFEST[panel],
+    }
+    require(row.keys() == fixed.keys() | {"checks", "timing", "peak", "rss_kib"}, "fields")
+    for key, expected in fixed.items():
+        require(row[key] == expected, f"wrong {key}")
+    require(positive(row["cpu"]), "cpu type")
+    require(positive(row["rss_kib"]) and row["rss_kib"] < 256 * 1024, "RSS limit")
+    require(row["peak"].keys() == set(PEAK) and all(map(positive, row["peak"].values())), "peaks")
+    require(row["timing"].keys() == set(TIMED), "timing cases")
+    for case, seq in row["timing"].items():
+        require(
+            isinstance(seq, list) and len(seq) == 32 and all(map(positive, seq)), f"{case} timings"
+        )
+    checks = row["checks"]
+    cases = {*PEAK, *TIMED, *BOUNDARY, "escaped", "emoji", "trim", "missing"}
+    require(checks.keys() == cases, "check cases")
+    exact = checks["equal"]["cap"]
+    require(positive(exact), "exact cap")
+    for case, item in checks.items():
+        cap = exact + BOUNDARY[case] if case in BOUNDARY else 262144
+        calls = {"missing": 1, "trim": 3}.get(case, 2)
+        keep = case in ("ordinary", "equal", "plus")
+        require(item.keys() == {"cap", "calls", "history", "trace", "saved"}, f"{case} fields")
+        require(positive(item["cap"]) and item["cap"] == cap, f"{case} cap")
+        require(positive(item["calls"]) and item["calls"] == calls, f"{case} calls")
+        require(item["history"] is keep, f"{case} history")
+        for key in ("trace", "saved"):
+            require(re.fullmatch("[0-9a-f]{64}", item[key]), f"{case} {key}")
+
+
+def blocks(raw, panel, cpu):
+    lines = raw.decode().splitlines()
+    order = ORDER if cpu == 4 else ORDER[::-1]
+    require(len(lines) == len(order), "need 18 process lines")
+    groups = []
+    for i, (line, arm) in enumerate(zip(lines, order, strict=True)):
+        try:
+            row = json.loads(line, object_pairs_hook=unique)
+            validate(row, arm, panel, cpu)
+            if i == 0:
+                reference = row["checks"]
+            require(row["checks"] == reference, "trace or persisted state changed")
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"line {i + 1} ({arm}) failed validation — {exc}") from exc
+        if i % 3 == 0:
+            groups.append({})
+        groups[-1][arm] = row
+    return groups
+
+
+def summary(values):
+    return {"min": min(values), "median": median(values), "max": max(values)}
+
+
+def compare(groups, metric, saving):
+    data = {arm: [Fraction(metric(g[arm])) for g in groups] for arm in HEAD}
+    result = {"absolute": {arm: summary(seq) for arm, seq in data.items()}}
+    for test, base in (("B", "A"), ("B", "C"), ("C", "A")):
+        diff = [(a - b if saving else b - a) for a, b in zip(data[base], data[test], strict=True)]
+        ratios = [d / a for d, a in zip(diff, data[base], strict=True)]
+        # Sensitivity to removing one entire process triplet, descriptive only.
+        leave = [median(ratios[:i] + ratios[i + 1 :]) for i in range(len(groups))]
+        result[f"{test}_vs_{base}"] = {
+            "delta": summary(diff),
+            "fraction": summary(ratios),
+            "leave_one_out_median_fraction": [min(leave), max(leave)],
+        }
+    return result
+
+
+def score(raw, panel, cpu):
+    groups = blocks(raw, panel, cpu)
+    failed = []
+    peak = {}
+    for case in PEAK:
+        cell = peak[case] = compare(groups, lambda r, c=case: r["peak"][c], True)
+        for pair in ("B_vs_A", "B_vs_C") if case == "multibyte" else ("B_vs_A",):
+            if cell[pair]["fraction"]["median"] < Fraction(1, 5):
+                failed.append(f"{case} {pair} median saving below 20%")
+        if cell["B_vs_A"]["delta"]["median"] < 262144:
+            failed.append(f"{case} B_vs_A median saving below 262144 bytes")
+    timing = {}
+    metrics = {
+        "mean": lambda seq: Fraction(sum(seq), 32),
+        "p50": lambda seq: sorted(seq)[15],
+        "p95": lambda seq: sorted(seq)[30],
+        "p99": max,
+    }
+    for case in TIMED:
+        timing[case] = {}
+        for name, metric in metrics.items():
+            cell = timing[case][name] = compare(
+                groups, lambda r, c=case, m=metric: m(r["timing"][c]), False
+            )
+            effect = cell["B_vs_A"]
+            if (
+                name in ("mean", "p95")
+                and effect["fraction"]["median"] > Fraction(1, 10)
+                and effect["delta"]["median"] > 100000
+            ):
+                failed.append(f"{case} {name} B_vs_A median growth above both 10% and 100000 ns")
+    return {
+        "passed": not failed,
+        "failed": failed,
+        "panel": panel,
+        "cpu": cpu,
+        "input_sha256": sha256(raw).hexdigest(),
+        "checks_sha256": sha256(
+            json.dumps(groups[0]["A"]["checks"], sort_keys=True).encode()
+        ).hexdigest(),
+        "driver": DRIVER,
+        "manifest": MANIFEST[panel],
+        "heads": HEAD,
+        "versions": VERSIONS,
+        "blocks": len(groups),
+        "turns_per_process_per_timing": 32,
+        "peak_saving_bytes": peak,
+        "latency_growth_ns": timing,
+        "rss_kib": {arm: summary([g[arm]["rss_kib"] for g in groups]) for arm in HEAD},
+        "diagnostic_only": "C",
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("panel", choices=MANIFEST)
+    parser.add_argument("cpu", type=int, choices=(4, 9))
+    parser.add_argument("input", type=Path)
+    args = parser.parse_args()
+    try:
+        report = score(args.input.read_bytes(), args.panel, args.cpu)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(report, default=float, sort_keys=True, separators=(",", ":")))
