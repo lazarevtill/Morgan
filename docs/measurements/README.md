@@ -29,6 +29,7 @@ make those private artifacts available to a fresh clone.
 | [One snapshot for team evidence](2026-12-31-team-evidence/README.md) | The authenticated local route saved 31.94% in the independent repeat on held-out batches of one or four IDs. Includes concurrent commit visibility and host clock limits. |
 | [Withdrawal admission negative control](2026-12-29-withdrawal-admission-negative-control.jsonl) | Synthetic raw observation receipt for [the admission decision](../decisions/team-withdrawal-admission-negative-control.md); not enforced withdrawal. |
 | [Morgan end-to-end scale checks](2026-12-morgan-end-to-end-scale.md) | Team HTTP at 512 Git chunks plus 1,025 notes; core CLI/MCP lifecycle at 10,000 seeded notes. |
+| [Cost of atomic chat writes](2027-01-01-turn-write/README.md) | A two-ID keyword check missed its 25% target. The wave ledger records 24 proposed heads tested together. |
 | [Handbook lexical search cost](2026-12-31-handbook-cost/README.md) | A change to BM25 scoring saved 37.76% on independent short synthetic query blocks. Includes longer public queries and two slower groups. |
 | [Handbook retrieval tuning](2026-12-22-handbook-retrieval-tuning.md) | Fusion constant, embedding models and an optional reranker on four public test sets; records deviations and post-hoc runs. |
 | [Authenticated handbook requests](2026-12-31-handbook-requests/README.md) | The paired time saving of 18.15% missed the service gate. Morgan and SQLite both recovered 37 of 40 labelled sources at eight slots. |
@@ -60,7 +61,6 @@ make those private artifacts available to a fresh clone.
 | [Equal-budget evaluation](equal-budget-2026-10-01.md) | Frozen reader comparison; no broad answer-quality superiority established. Raw run material was retained locally. |
 | [Context inspection](2026-10-context-inspection.md) | Deterministic source/lifecycle inspection; invalid instruments and corrections are retained. |
 | [Memory scale](2026-10-memory-scale.md) | One bounded synthetic scale/restart/forget run; not autonomous-agent quality. |
-| [Cost of atomic chat writes](2027-01-01-turn-write/README.md) | A two-ID keyword check missed its 25% target. The wave ledger records 24 proposed heads tested together. |
 | [Native caller](2026-10-native-caller-memory.md) | A bounded synthetic owner-assistant panel passed its frozen gate; not general readiness. |
 | [Reader controls](2026-10-reader-controls.md) | Five simple constrained controls passed once; broader product admission remains separate. |
 
