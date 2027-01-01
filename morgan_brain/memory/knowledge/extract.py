@@ -22,6 +22,7 @@ and the floor is honest about where it ends.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable
 
 #: A word is a run of letters, digits, and the joiners that appear inside real names
@@ -256,7 +257,8 @@ _MIN_STEM = 4
 
 def content_words(text: str) -> set[str]:
     """The lowercased words of *text* that say what it is about."""
-    return set(words(text.lower())) - _STOPWORDS - _GLUE
+    # Compose accents before tokenizing so a combining mark cannot split López into Lo and pez.
+    return set(words(unicodedata.normalize("NFC", text).lower())) - _STOPWORDS - _GLUE
 
 
 def shared_words(terms: set[str], text: str) -> int:
