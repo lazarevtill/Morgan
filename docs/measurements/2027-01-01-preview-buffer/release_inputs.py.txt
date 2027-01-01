@@ -1,0 +1,125 @@
+"""Exact synthetic exports. Place beside the archived capacity.py from 88eebec0."""
+
+import argparse
+import json
+from hashlib import sha256
+from unittest.mock import patch
+
+import capacity
+
+ORIGINAL = capacity.fixtures
+WORDS = {
+    44221: ("The tide left shells in a shallow pool near the cliffs. ", "🐚", "海"),
+    73513: ("Two cyclists reached a grove of apple trees before sunset. ", "🍏", "森"),
+}
+
+
+def check(raw, expected):
+    """Recount the serialized messages independently of the expected report."""
+    totals = {project: [0, 0, 0] for project in capacity.PROJECTS}
+    for conversation in json.loads(raw):
+        identity = conversation.get("id") or conversation["conversation_id"]
+        bucket = int.from_bytes(sha256(identity.encode()).digest()[:8], "big") % 5
+        counts = totals[capacity.PROJECTS[bucket == 0]]
+        counts[0] += 1
+        for node in conversation["mapping"].values():
+            msg = node["message"]
+            role = msg["author"]["role"]
+            parts = msg["content"]["parts"]
+            if role not in {"assistant", "user"} or not 0 < len("\n".join(parts).strip()) < 6000:
+                raise ValueError("Expected one visible chunk per message")
+            counts[1] += 1
+            counts[2] += role == "user"
+    for project, (n, turns, users) in totals.items():
+        if expected["projects"][project] != {
+            "conversations": n,
+            "eligible_turns": turns,
+            "candidate_chunks": turns,
+            "unresolved_user_turns": users,
+            "filtered_turns": 0,
+            "credential_refused_turns": 0,
+        }:
+            raise ValueError("Generated project totals changed")
+
+
+def shape(seed, case, original, expected):
+    prose, emoji, symbol = WORDS[seed]
+    data = json.loads(original)
+    slots = []
+    for conversation in data:
+        mapping = conversation["mapping"]
+        for node in mapping.values():
+            msg = node["message"]
+            # The source can order mapping keys lexically (turn 10 before turn 2).
+            i = int(msg["id"].rsplit("-", 1)[1])
+            msg["create_time"] = 1690000000 + i
+            parts = [f"Entry {i}."] if seed == 44221 else ["Log", f"Page {i}."]
+            msg["content"]["parts"] = parts
+            if case != "field":
+                for _ in range(16 if case == "escaped" else 1):
+                    slots.append((parts, len(parts)))
+                    parts.append("")
+    if case == "field":
+        # Only this ignored metadata field receives the large escaped string.
+        data[0]["metadata"] = {"notes": ""}
+        slots.append((data[0]["metadata"], "notes"))
+
+    def encode():
+        return json.dumps(
+            data, separators=(",", ":"), sort_keys=seed == 44221, ensure_ascii=case != "literal"
+        ).encode()
+
+    # Fill the byte budget using only complete code points and an ASCII remainder.
+    width, extra = divmod(len(original) - len(encode()), len(slots))
+    if width < 1:
+        raise ValueError("Insufficient room for generated text")
+    for i, (container, key) in enumerate(slots):
+        size = width + (i < extra)
+        if case in ("escaped", "field"):
+            container[key] = symbol * (size // 6) + "x" * (size % 6)
+        elif case == "literal":
+            container[key] = emoji * (size // 4) + "x" * (size % 4)
+        else:
+            container[key] = (prose * (size // len(prose) + 1))[:size]
+    raw = encode()
+    if case == "multibyte":
+        # A four-byte code point starts at the last byte of the first read.
+        offset = 65535
+        if any(c not in prose.encode() for c in raw[offset : offset + 4]):
+            raise ValueError("Read boundary outside prose")
+        raw = raw[:offset] + emoji.encode() + raw[offset + 4 :]
+    if len(raw) != len(original):
+        raise ValueError("Wrong file size")
+    check(raw, expected)
+    return case, raw, expected
+
+
+def fixtures(seed):
+    for case, raw, expected in ORIGINAL(seed):
+        yield shape(seed, case, raw, expected)
+
+
+def stress(seed):
+    for case, raw, expected in ORIGINAL(seed):
+        if case == "reduced":
+            for variant in ("escaped", "literal", "field"):
+                yield shape(seed, variant, raw, expected)
+            return
+    raise ValueError("Missing reduced-cap input")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("seed", type=int, choices=WORDS)
+    parser.add_argument("arm", nargs="?", choices="ABCE")
+    args = parser.parse_args()
+    with patch.object(capacity, "fixtures", fixtures):
+        report = capacity.run(args.seed, args.arm)
+    if args.arm is None:
+        for name, payload, counts in stress(args.seed):
+            report["manifest"][name] = {
+                "bytes": len(payload),
+                "sha256": sha256(payload).hexdigest(),
+                "expected": counts,
+            }
+    print(json.dumps(report, sort_keys=True, separators=(",", ":")))
