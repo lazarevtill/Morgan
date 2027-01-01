@@ -1,0 +1,241 @@
+"""Freeze source-disjoint Doc2Dial handbook inputs. This reader never ranks evidence."""
+
+import json
+import re
+import runpy
+import sys
+from collections import Counter
+from dataclasses import replace
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
+
+from morgan_brain import team_handbook as book
+from morgan_brain.memory.credentials import refuse_credentials
+
+PAGES = "f077cbc528982f5635a77c8c4261b9ad6c5b4574cbdfd9c05b0d9f8f540356fc"
+ZIP = "94499fa5259f69018d2458cb948552e7a05f424711a95a562bb9e816a515dc23"
+MEMBERS = {
+    "doc": (46216432, "547ed8ee5bfd7babdadfb6246b1b3fc5fa107a4abdef972bc63c9b717000f56f"),
+    "dial_validation": (
+        5746065,
+        "9b4118e345af47451c84e8e27c1dba2844fcaafeacb059380b4ac8fbb9b62a16",
+    ),
+    "dial_train": (29657809, "c5e66816b28137ae4ba82e310cdc691b7608b123eda23f1f8f7021f3df8a4dff"),
+}
+PANELS = {
+    "dev": "2f5a43a1074bb0834c3db002a384b13ea84bdedc4503cde4a062ffcab40cca36",
+    "confirm": "7ce496cdffd27df182cb36307a8e997c016518179a0b20ed9b760968352069c7",
+}
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def pack(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
+
+
+def digest(obj):
+    return sha256(pack(obj)).hexdigest()
+
+
+def read_member(archive, key):
+    length, expected = MEMBERS[key]
+    with archive.open("doc2dial_" + key + ".json") as stream:
+        raw = stream.read(length + 1)
+    require(len(raw) == length and sha256(raw).hexdigest() == expected, "member mismatch")
+    data = json.loads(raw)["doc_data" if key == "doc" else "dial_data"]
+    return {(domain, name): row for domain, group in data.items() for name, row in group.items()}
+
+
+def normalize(text):
+    return " ".join(text.casefold().split())
+
+
+def split(docs, train, validation):
+    parent = {key: key for key in train.keys() | validation.keys()}
+
+    def root(key):
+        while parent[key] != key:
+            key = parent[key]
+        return key
+
+    seen = {}
+    for key in sorted(parent):
+        doc = docs[key]
+        require((doc["domain"], doc["doc_id"]) == key, "page key mismatch")
+        title = re.sub(r"\s*#\d+$", "", normalize(doc["title"]))
+        for kind, text in enumerate((title, normalize(doc["doc_text"]))):
+            if text:
+                a, b = sorted((root(key), root(seen.setdefault((kind, text), key))))
+                parent[b] = a
+    blocked = {root(key) for key in validation}
+    groups = {}
+    for key in sorted(train):
+        domain, name = root(key)
+        if (domain, name) not in blocked:
+            groups[key] = sha256(f"71321\0{domain}\0{name}".encode()).hexdigest()
+    return {
+        panel: {key: g for key, g in groups.items() if int(g[-1], 16) % 2 == bit}
+        for bit, panel in enumerate(PANELS)
+    }
+
+
+def replies(chats, key, counts):
+    for chat in chats:
+        require((chat["domain"], chat["doc_id"]) == key, "dialogue key mismatch")
+        counts["dialogues"] += 1
+        turns = chat["turns"]
+        users = []
+        for i, turn in enumerate(turns):
+            if turn["role"] == "user":
+                users.append(turn["utterance"])
+                continue
+            require(turn["role"] == "agent", "unexpected role")
+            if not i or turns[i - 1]["role"] != "user":
+                counts["omitted"] += 1
+                continue
+            refs = tuple(dict.fromkeys(r["sp_id"] for r in turn["references"]))
+            require(users[-1].strip() and refs, "blank query or missing references")
+            yield tuple(users[-3:]), refs
+
+
+def history_key(users):
+    return tuple(map(normalize, users))
+
+
+def repeat_sets(train, validation, panels):
+    # Validation contributes every user utterance and each eligible reply's user context.
+    val_queries = {
+        normalize(t["utterance"])
+        for chats in validation.values()
+        for chat in chats
+        for t in chat["turns"]
+        if t["role"] == "user"
+    }
+    val_contexts = {
+        history_key(u) for k, chats in validation.items() for u, _ in replies(chats, k, Counter())
+    }
+    repeats = {}
+    for name, keys in panels.items():
+        histories = {history_key(u) for k in keys for u, _ in replies(train[k], k, Counter())}
+        other = "dev" if name == "confirm" else "confirm"
+        repeats[other] = (val_queries | {u[-1] for u in histories}, val_contexts | histories)
+    return repeats
+
+
+def records(pages, docs, train, groups, repeats):
+    chunks, queries, labels = [], [], []
+    counts = Counter()
+    max_chars = max_request = max_payload = 0
+    for number, (key, group) in enumerate(groups.items()):
+        path = f"p{number:03}.md"
+        require(len(path) <= 240 and book.DOC_NAME.fullmatch(path), "path mismatch")
+        doc = docs[key]
+        text = doc["doc_text"]
+        require(
+            "\0" not in text and not text.startswith("version https://git-lfs.github.com/spec/v1"),
+            "invalid source text",
+        )
+        refuse_credentials(text)
+        local, owners, stats = pages["format_page"](text, doc["doc_html_raw"])
+        offset = len(chunks)
+        counts.update(stats)
+        for original in local:
+            chunk = replace(original, path=path)
+            max_payload = max(max_payload, len(pack([chunk.payload()])))
+            chunks.append(chunk)
+        for users, refs in replies(train[key], key, counts):
+            query = (users[-1], " ".join(users))
+            for value in query:
+                max_chars = max(max_chars, len(value))
+                max_request = max(max_request, len(pack({"query": value, "limit": 20})))
+            needs = []
+            for ref in refs:
+                parts = pages["requirement"](text, doc["spans"][ref], owners)
+                needs.append(frozenset(offset + i for i in parts))
+                counts["unmappable"] += not parts
+            counts["references"] += len(refs)
+            required = set().union(*needs)
+            counts["multi_chunk"] += len(required) > 1
+            size = len(pack([chunks[i].payload() for i in sorted(required)]))
+            counts["infeasible"] += len(required) > 3 or size > 3600 or not all(needs)
+            context = history_key(users)
+            flags = {
+                "repeat_query": context[-1] in repeats[0],
+                "repeat_history": context in repeats[1],
+            }
+            counts.update(flags)
+            queries.append(query)
+            labels.append({"group": group, "path": path, "needs": tuple(needs), **flags})
+    counts.update(groups=len({label["group"] for label in labels}), replies=len(queries))
+    checks = {
+        "sample": counts["groups"] >= 50 and len(queries) >= 500,
+        "files": len(groups) == counts["pages"] <= book.MAX_FILES,
+        "chunks": len(chunks) == counts["chunks"] <= book.MAX_CHUNKS,
+        "payload": max_payload <= 3600,
+        "query": max_chars <= 4000 and max_request <= 65536,
+        "spans": counts["unmappable"] == 0,
+    }
+    receipt = {
+        "counts": dict(counts),
+        "checks": checks,
+        "max_query_chars": max_chars,
+        "max_request_bytes": max_request,
+        "max_payload_bytes": max_payload,
+        "membership": digest(list(groups)),
+        "chunks": digest([c.payload() for c in chunks]),
+        "queries": digest(queries),
+        "labels": digest([{**r, "needs": [sorted(s) for s in r["needs"]]} for r in labels]),
+    }
+    return receipt, tuple(chunks), queries, labels
+
+
+def load(archive_path, pages_path, panel=None):
+    """Return aggregate report, chunks, query pairs and private labels in matching order."""
+    require(panel is None or panel in PANELS, "unknown panel")
+    with Path(pages_path).open("rb") as stream:
+        require(sha256(stream.read(7971)).hexdigest() == PAGES, "formatter mismatch")
+    pages = runpy.run_path(str(pages_path))
+    with Path(archive_path).open("rb") as stream:
+        raw = stream.read(6221971)
+    require(len(raw) == 6221970 and sha256(raw).hexdigest() == ZIP, "archive mismatch")
+    with ZipFile(BytesIO(raw)) as archive:
+        docs, validation, train = (read_member(archive, key) for key in MEMBERS)
+    panels = split(docs, train, validation)
+    repeats = repeat_sets(train, validation, panels)
+    results = {}
+    selected = ((), [], [])
+    for name, groups in panels.items():
+        require(digest(list(groups)) == PANELS[name], "unexpected page membership")
+        receipt, chunks, queries, labels = records(pages, docs, train, groups, repeats[name])
+        results[name] = receipt
+        if name == panel:
+            selected = (chunks, queries, labels)
+    report = {
+        "eligible": all(all(r["checks"].values()) for r in results.values()),
+        "archive": ZIP,
+        "formatter": PAGES,
+        "documents": len(docs),
+        "training_pages": len(train),
+        "validation_pages": len(validation),
+        "shared_pages": len(train.keys() & validation.keys()),
+        "additional_exclusions": len(train.keys() - validation.keys())
+        - sum(map(len, panels.values())),
+        "panels": results,
+    }
+    require(panel is None or report["eligible"], "admission failed")
+    return report, *selected
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        raise SystemExit("Pass the Doc2Dial v1.0.1 ZIP and pinned pages.py.txt")
+    report = load(*sys.argv[1:])[0]
+    sys.stdout.buffer.write(pack(report) + b"\n")
+    if not report["eligible"]:
+        raise SystemExit(1)
