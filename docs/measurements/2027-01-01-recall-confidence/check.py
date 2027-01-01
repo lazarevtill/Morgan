@@ -94,7 +94,7 @@ def verify(rows, expected, project, *, compact=False):
     return missing
 
 
-async def replay(settings, gate, cases):
+async def replay(settings, gate, cases, indent):
     server = build_server(settings)
     missing = size = 0
     async with create_connected_server_and_client_session(server.mcp) as session:
@@ -127,7 +127,7 @@ async def replay(settings, gate, cases):
                 sdk = await session.call_tool(tool, params)
                 assert not sdk.isError and len(sdk.content) == 1
                 assert to_json(direct) == to_json(sdk.structuredContent)
-                assert sdk.content[0].text.encode() == to_json(direct, indent=2)
+                assert sdk.content[0].text.encode() == to_json(direct, indent=indent)
                 if tool == "recall":
                     size += len(sdk.model_dump_json(by_alias=True, exclude_none=True).encode())
                     for row, full in zip(direct["results"], cli["results"], strict=True):
@@ -135,7 +135,7 @@ async def replay(settings, gate, cases):
                         assert row.get("truncated", False) == (len(full["content"]) > 800)
                     missing += verify(direct["results"], expected, project, compact=True)
                     sdk.structuredContent = direct
-                    sdk.content[0].text = to_json(direct, indent=2).decode()
+                    sdk.content[0].text = to_json(direct, indent=indent).decode()
                 elif tool == "facts":
                     verify(direct["facts"], facts, project)
                 else:
@@ -154,7 +154,7 @@ async def replay(settings, gate, cases):
     }
 
 
-async def run(tmp, owner):
+async def run(tmp, owner, indent):
     settings = Settings(
         _env_file=None,
         data_dir=tmp,
@@ -172,7 +172,7 @@ async def run(tmp, owner):
         SessionHistoryStore(conn, clock=lambda: START)
     before = db.read_bytes()
     with closing(open_db(str(db))) as conn:
-        report = await replay(settings, gate(conn), cases)
+        report = await replay(settings, gate(conn), cases, indent)
     assert before == db.read_bytes()
     return report
 
@@ -182,7 +182,8 @@ if __name__ == "__main__":
         raise SystemExit("Assertions required")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("split", choices=("dev", "held"))
-    split = parser.parse_args().split
+    parser.add_argument("--compact", action="store_true", help="Require the #198 text layout")
+    args = parser.parse_args()
     configure_logging(logging.CRITICAL)
     assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
     assert not subprocess.check_output(["git", "status", "--porcelain"])
@@ -193,5 +194,6 @@ if __name__ == "__main__":
     with TemporaryDirectory() as tmp, chdir(tmp):
         for key in ("HOME", "XDG_CONFIG_HOME", "USERPROFILE"):
             os.environ[key] = tmp
-        out = asyncio.run(run(tmp, "cedar" if split == "dev" else "birch"))
-    print(json.dumps(dict(head=head, split=split, sdk=version("mcp"), **out)))
+        owner = "cedar" if args.split == "dev" else "birch"
+        out = asyncio.run(run(tmp, owner, None if args.compact else 2))
+    print(json.dumps(dict(head=head, **vars(args), sdk=version("mcp"), **out)))
