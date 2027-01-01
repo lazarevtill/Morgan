@@ -1,0 +1,231 @@
+"""Run from a clean pinned Morgan checkout with adjacent plans.py. No live database."""
+
+import asyncio
+import json
+import logging
+import sqlite3
+import sys
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+
+from tests.benchmarks import scoped_recall as sr
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+SIZES = {46307: 512, 91463: 2048}
+SCOPES = {"one": ("project1", None), "two": ("project1", "personal"), "all": (None, None)}
+SIZES_HIT = (0, 1, 2, 8, 32)
+TERMS = [f"subset{k}" for k in SIZES_HIT] + ["wide", "blocked", "future"]
+WEIGHT = "bm25(0,0,0,2)"
+HERE = Path(__file__).resolve()
+
+
+def corpus(seed):
+    n = SIZES[seed]
+    rows = list(sr.corpus(n + 32, 4, seed))
+    for i, row in enumerate(rows):
+        row["user_id"] = row["author_id"] = "owner" if i < n else "other"
+        if i >= n:
+            row["project"] = "project1"
+        if i % 2 == 0:
+            row["content"] += " wide"
+    # Even singleton offsets 2..16 in four project1 groups.
+    selected = [32 + 128 * group + offset for group in range(4) for offset in range(2, 17, 2)]
+    for k in SIZES_HIT:
+        for i in selected[:k]:
+            rows[i]["content"] += f" subset{k}"
+    rows[59]["content"] += " blocked"
+    rows[61]["content"] += " future"
+    return rows
+
+
+def faults(rows):
+    targets = {"nonmatching": 35, "matching": 34, "future": 61, "foreign": -30}
+    assert rows[61]["created_at"] > sr.NOW and rows[59]["status"] == "quarantined"
+    for field, invalid in (("revises_event_ids", "["), ("created_at", "invalid")):
+        for label, i in targets.items():
+            yield label, rows[i]["id"], field, invalid
+
+
+def eligible(rows, scope, term):
+    project, beside = SCOPES[scope]
+    active = [
+        r
+        for r in rows
+        if r["user_id"] == "owner"
+        and r["status"] == "stored"
+        and r["created_at"] <= sr.NOW
+        and (not project or r["project"] in (project, beside))
+    ]
+    parents = {p for r in active for p in r["revises_event_ids"]}
+    return {
+        r["id"]
+        for r in active
+        if term in r["content"].split()
+        and r["id"] not in parents
+        and r["origin_kind"] != "ask_conflict_guard"
+    }
+
+
+def manifest():
+    result = {}
+    for seed, n in SIZES.items():
+        rows = corpus(seed)
+        counts = {}
+        for term in TERMS:
+            counts[term] = {s: len(eligible(rows, s, term)) for s in SCOPES}
+            counts[term]["global"] = sum(term in r["content"].split() for r in rows)
+        for k in SIZES_HIT:
+            assert set(counts[f"subset{k}"].values()) == {k}
+        assert counts["wide"]["global"] == (n + 32) // 2
+        for term in ("blocked", "future"):
+            assert counts[term] == {"global": 1, "one": 0, "two": 0, "all": 0}
+        result[str(seed)] = {
+            "rows": len(rows),
+            "sha256": sr.digest(rows),
+            "counts": counts,
+            "faults": [list(f) for f in faults(rows)],
+        }
+    return result
+
+
+async def seed_database(db, rows):
+    from morgan_brain.composition import build_memory_module
+    from morgan_brain.memory.gate import MemoryGate
+    from morgan_brain.models import Memory
+
+    gate = MemoryGate(build_memory_module(db, embedder=None, dim=16, clock=lambda: sr.NOW))
+    for row in rows:
+        event_id = await gate.store(Memory(**row))
+        assert event_id == row["id"]
+    assert not db.in_transaction
+
+
+def capture(db, plans):
+    from morgan_brain.memory.revisions import RevisionResolver
+    from morgan_brain.memory.store.episodic import EpisodicStore
+
+    resolver = RevisionResolver(EpisodicStore(db, initialize=False), conn=db, at=sr.NOW)
+    for name, (project, beside) in SCOPES.items():
+        candidates = resolver.ranked_candidates(user_id="owner", project=project, beside=beside)
+        for term in TERMS:
+            sql, params, ids = plans.capture(db, term, None if beside else project, candidates)
+            assert sql.endswith(candidates.sql + ")") and sql.count("AS MATERIALIZED") == 2
+            correlated = sql[:-1] + " AND candidate.id = fts_memories.memory_id)"
+            yield name, term, (sql, correlated), params, ids
+
+
+def observe(db, plans, sql, params, depth):
+    try:
+        if depth is None:
+            return {"scores": plans.scores(db, sql, params)}
+        cursor = db.execute(sql + plans.SUFFIX, [*params, depth])
+        return {"ids": [row[0] for row in cursor]}
+    except sqlite3.Error as exc:
+        return {"error": type(exc).__name__, "code": exc.sqlite_errorcode, "reason": str(exc)}
+
+
+def compare(db, plans, queries, rows, rank, fault, report, trace):
+    for scope, term, forms, params, ids in queries:
+        expected = eligible(rows, scope, term)
+        for depth in (*plans.DEPTHS, None):
+            case = {
+                "rank": rank,
+                "fault": fault,
+                "scope": scope,
+                "term": term,
+                "depth": depth or "scores",
+            }
+            a, k = [observe(db, plans, sql, params, depth) for sql in forms]
+            report["ordered_pairs" if depth else "score_pairs"] += 1
+            trace.append(sr.digest((case, a, k)))
+            if a != k:
+                report.update(decision="reject", first_difference={"case": case, "A": a, "K": k})
+                return False
+            if fault is None:
+                if depth:
+                    assert len(a["ids"]) == min(depth, len(expected)) == len(set(a["ids"]))
+                    assert set(a["ids"]) <= expected
+                    if depth == 16:
+                        assert a["ids"] == ids
+                else:
+                    assert set(a["scores"]) == expected
+                    if term == "subset1":
+                        configured, direct = next(iter(a["scores"].values()))
+                        assert (configured != direct) == (rank == WEIGHT)
+            elif "error" in a:
+                report["matched_errors"] += 1
+    return True
+
+
+def screen(rows, plans, report, trace):
+    from morgan_brain.memory.store.db import open_db
+
+    with closing(open_db(":memory:")) as plain, closing(open_db(":memory:")) as weighted:
+        asyncio.run(seed_database(plain, rows))
+        plain.backup(weighted)
+        weighted.execute("INSERT INTO fts_memories(fts_memories,rank) VALUES('rank',?)", (WEIGHT,))
+        weighted.commit()
+        databases = {"default": plain, WEIGHT: weighted}
+        # Capture all actual bindings while both databases are still pristine.
+        queries = {k: list(capture(db, plans)) for k, db in databases.items()}
+        for rank, db in databases.items():
+            if not compare(db, plans, queries[rank], rows, rank, None, report, trace):
+                return
+        for fault in faults(rows):
+            _, identity, field, invalid = fault
+            for rank, db in databases.items():
+                db.execute("BEGIN")
+                try:
+                    sql = {
+                        "created_at": "UPDATE memories SET created_at=? WHERE id=?",
+                        "revises_event_ids": "UPDATE memories SET revises_event_ids=? WHERE id=?",
+                    }[field]
+                    changed = db.execute(sql, (invalid, identity))
+                    assert changed.rowcount == 1
+                    if not compare(db, plans, queries[rank], rows, rank, fault, report, trace):
+                        return
+                finally:
+                    db.rollback()
+    report["decision"] = "instrumentation_required"
+
+
+def replay(inputs):
+    import plans
+
+    import morgan_brain
+    from morgan_brain.logging_setup import configure_logging
+
+    configure_logging(logging.WARNING)
+    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+    assert Path(plans.__file__).resolve() == HERE.with_name("plans.py")
+    assert sr.revision(Path.cwd()) == BASE
+    assert inputs == json.loads(HERE.with_name("corpus.json").read_bytes())
+    report = {
+        "base": BASE,
+        "protocol": "9f9c74f9b46bc8eba05a15317fe0f0b3a9ab1ab0",
+        "seed": 46307,
+        "python": sys.version.split()[0],
+        "sqlite": sqlite3.sqlite_version,
+        "inputs": inputs["46307"]["sha256"],
+        "script": sha256(HERE.read_bytes()).hexdigest(),
+        "plans": sha256(Path(plans.__file__).read_bytes()).hexdigest(),
+        "ordered_pairs": 0,
+        "score_pairs": 0,
+        "matched_errors": 0,
+    }
+    trace = []
+    screen(corpus(46307), plans, report, trace)
+    report.update(completed_pairs=len(trace), trace_sha256=sr.digest(trace))
+    return report
+
+
+if __name__ == "__main__":
+    if not __debug__ or sys.argv[1:] not in ([], ["--manifest"]):
+        raise SystemExit("Expected python -B correlation.py [--manifest]")
+    inputs = manifest()
+    print(
+        json.dumps(
+            inputs if sys.argv[1:] else replay(inputs), sort_keys=True, separators=(",", ":")
+        )
+    )
