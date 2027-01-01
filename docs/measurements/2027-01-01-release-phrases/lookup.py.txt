@@ -1,0 +1,381 @@
+"""Run from a clean Morgan checkout. Use --manifest or {dev,confirmation} GO_FILE [--timing]."""
+
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import os
+import platform
+import random
+import re
+import resource
+import sqlite3
+import subprocess
+import tempfile
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from importlib.metadata import version
+from pathlib import Path
+from statistics import fmean, median
+from time import perf_counter_ns
+from typing import NamedTuple
+
+import morgan_brain
+from morgan_brain.composition import build_memory_module
+from morgan_brain.logging_setup import configure_logging
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import Memory, MemoryQuery
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+SOURCE = "f68e91e4c93d31a0aaf99926b4897c77571e6e81"
+SHA = "de066d85dd6a8e216e7b8884253ab1ab2db0fbed1de56db56101356f4612b612"
+AT = datetime(2022, 4, 7, tzinfo=UTC)
+SCOPE = {"user_id": "reader", "project": "releases"}
+PANELS = {"dev": range(9, 15), "confirmation": range(15, 18)}
+LAYOUTS = ("branch", "prefixed")
+ARMS = ("Empty", "Raw", "Quoted", "Numeric", "Prefixed", "Dual", "Mixed", "FTS", "SQL")
+LINE = re.compile(r"Date: Date\{(\d+), (\d+), (\d+)\}, Version: Version\{1, (\d+), (\d+)\},")
+
+
+class Release(NamedTuple):
+    day: str
+    minor: int
+    patch: int
+    line: int
+
+    @property
+    def name(self):
+        return f"1.{self.minor}" + (f".{self.patch}" if self.patch else "")
+
+    @property
+    def identity(self):
+        return f"{SOURCE}:L{self.line}"
+
+    def text(self, layout):
+        prefix = f"go1x{self.minor} " if layout == "branch" else "go"
+        return f"{prefix}{self.name} {self.day}"
+
+
+def digest(rows):
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+
+
+def inputs(path):
+    raw = path.read_bytes()
+    assert len(raw) == 27266 and hashlib.sha256(raw).hexdigest() == SHA
+    lines = raw.decode().splitlines()
+    releases = []
+    future = outside = 0
+    for number, line in enumerate(lines, 1):
+        if "Date:" not in line and "Version:" not in line:
+            continue
+        match = LINE.fullmatch(line.strip())
+        assert match, number
+        year, month, day, minor, patch = map(int, match.groups())
+        if re.fullmatch(r"Future:\s+true,", lines[number].strip()):
+            future += 1
+        elif 9 <= minor <= 17:
+            instant = datetime(year, month, day, tzinfo=UTC)
+            assert instant <= AT
+            releases.append(Release(instant.date().isoformat(), minor, patch, number))
+        else:
+            outside += 1
+    releases.sort()
+    assert future == raw.count(b"Future:") == 2 and outside == 10
+    assert len(releases) == len({r.name for r in releases}) == 122
+    panels = {}
+    for split, branches in PANELS.items():
+        queries = []
+        for minor in branches:
+            positives = sorted((r.patch, r.name) for r in releases if r.minor == minor and r.patch)
+            assert [p for p, _ in positives] == list(range(1, len(positives) + 1))
+            queries.extend(name for _, name in positives)
+            queries.append(f"1.{minor}.{len(positives) + 1}")
+        panels[split] = queries
+    assert list(map(len, panels.values())) == [81, 41]
+    manifest = {
+        "base": BASE,
+        "source": SOURCE,
+        "source_sha256": SHA,
+        "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "included": len(releases),
+        "future": future,
+        "outside": outside,
+        "texts": {k: digest([(r.identity, r.text(k)) for r in releases]) for k in LAYOUTS},
+        "panels": {k: {"n": len(q), "sha256": digest(q)} for k, q in panels.items()},
+    }
+    return manifest, releases, panels
+
+
+def query(arm, name):
+    if arm == "Raw":
+        return name
+    if arm == "Quoted":
+        return f'"{name}"'
+    numeric = name.replace(".", "_")
+    if arm == "Numeric":
+        return numeric
+    if arm == "Prefixed":
+        return "go" + numeric
+    assert arm in ("Dual", "Mixed")
+    return f"{numeric} go{numeric}" + (" " + name if arm == "Mixed" else "")
+
+
+def gate_for(conn):
+    return MemoryGate(build_memory_module(conn, embedder=None, dim=16, clock=lambda: AT))
+
+
+def event(identity, text, **fields):
+    return Memory(
+        **(SCOPE | fields), id=identity, content=text, source="tool_observed", author_id="feed"
+    )
+
+
+async def load(db, gate, releases, layout):
+    db.executescript("""
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE releases(owner, project, name, id TEXT PRIMARY KEY, body);
+        CREATE INDEX exact ON releases(owner, project, name);
+        CREATE VIRTUAL TABLE terms USING fts5(body, tokenize='unicode61 remove_diacritics 2');
+    """)
+    start = perf_counter_ns()
+    for r in releases:
+        with db:
+            text = r.text(layout)
+            row = db.execute(
+                "INSERT INTO releases VALUES(?,?,?,?,?)",
+                (*SCOPE.values(), r.name, r.identity, text),
+            )
+            db.execute("INSERT INTO terms(rowid, body) VALUES(?,?)", (row.lastrowid, text))
+    sql = perf_counter_ns() - start
+    start = perf_counter_ns()
+    for r in releases:
+        when = datetime.fromisoformat(r.day).replace(tzinfo=UTC)
+        await gate.store(event(r.identity, r.text(layout), created_at=when))
+    return {"sql": sql, "morgan": perf_counter_ns() - start}
+
+
+async def lookup(db, gate, arm, name):
+    if arm == "Empty":
+        return [], None
+    if arm == "SQL":
+        hits = db.execute(
+            "SELECT id, body FROM releases WHERE owner=? AND project=? AND name=? LIMIT 8",
+            (*SCOPE.values(), name),
+        ).fetchall()
+    elif arm == "FTS":
+        hits = db.execute(
+            "SELECT id, r.body FROM releases r JOIN terms ON terms.rowid=r.rowid "
+            "WHERE owner=? AND project=? AND terms MATCH ? ORDER BY rank LIMIT 8",
+            (*SCOPE.values(), f'"{name}" OR "go{name}"'),
+        ).fetchall()
+    else:
+        outcome = await gate.recall(
+            MemoryQuery(**SCOPE, keyword_only=True, top_k=8, text=query(arm, name))
+        )
+        hits = []
+        for m in outcome.memories:
+            assert (m.user_id, m.project) == tuple(SCOPE.values())
+            assert m.revision_state == "active" and m.source == "tool_observed"
+            hits.append((m.id, m.content))
+    fields = {name, "go" + name}
+    valid = [identity for identity, text in hits if fields.intersection(text.split())]
+    return hits, valid[0] if valid else None
+
+
+async def controls(path):
+    # These four token-equivalent fields are never exact versions.
+    fields = ("9 81 7", "9-81-7", "9/81/7", "9.81.7.10")
+    decoys = {str(i): field for i, field in enumerate(fields)}
+    for new in (True, False):
+        with closing(open_db(str(path))) as conn:
+            gate = gate_for(conn)
+            if new:
+                for key in SCOPE:
+                    await gate.store(event(key, "9.81.7", **{key: "other"}))
+                for key, field in decoys.items():
+                    await gate.store(event(key, field))
+                await gate.store(event("old", "9.81.7", created_at=AT - timedelta(days=1)))
+                hits, winner = await lookup(None, gate, "Dual", "9.81.7")
+                assert winner == "old" and dict(hits) == decoys | {"old": "9.81.7"}
+                await gate.store(event("new", "go9.81.8", created_at=AT, revises_event_ids=["old"]))
+            hits, winner = await lookup(None, gate, "Dual", "9.81.7")
+            assert dict(hits) == decoys and winner is None
+            assert await lookup(None, gate, "Dual", "9.81.8") == ([("new", "go9.81.8")], "new")
+
+
+def branch_ci(names, gains):
+    groups = {}
+    for name, gain in zip(names, gains, strict=True):
+        groups.setdefault(name.rsplit(".", 1)[0], []).append(gain)
+    stats = [(sum(g), len(g)) for g in groups.values()]
+    rng = random.Random(301)  # noqa: S311 - paired branch bootstrap
+    draws = []
+    for _ in range(10000):
+        sample = rng.choices(stats, k=len(stats))
+        draws.append(sum(n for n, _ in sample) / sum(d for _, d in sample))
+    draws.sort()
+    return [draws[249], draws[9749]]
+
+
+def score(questions, labels, answers):
+    positives = [i for i, line in enumerate(labels) if line is not None]
+    negatives = [i for i, line in enumerate(labels) if line is None]
+    scores = {}
+    first_hits = {}
+    for arm, rows in answers.items():
+        ranked = [row[0] for row in rows]
+        selected = [row[1] for row in rows]
+        ranks = [ranked[i].index(labels[i]) + 1 if labels[i] in ranked[i] else 0 for i in positives]
+        first_hits[arm] = [int(r == 1) for r in ranks]
+        scores[arm] = {
+            "hit1": fmean(first_hits[arm]),
+            "recall8": fmean(int(bool(r)) for r in ranks),
+            "mrr8": fmean(1 / r if r else 0 for r in ranks),
+            "ndcg8": fmean(1 / math.log2(1 + r) if r else 0 for r in ranks),
+            "raw_absent_hits": sum(bool(ranked[i]) for i in negatives),
+            "exact_positive": sum(selected[i] == labels[i] for i in positives),
+            "correct_empty": sum(selected[i] is None for i in negatives),
+            "false_deliveries": sum(
+                x is not None and x != y for x, y in zip(selected, labels, strict=True)
+            ),
+            "all_correct": selected == labels,
+        }
+    gains = [a - b for a, b in zip(first_hits["Dual"], first_hits["Raw"], strict=True)]
+    ci = branch_ci([questions[i] for i in positives], gains)
+    parity = scores["Dual"]["all_correct"] and scores["SQL"]["all_correct"]
+    return {
+        "positive": len(positives),
+        "absent": len(negatives),
+        "scores": scores,
+        "extra_first_hits": sum(gains),
+        "delta": fmean(gains),
+        "ci95": ci,
+        "parity": parity,
+        "quality_pass": parity and fmean(gains) >= 0.05 and ci[0] > 0,
+    }
+
+
+def percentile(values, p):
+    return sorted(values)[(len(values) * p - 1) // 100]
+
+
+async def measure(db, gate, questions, warm):
+    blocks = {a: [] for a in ARMS}
+    for b in range(8):
+        for arm in ARMS[b:] + ARMS[:b]:
+            elapsed = []
+            for i in range(len(questions)):
+                pos = (i + b) % len(questions)
+                name = questions[pos]
+                start = perf_counter_ns()
+                observed = await lookup(db, gate, arm, name)
+                elapsed.append(perf_counter_ns() - start)
+                assert observed == warm[arm][pos]
+                del observed
+            blocks[arm].append(elapsed)
+    ratios = [
+        percentile(a, 95) / percentile(b, 95)
+        for a, b in zip(blocks["Dual"], blocks["Raw"], strict=True)
+    ]
+    return {
+        "elapsed_ns": blocks,
+        "p50_p95_p99_ns": {
+            arm: [percentile([x for block in samples for x in block], p) for p in (50, 95, 99)]
+            for arm, samples in blocks.items()
+        },
+        "p95_ratios": ratios,
+        "median_p95_ratio": median(ratios),
+        "cost_pass": median(ratios) <= 1.10,
+    }
+
+
+async def replay(root, releases, questions, layout, timing):
+    root.mkdir()
+    sql, store = root / "sql.db", root / "gate.db"
+    for new in (True, False):
+        with closing(sqlite3.connect(sql)) as db, closing(open_db(str(store))) as conn:
+            gate = gate_for(conn)
+            if new:
+                ingestion = await load(db, gate, releases, layout)
+            raw = {a: [await lookup(db, gate, a, q) for q in questions] for a in ARMS}
+            if new:
+                original = raw
+            else:
+                assert raw == original
+                if timing:
+                    times = await measure(db, gate, questions, raw)
+    expected = {r.name: r.line for r in releases}
+    labels = [expected.get(q) for q in questions]
+    lines = {r.identity: r.line for r in releases}
+    texts = {r.identity: r.text(layout) for r in releases}
+    answers = {a: [] for a in ARMS}
+    for arm, rows in raw.items():
+        for hits, choice in rows:
+            assert len(hits) == len(dict(hits)) <= 8
+            assert all(texts[key] == value for key, value in hits)
+            ranking = [lines[key] for key, _ in hits]
+            answers[arm].append([ranking, lines[choice] if choice else None])
+    result = {
+        "rows": len(releases),
+        "restart_equal": True,
+        "labels": labels,
+        "ranked_and_delivered_lines": answers,
+        **score(questions, labels, answers),
+    }
+    if timing:
+        result["cost"] = {
+            "ingestion_ns": ingestion,
+            "closed_bytes": {"sql": sql.stat().st_size, "morgan": store.stat().st_size},
+            **times,
+        }
+    return result
+
+
+def run(args):
+    manifest, releases, panels = inputs(args.source)
+    if args.manifest:
+        return manifest
+    assert manifest == json.loads(Path(__file__).with_name("manifest.json").read_bytes())
+    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+    assert not subprocess.check_output(["git", "status", "--porcelain"])
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == BASE
+    versions = [platform.python_version(), sqlite3.sqlite_version, version("sqlite-vec")]
+    assert versions == ["3.12.3", "3.45.1", "0.1.9"]
+    assert os.environ["PYTHONHASHSEED"] == "0"
+    (cpu,) = os.sched_getaffinity(0)
+    assert cpu in (4, 9)
+    configure_logging(logging.WARNING)
+    questions = panels[args.split]
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        asyncio.run(controls(root / "controls.db"))
+        layouts = {
+            k: asyncio.run(replay(root / k, releases, questions, k, args.timing)) for k in LAYOUTS
+        }
+    return {
+        "manifest": manifest,
+        "versions": versions,
+        "cpu": cpu,
+        "split": args.split,
+        "questions": questions,
+        "controls": "passed",
+        "layouts": layouts,
+        "quality_pass": all(row["quality_pass"] for row in layouts.values()),
+        "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--manifest", action="store_true")
+    mode.add_argument("split", nargs="?", choices=PANELS)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--timing", action="store_true")
+    print(json.dumps(run(parser.parse_args()), separators=(",", ":")))
