@@ -1,0 +1,53 @@
+// Repeat the Python fixture with the SQLite linked into Node.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { DatabaseSync } = require("node:sqlite");
+
+function trial(pragma, journal, writer, first) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "morgan-fts-control-"));
+  const file = path.join(dir, "fixture.db");
+  const a = new DatabaseSync(file);
+  const b = new DatabaseSync(file);
+  assert.equal(a.prepare("PRAGMA journal_mode=" + journal).get().journal_mode, journal.toLowerCase());
+  a.exec("CREATE VIRTUAL TABLE notes USING fts5(body,tokenize='unicode61 remove_diacritics 2')");
+
+  function check(db) {
+    return db.prepare("PRAGMA " + pragma).all().map(row => row[pragma]);
+  }
+  function verify(db, size) {
+    const sql = "SELECT rowid FROM notes WHERE notes MATCH 'rain' ORDER BY rowid";
+    const ids = db.prepare(sql).all().map(row => row.rowid);
+    assert.deepEqual(ids, Array.from({ length: size }, (_, i) => i + 1));
+  }
+  function insert(db, start, end) {
+    const statement = db.prepare("INSERT INTO notes(rowid,body) VALUES(?,?)");
+    for (let i = start; i < end; i++) statement.run(i, "rain entry " + i);
+  }
+  insert(b, 1, 66);
+  if (first === "pragma") assert.deepEqual(check(a), ["ok"]);
+  if (first === "read") verify(a, 65);
+  insert(writer === "other" ? b : a, 66, 83);
+  const active = [a, b, new DatabaseSync(file)];
+  const states = active.map(check);
+  for (const db of active) verify(db, 82);
+  const after = active.map(check);
+  for (const db of active) db.close();
+  assert.deepEqual(fs.readdirSync(dir), ["fixture.db"]);
+  fs.unlinkSync(file);
+  fs.rmdirSync(dir);
+  return [writer, first, journal, pragma, states, after];
+}
+
+const out = [];
+for (const pragma of ["integrity_check", "quick_check"]) {
+  for (const journal of ["WAL", "DELETE"]) {
+    for (const writer of ["other", "same"]) {
+      for (const first of ["none", "pragma", "read"]) {
+        out.push(trial(pragma, journal, writer, first));
+      }
+    }
+  }
+}
+console.log(JSON.stringify([process.versions.node, process.versions.sqlite, out]));

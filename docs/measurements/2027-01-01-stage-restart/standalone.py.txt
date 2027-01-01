@@ -1,0 +1,65 @@
+"""Compare SQLite checks before and after a keyword read in synthetic FTS5 fixtures."""
+
+import json
+import sqlite3
+import sys
+import tempfile
+from contextlib import closing
+from itertools import product
+from pathlib import Path
+
+
+def trial(folder, pragma, journal, writer, first_check):
+    path = Path(folder) / "fixture.db"
+    with closing(sqlite3.connect(path)) as a, closing(sqlite3.connect(path)) as b:
+        assert a.execute(f"pragma journal_mode={journal}").fetchone()[0] == journal.lower()
+        a.execute(
+            "CREATE VIRTUAL TABLE notes USING fts5(body,tokenize='unicode61 remove_diacritics 2')"
+        )
+
+        def check(c):
+            return [r[0] for r in c.execute(f"PRAGMA {pragma}")]
+
+        def get(c):
+            return [
+                r[0]
+                for r in c.execute(
+                    "SELECT rowid FROM notes WHERE notes MATCH 'rain' ORDER BY rowid"
+                )
+            ]
+
+        def insert(c, begin, n):
+            for i in range(begin, begin + n):
+                with c:
+                    c.execute(
+                        "INSERT INTO notes(rowid,body) VALUES(?,?)", (i, "rain entry " + str(i))
+                    )
+
+        insert(b, 1, 65)
+        if first_check == "pragma":
+            assert check(a) == ["ok"]
+        if first_check == "read":
+            assert get(a) == list(range(1, 66))
+        insert(b if writer == "other" else a, 66, 17)
+        with closing(sqlite3.connect(path)) as c:
+            states = [check(x) for x in (a, b, c)]
+            changes = [x.total_changes for x in (a, b, c)]
+            for x in (a, b, c):
+                assert get(x) == list(range(1, 83))
+            after = [check(x) for x in (a, b, c)]
+            assert changes == [x.total_changes for x in (a, b, c)]
+            return [writer, first_check, journal, pragma, states, after]
+
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+out = []
+for args in product(
+    ("integrity_check", "quick_check"),
+    ("WAL", "DELETE"),
+    ("other", "same"),
+    ("none", "pragma", "read"),
+):
+    with tempfile.TemporaryDirectory() as d:
+        out.append(trial(d, *args))
+print(json.dumps([sys.version.split()[0], sqlite3.sqlite_version, out], separators=(",", ":")))
