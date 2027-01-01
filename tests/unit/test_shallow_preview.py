@@ -1,5 +1,7 @@
 """Off-panel transcripts and constructed measurements only."""
 
+import json
+
 import pytest
 
 from tests.benchmarks import shallow_preview as bench
@@ -9,6 +11,7 @@ from tests.benchmarks import shallow_preview as bench
     ("widths", "optimized", "portable"),
     [
         ([1], False, [False, True]),
+        ([1], True, [False, True]),
         ([1, 4], True, [False, True]),
         ([1, 16], True, [False, True]),
         ([1, 2, 29], True, [False, True, False, True]),
@@ -22,7 +25,7 @@ def test_final_snapshot_and_frontiers(widths, optimized, portable):
     assert [p for _, p in events] == portable
     assert events[0] == ([0], False)
     assert events[-1] == (list(range(sum(widths))), True)
-    if optimized:
+    if optimized and len(levels) > 1:
         assert events[1][0] == list(range(1 + widths[1]))
     if len(widths) == 3:
         assert events[2][0] == levels[2]
@@ -87,3 +90,18 @@ def test_mismatched_projection_stops_worker_pair():
 
     with pytest.raises(AssertionError):
         bench.collect(bench.SMOKE + 1, changed)
+
+
+def test_confirmation_requires_both_validated_receipts(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench, "DEV", bench.SMOKE + 1)
+    receipt = bench.collect(bench.DEV, lambda arm, pair: fake(arm))
+    receipt.update(seed=bench.DEV, groups=bench.GROUPS, fields=bench.FIELDS, source={})
+    paths = [tmp_path / "cpu4", tmp_path / "cpu9"]
+    for cpu, path in zip((4, 9), paths, strict=True):
+        receipt["cpu"] = cpu
+        path.write_text(json.dumps(receipt))
+    bench.require_pass(paths, {})
+    receipt["blocks"][-1]["A"].pop()
+    paths[-1].write_text(json.dumps(receipt))
+    with pytest.raises(ValueError):
+        bench.require_pass(paths, {})

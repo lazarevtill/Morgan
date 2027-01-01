@@ -78,7 +78,7 @@ def build(client, seed):
 def plan(levels, optimized):
     """Each entry fixes the exact ordered IDs and whether this is a portable read."""
     ids = list(itertools.chain.from_iterable(levels))
-    if not optimized:
+    if not optimized or len(levels) == 1:
         return [(level, False) for level in levels] + [(ids, True)]
     requests = [(levels[0], False), (levels[0] + levels[1], True)]
     if len(levels) > 2:
@@ -102,10 +102,14 @@ def validate(case, calls, optimized, preview, rows, namespace, before, after):
     requests = plan(levels, optimized)
     for (ids, portable), (path, body, raw) in zip(requests, calls, strict=True):
         expected = {"ids": ids}
+        fields = {"space", "records", "missing_ids"}
         if portable:
             expected["portable_namespace"] = True
+            fields.update(("observed_at", "namespace"))
         assert path == f"/v1/spaces/{space}/evidence" and json.loads(body) == expected
-        te.validate(json.loads(raw), space, expected, rows, namespace, before, after)
+        response = json.loads(raw)
+        assert response.keys() == fields
+        te.validate(response, space, expected, rows, namespace, before, after)
 
     # Verify the complete export against the final snapshot, including the deep fallback.
     final = json.loads(calls[-1][2])
@@ -132,10 +136,17 @@ def validate(case, calls, optimized, preview, rows, namespace, before, after):
     assert preview["preview_sha256"] == digest(
         {k: v for k, v in preview.items() if k != "preview_sha256"}
     )
-    assert [r["memory_id"] for r in preview["references"]] == ids
+    included = [ids[0], *selected]
+    assert preview["references"] == [
+        {
+            "memory_id": i,
+            "revision_state": "active",
+            "disclosure": "included" if i in included else "withheld",
+        }
+        for i in ids
+    ]
     assert preview["included"] == [
-        {k: rows[i][k] for k in ("memory_id", "text", "content_sha256")}
-        for i in [ids[0], *selected]
+        {k: rows[i][k] for k in ("memory_id", "text", "content_sha256")} for i in included
     ]
     assert (
         preview["untrusted"] and preview["current_at_export"] and preview["source_graph_complete"]
@@ -245,6 +256,9 @@ def worker(root, seed, arm, pair):
             }
             reader = pc.sdk(wire, env["MORGAN_TEAM_KEY_READER"])
             result = measure(reader, wire, rows, cases, namespaces, seed, arm, pair, clock)
+    for name, module in sys.modules.items():
+        if name == "morgan_brain" or name.startswith("morgan_brain."):
+            assert Path(module.__file__).resolve().is_relative_to(Path.cwd() / "morgan_brain")
     result["fixture"] = sha256(fixture.read_bytes()).hexdigest()
     result["rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     assert result["rss_kib"] <= 512 * 1024
@@ -269,7 +283,7 @@ def summarize(blocks, indices):
         }
     savings = [1 - Fraction(sum(b), sum(a)) for a, b in zip(*arms, strict=True)]
     rng = random.Random(301)
-    samples = sorted(median(rng.choices(savings, k=12)) for _ in range(10000))
+    samples = sorted(median(rng.choices(savings, k=PAIRS)) for _ in range(10000))
     wins = sum(x > 0 for x in savings)
     return {
         "per_arm": totals,
@@ -418,6 +432,8 @@ def main():
         parser.error("Supply --candidate-sha SHA and both root paths")
     assert all(p.is_absolute() for p in args.roots)
     arms = "A" if args.smoke else "AB"
+    if len(args.roots) != len(arms):
+        parser.error("Supply only root A for smoke, both A and B for comparisons")
     roots = dict(zip(arms, [p.resolve() for p in args.roots], strict=True))
     heads = {"A": BASE} if args.smoke else {"A": BASE, "B": args.candidate_sha}
     (cpu,) = os.sched_getaffinity(0)
