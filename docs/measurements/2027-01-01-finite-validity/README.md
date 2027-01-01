@@ -37,18 +37,26 @@ is repaired. The panels cover controlled cases and give no estimate of incident 
 Engineers can run these Bash commands at the submitted revision with project dependencies
 installed in an isolated Python environment. The [driver](check.py.txt) runs each arm on
 a new temporary database per case. It reports the final evidence digest and counts per
-history. The fixed package tree is `a85edd632f0748b83f8c9691e27df1cab688d022`.
-Use `c6804a5e860c7ce6744b9f01a91a6981755ad0a4` in place of HEAD to
-run the measured candidate after other code has landed.
+history. The replay needs both measured commits in local Git history and LF checkouts.
+It checks both package trees and both archived scripts before creating either worktree.
 
 ```bash
 set -euo pipefail
 umask 077
 repo=$PWD
 record=$repo/docs/measurements/2027-01-01-finite-validity
+base=9226100f5596468749b3f58f12690eca59c704ae
+candidate=c6804a5e860c7ce6744b9f01a91a6981755ad0a4
+test "$(git rev-parse "$base:morgan_brain")" = 5748509d27dc91e2bedda633afb2a0568148e0f2
+test "$(git rev-parse "$candidate:morgan_brain")" = a85edd632f0748b83f8c9691e27df1cab688d022
+(cd "$record" && sha256sum --check - <<'PINS'
+369de781b3625f4921c2d83b056baec3811c1bfb0f7bff33277157996f3fdce7  check.py.txt
+c23c2f974241376811667287d55105d0d297e3ed4ecf72b61195feddc4efb752  priority.py.txt
+PINS
+)
 work=$(mktemp -d)
-git worktree add --detach -q "$work/base" 9226100f5596468749b3f58f12690eca59c704ae
-git worktree add --detach -q "$work/candidate" HEAD
+git worktree add --detach -q "$work/base" "$base"
+git worktree add --detach -q "$work/candidate" "$candidate"
 mkdir "$work"/{home,config,tmp,data}
 export HOME="$work/home" XDG_CONFIG_HOME="$work/config" PYTHONHASHSEED=0
 export MORGAN_DATA_DIR="$work/data" TMPDIR="$work/tmp"
