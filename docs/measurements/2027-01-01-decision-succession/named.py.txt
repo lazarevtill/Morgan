@@ -1,0 +1,174 @@
+"""Replay named and ordinary decision lookups from a clean checkout, without models."""
+
+import asyncio
+import json
+import runpy
+import sys
+from dataclasses import replace
+from hashlib import sha256
+from itertools import permutations, product
+from pathlib import Path
+from unittest.mock import patch
+
+from morgan_brain import team_handbook as h
+
+SCRIPT = Path(__file__).resolve()
+M = runpy.run_path(str(SCRIPT.with_name("matrix.py.txt")))
+FAMILIES = {
+    "dev": [
+        ("ORCHID BEECH CEDAR", ("", "0", "01"), "timeout retry", "OPS-735"),
+    ],
+    "held": [
+        ("LINDEN BIRCH ROWAN WILLOW", ("", "0", "0", "012"), "receipt logging", "ARC-859"),
+        ("ANCHOR RUDDER SAIL KEEL", ("", "0", "01", "012"), "harbor fallback", "PORT-418"),
+    ],
+}
+
+
+def build(family, order, split, tied, witness=False):
+    names, edges, prose, incident = family
+    ids = names.split()
+    root, mid = ids[:2]
+    keys = list(order) if witness else [*order, "A"]
+    paths = {
+        key: ("abc"[ids.index(key)] if witness else str(i)) + ".md" for i, key in enumerate(keys)
+    }
+    source = h.HandbookSource(
+        name="guide", checkout=".", commit="d" * 40, files=list(paths.values())
+    )
+    parents = dict(zip(ids, [[ids[int(i)] for i in row] for row in edges], strict=True))
+    parents["A"] = []
+    dates = {k: f"2025-01-0{1 if tied or k == 'A' else ids.index(k) + 1}" for k in keys}
+    bodies = dict.fromkeys(keys, "Separate guidance")
+    bodies[root] = (prose + " ") * (1 if witness else 3) + "procedure"
+    bodies[mid] = "Intermediate rules" + ("" if witness else f" {incident}")
+    bodies[ids[-1]] = "Current rules"
+    docs, chunks = [], []
+    for k, path in paths.items():
+        header = f"---\ndecision: {k}\nstatus: accepted\neffective: {dates[k]}\n"
+        if parents[k]:
+            header += f"supersedes: {', '.join(parents[k])}\n"
+        heading = f"# Overview\nScope notes\n## {k}" if split else f"# {k}"
+        text = f"{header}---\n{heading}\n{bodies[k]}\n"
+        docs.append((path, text))
+        decision = h.read_decision(text)
+        assert decision.id == k and decision.supersedes == tuple(parents[k])
+        chunks.extend(replace(c, decision=decision) for c in h._chunks(source, path, text))
+    index = h.HandbookIndex(tuple(chunks), object())
+    graph = {k: parents[k] for k in keys}
+    terminal, ancestor = M["oracle"](graph, dates, [root])
+    assert ancestor == root and terminal == ids[-1]
+    opening = next(i for i, c in enumerate(chunks) if c.decision.id == terminal and c.heading)
+    records = []
+    for c in chunks:
+        k = c.decision.id
+        assert c.text == "\n".join(dict(docs)[c.path].splitlines()[c.first_line - 1 : c.last_line])
+        direct = [{"decision": p, "effective": dates[p]} for p in keys if k in parents[p]]
+        records.append(
+            c.payload()
+            | {"decision": k, "status": "accepted", "effective": dates[k], "superseded_by": direct}
+        )
+    queries = {
+        "named": f"{prose} in {mid.title()}",
+        "ordinary": prose,
+        "bare": mid,
+        "incident": incident,
+        "incident_prose": f"{prose} {incident}",
+        "article": f"a {prose}",
+    }
+    return index, [source.model_dump(), docs], records, root, opening, queries
+
+
+async def check(case, kind, streams):
+    index, docs, records, root, opening, queries = case
+    query = queries[kind]
+    raw, exact = index._lexical.rank(query)
+    assert not any(exact) or kind.startswith("incident")
+    # Bare and mixed incident queries retain literal priority over higher BM25 scores.
+    raw.sort(key=lambda i: -exact[i])
+    # Match owners come from the frozen documents, independent of the candidate's ordering.
+    owners = [records[i]["decision"] for i in raw]
+    first = raw[0]
+    assert owners[0] == (root if kind in ("ordinary", "named", "article") else queries["bare"])
+    if kind in ("ordinary", "article"):
+        assert len(raw) == (1 if kind == "ordinary" else 3)
+        assert all(k == "A" for k in owners[1:])
+        wanted = [opening, *raw]
+    elif kind.startswith("incident"):
+        assert exact[first] and sum(bool(e) for e in exact) == 1
+        assert queries["incident"] in records[first]["text"]
+        wanted = [first]
+    else:
+        wanted = [next(i for i in raw if records[i]["decision"] == queries["bare"])]
+        assert records[wanted[0]]["heading"] == queries["bare"]
+    expected = [records[i] for i in wanted]
+    M["record"](streams["inputs"], [docs, kind, query, (1, 8), M["TODAY"].isoformat()])
+    M["record"](streams["raw"], [records[i] for i in raw])
+    M["record"](streams["required"], expected)
+    out = []
+    for limit in (1, 8):
+        result = await index.search(query, limit=limit)
+        M["record"](streams["outputs"], result)
+        assert result["mode"] == "lexical_only"
+        matches = result["matches"]
+        assert len(matches) <= limit and all(r in records for r in matches)
+        assert len({(r["path"], r["first_line"]) for r in matches}) == len(matches)
+        out.append(matches)
+    assert out[0] == out[1][:1]
+    assert all(records[i] in out[1] for i in raw)
+    correct = out[0] == expected[:1]
+    full = out[1] == expected if kind in ("ordinary", "article") else correct
+    return (correct, full), out[0]
+
+
+def streams():
+    return {k: sha256() for k in ("inputs", "raw", "required", "outputs")}
+
+
+async def run(panel):
+    digests = streams()
+    stats = {}
+    n = 0
+    for family in FAMILIES[panel]:
+        for order, split, tied in product(
+            permutations(family[0].split()), (False, True), (False, True)
+        ):
+            case = build(family, order, split, tied)
+            for kind in case[-1]:
+                scores, _ = await check(case, kind, digests)
+                summary = stats.setdefault(
+                    kind, {"requests": 0, "correct": 0, "correct_at_one": 0, "failed_indices": []}
+                )
+                summary["requests"] += 2
+                summary["correct_at_one"] += scores[0]
+                summary["correct"] += sum(scores)
+                summary["failed_indices"].extend(n + i for i, s in enumerate(scores) if not s)
+                n += 2
+    assert n == (288 if panel == "dev" else 2304)
+    receipt = {
+        "panel": panel,
+        "requests": n,
+        "correct": sum(s["correct"] for s in stats.values()),
+        "by_kind": stats,
+        "sha256": {k: d.hexdigest() for k, d in digests.items()},
+    }
+    if panel == "dev":
+        control = build(FAMILIES["dev"][0], ("ORCHID", "CEDAR", "BEECH"), False, False, True)
+        hashes = streams()
+        scores, lead = await check(control, "named", hashes)
+        receipt["counterexample"] = {
+            "correct": all(scores),
+            "lead": lead,
+            "sha256": {k: d.hexdigest() for k, d in hashes.items()},
+        }
+    return receipt
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 2 or sys.argv[1] not in FAMILIES:
+        raise SystemExit("Use python -B named.py.txt dev|held with assertions enabled")
+    assert Path(h.__file__).resolve().parents[1] == Path.cwd()
+    with patch.object(h, "datetime", M["Clock"]):
+        result = asyncio.run(run(sys.argv[1]))
+    result["scripts"] = [sha256(SCRIPT.read_bytes()).hexdigest(), M["SCRIPT"]]
+    print(json.dumps(result, separators=(",", ":")))
