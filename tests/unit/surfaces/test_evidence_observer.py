@@ -17,9 +17,10 @@ REPORT = ROOT / "docs/measurements/2026-12-31-evidence-display"
 def test_observer_ignores_ambient_settings(tmp_path, existing):
     sentinel = tmp_path / "external.db"
     if existing:
-        with closing(sqlite3.connect(sentinel)) as conn, conn:
+        with closing(sqlite3.connect(sentinel)) as conn:
             conn.execute("CREATE TABLE sentinel (value TEXT)")
             conn.execute("INSERT INTO sentinel VALUES ('unchanged')")
+            conn.commit()
         before = sentinel.read_bytes()
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("MORGAN_")}
     env.update(
