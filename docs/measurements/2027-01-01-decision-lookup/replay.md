@@ -130,9 +130,14 @@ Reviewers can compare all six records against [observation hashes](observations.
 These hashes omit only the commit label, Python build string and checksum
 derived from them. They retain the package tree, driver and data digests,
 per-key orders and response hashes. The [unaltered file hashes](original.sha256)
-are for the original runs at the two recorded SHAs. Compare all decision
-fields except commit labels and derived hashes. Retain the temporary
-output directory if any difference requires investigation.
+come from the two recorded product SHAs. [Earlier receipts][prior] used
+the same comparison with positional argument unpacking. After static
+review the driver passed both arguments explicitly at
+`cdfa74b948157b729f22f5df4ab482ab22d85786`.
+Both checkouts repeated every comparison with identical observations
+apart from script hashes and the checksums that include them.
+Compare all decision fields except commit labels and derived hashes.
+Retain the output directory if any difference requires investigation.
 
 ```bash
 python -B - "$work" <<'PY' > "$work/observations.sha256"
@@ -168,3 +173,4 @@ git worktree remove "$work/c"
 [rank]: ../../../tests/benchmarks/decision_lookup.py
 [public]: ../../../tests/benchmarks/decision_public.py
 [dev]: ../../../CONTRIBUTING.md
+[prior]: https://github.com/lazarevtill/Morgan/tree/3faea62938b992bf4b4909666d77291581425120/docs/measurements/2027-01-01-decision-lookup
