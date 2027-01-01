@@ -1,0 +1,293 @@
+"""Time stable native turns on two clean checkouts. No provider or personal database."""
+
+import asyncio
+import json
+import os
+import platform
+import random
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from fractions import Fraction
+from hashlib import sha256
+from importlib.metadata import version
+from pathlib import Path
+from statistics import median
+from tempfile import TemporaryDirectory
+from time import perf_counter_ns, process_time_ns
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+SCRIPT = Path(__file__).resolve()
+ORDER = ["AB", "BA"] * 4
+MODES = ("default", "strict")
+WARM, N = 8, 64
+SEED, DRAWS = 213, 10000
+INPUT = {"user_id": "owner", "project": "personal", "session_id": "group:x", "text": "Tea?"}
+BUDGET = {"total_tokens": 10000, "output_tokens": 32, "safety_tokens": 7}
+HELPERS = ("test_chat_atomic", "test_default_conflict_guard", "test_strict_context")
+
+
+def manifest():
+    return {
+        "base": BASE,
+        "script_sha256": sha256(SCRIPT.read_bytes()).hexdigest(),
+        "protocol_sha256": sha256(SCRIPT.with_name("protocol.md").read_bytes()).hexdigest(),
+        "helpers_sha256": {
+            name: sha256(Path(f"tests/unit/app/{name}.py").read_bytes()).hexdigest()
+            for name in HELPERS
+        },
+        "request": INPUT,
+        "budget": BUDGET,
+        "order": ORDER,
+        "modes": list(MODES),
+        "warmups": WARM,
+        "timed": N,
+        "bootstrap": {"seed": SEED, "draws": DRAWS},
+    }
+
+
+def machine():
+    return {
+        "python": platform.python_version(),
+        "sqlite": sqlite3.sqlite_version,
+        "sqlite_vec": version("sqlite-vec"),
+        "pydantic": version("pydantic"),
+        "kernel": platform.release(),
+        "model": next(
+            row.split(":", 1)[1].strip()
+            for row in Path("/proc/cpuinfo").read_text().splitlines()
+            if row.startswith("model name")
+        ),
+    }
+
+
+async def turn(mode, trace=False):
+    from morgan_brain.app.chat import TurnRequest
+    from morgan_brain.app.strict_context import StrictContextConfig
+    from morgan_brain.memory.store.db import open_db
+    from morgan_brain.memory.store.history import session_key
+    from morgan_brain.models import Memory, Message, Role
+    from tests.unit.app import test_chat_atomic as atomic
+    from tests.unit.app import test_strict_context as strict
+    from tests.unit.app.test_default_conflict_guard import fork
+
+    with closing(open_db(":memory:")) as conn:
+        request = dict(INPUT)
+        if mode == "strict":
+            backend = strict.FakeExactBackend()
+            gate, history, chat = strict.stack(conn, backend, StrictContextConfig(**BUDGET))
+        else:
+            _, gate, history, chat = atomic.stack(conn)
+        if mode == "conflict":
+            await fork(gate)
+            request["text"] = "Which glaze did I choose?"
+        else:
+            await strict.source(gate)
+        for owner, project in (("owner", "sibling"), ("owner:group", "personal")):
+            await gate.store(
+                Memory(
+                    id=f"other-{project}",
+                    user_id=owner,
+                    project=project,
+                    content="Tea elsewhere",
+                    source="user_stated",
+                    author_id="person",
+                    created_at=atomic.NOW,
+                )
+            )
+        key = session_key("owner", "group:x")
+        assert key == session_key("owner:group", "x")
+        for owner in ("owner", "owner:group"):
+            history.append(key, Message(user_id=owner, role=Role.USER, content=f"Prior {owner}"))
+        statements = []
+        if trace:
+            conn.set_trace_callback(statements.append)
+
+        start = perf_counter_ns()
+        cpu = process_time_ns()
+        if mode == "strict":
+            detailed = await chat.ask_evidence(TurnRequest(**request))
+            reply = detailed.answer
+        else:
+            reply = await chat.ask(**request)
+        work = process_time_ns() - cpu
+        elapsed = perf_counter_ns() - start
+
+        if trace:
+            conn.set_trace_callback(None)
+        assert not conn.in_transaction
+        if mode == "strict":
+            assert len(backend.generated) == 1 and len(backend.counted) == 2
+            assert reply == "Tea" and detailed.evidence_ids == ["source"]
+        elif mode == "default":
+            assert reply == "Synthetic response" and chat._client.calls == 1
+        else:
+            assert "unresolved" in reply and chat._client.calls == 0
+        rows = history.recent(key, user_id="owner", project="personal")
+        assert [row.content for row in rows] == ["Prior owner", request["text"], reply]
+        authored = conn.execute(
+            "SELECT author_id FROM memories WHERE source='agent_inferred'"
+        ).fetchall()
+        assert [row[0] for row in authored] == [
+            "morgan:conflict-guard" if mode == "conflict" else "model:fake"
+        ]
+        if trace:
+            return sum("SELECT generation FROM erasure_state" in sql for sql in statements)
+        return [work, elapsed]
+
+
+async def worker():
+    # Count generation SELECTs separately, with no tracing during timing.
+    reads = {mode: await turn(mode, trace=True) for mode in (*MODES, "conflict")}
+    times = {}
+    for mode in MODES:
+        for _ in range(WARM):
+            await turn(mode)
+        times[mode] = [await turn(mode) for _ in range(N)]
+    return {"reads": reads, "times": times}
+
+
+def p95_delta(a, b):
+    diffs = [y - x for x, y in zip(a, b, strict=True)]
+    added = median(diffs)
+    relative = median(Fraction(change, x) for x, change in zip(a, diffs, strict=True))
+    rng = random.Random(SEED)
+    boot = sorted(median(rng.choices(diffs, k=len(ORDER))) for _ in range(DRAWS))
+    return {
+        "paired_deltas_ns": diffs,
+        "median_ns": added,
+        "median_relative": float(relative),
+        "median_ns_ci95": [boot[249], boot[9749]],
+        "over_threshold": added > 100000 and 10 * relative > 1,
+    }
+
+
+def summary(values):
+    ordered = sorted(values)
+    return {
+        "mean_ns": sum(ordered) / len(ordered),
+        **{f"p{p}_ns": ordered[(p * len(ordered) + 99) // 100 - 1] for p in (50, 95, 99)},
+    }
+
+
+def score(raw):
+    assert raw["manifest"] == manifest()
+    assert raw["heads"]["A"] == BASE != raw["heads"]["B"]
+    assert raw["cpu"] in (4, 9)
+    info = raw["machine"]
+    assert info["python"] == "3.12.3" and info["sqlite"] == "3.45.1"
+    assert info["sqlite_vec"] == "0.1.9" and "RYZEN AI MAX+ 395" in info["model"].upper()
+    pairs = raw["pairs"]
+    reads = {arm: pairs[0][arm]["reads"] for arm in "AB"}
+    for pair, order in zip(pairs, ORDER, strict=True):
+        assert list(pair) == list(order)
+        for arm, result in pair.items():
+            assert result["reads"] == reads[arm]
+            assert set(result["times"]) == set(MODES)
+            for rows in result["times"].values():
+                assert len(rows) == N and all(
+                    len(r) == 2 and all(type(t) is int and t > 0 for t in r) for r in rows
+                )
+    for mode in (*MODES, "conflict"):
+        assert reads["A"][mode] == 9
+        assert reads["B"][mode] == reads["A"][mode] + int(mode != "conflict")
+    stats = {}
+    for mode in MODES:
+        stats[mode] = {}
+        for col, label in enumerate(("cpu", "elapsed")):
+            blocks = {arm: [[t[col] for t in p[arm]["times"][mode]] for p in pairs] for arm in "AB"}
+            by_arm = {
+                arm: summary([x for block in group for x in block]) for arm, group in blocks.items()
+            }
+            p95 = {arm: [summary(b)["p95_ns"] for b in group] for arm, group in blocks.items()}
+            stats[mode][label] = {**by_arm, "p95_delta": p95_delta(p95["A"], p95["B"])}
+    return {
+        "reads": reads,
+        "modes": stats,
+        "elapsed_over_threshold": [
+            m for m in MODES if stats[m]["elapsed"]["p95_delta"]["over_threshold"]
+        ],
+    }
+
+
+def check_root(root, head):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+    assert git("rev-parse", "HEAD") == head and not git("status", "--porcelain")
+
+
+def run(a, b, head, cpu):
+    roots = {"A": a.resolve(), "B": b.resolve()}
+    heads = {"A": BASE, "B": head}
+    assert head != BASE and cpu in (4, 9)
+    os.sched_setaffinity(0, {cpu})
+    raw = {"manifest": manifest(), "cpu": cpu, "heads": heads, "pairs": [], "machine": machine()}
+    assert raw["manifest"] == json.loads(SCRIPT.with_name("overhead-inputs.json").read_bytes())
+    for order in ORDER:
+        pair = {}
+        for arm in order:
+            root = roots[arm]
+            check_root(root, heads[arm])
+            with TemporaryDirectory() as tmp:
+                env = {
+                    "HOME": tmp,
+                    "TMPDIR": tmp,
+                    "XDG_CONFIG_HOME": tmp,
+                    "MORGAN_DATA_DIR": tmp,
+                    "PYTHONPATH": str(root),
+                    "PYTHONHASHSEED": "0",
+                    "PYTHONNOUSERSITE": "1",
+                    "OMP_NUM_THREADS": "1",
+                    "MKL_NUM_THREADS": "1",
+                    "OPENBLAS_NUM_THREADS": "1",
+                }
+                payload = subprocess.check_output(
+                    [sys.executable, "-B", "-P", str(SCRIPT), "_worker", str(cpu)],
+                    cwd=root,
+                    env=env,
+                )
+                record = json.loads(payload)
+                assert record["manifest"] == raw["manifest"] and record["machine"] == raw["machine"]
+                pair[arm] = record["result"]
+        raw["pairs"].append(pair)
+    for arm, root in roots.items():
+        check_root(root, heads[arm])
+    return {"raw": raw, "score": score(raw)}
+
+
+def main():
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    match sys.argv[1:]:
+        case ["--manifest"]:
+            return manifest()
+        case ["run", a, b, head, cpu]:
+            return run(Path(a), Path(b), head, int(cpu))
+        case ["_worker", cpu]:
+            assert os.sched_getaffinity(0) == {int(cpu)} and os.environ["PYTHONHASHSEED"] == "0"
+            import logging
+
+            import structlog
+
+            from morgan_brain.app import chat
+            from morgan_brain.memory import module
+
+            structlog.configure(
+                wrapper_class=structlog.make_filtering_bound_logger(logging.WARNING)
+            )
+            for mod in (chat, module):
+                assert Path(mod.__file__).resolve().is_relative_to(Path.cwd())
+            return {"manifest": manifest(), "machine": machine(), "result": asyncio.run(worker())}
+        case ["score", path]:
+            saved = json.loads(Path(path).read_bytes())
+            verified = score(saved["raw"])
+            assert verified == saved["score"]
+            return verified
+        case _:
+            raise SystemExit("--manifest | run A_ROOT B_ROOT B_SHA CPU | score RECEIPT")
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(), allow_nan=False, separators=(",", ":")))
