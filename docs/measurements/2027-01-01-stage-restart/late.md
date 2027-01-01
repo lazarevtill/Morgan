@@ -65,6 +65,22 @@ sha256sum "$OUT"
 Require successful exits and byte-identical receipts with `cmp "$A_OUT" "$C_OUT"`.
 Keep the original lifecycle controls as separate gates.
 
+## Baseline integrity stop
+
+Storage reviewers should retain the initial rejection on A. The original driver
+`ea0feaa9` stopped at the post-run integrity assertion. Diagnostic revision `eed9f009`
+repeated the failure twice on third-batch append from a second connection. The staging
+connection reported `malformed inverted index for FTS5 table main.fts_memories`. The
+writer and a fresh reader returned `ok`. These observations do not identify a cause.
+
+To isolate this failure on A only, append `--diagnose` to the Python command. This
+separate diagnostic always exits unsuccessfully. It uses the same third-batch append
+schedule, collects the first integrity result, repeats it, then checks scoped source
+evidence, gate initialization and keyword-only recall. Inspect the staging connection,
+writer, fresh reader and a connection reopened after all three close. Compare a second
+setup where only the initial source and index verification moves to its own reader.
+No later result or different connection can replace the original integrity gate.
+
 [base]: https://github.com/lazarevtill/Morgan/tree/83579f02bea8a92e231df99f4bde61dfb7363764
 [helper]: ../2027-01-01-stage-cost/sequence.py.txt
 [protocol]: ../2027-01-01-stage-cost/protocol.md

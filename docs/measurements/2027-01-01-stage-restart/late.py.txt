@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import runpy
+import sys
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
@@ -12,13 +13,14 @@ from tempfile import TemporaryDirectory
 from structlog.testing import capture_logs
 
 import morgan_brain
-from morgan_brain.composition import build_memory_module
+from morgan_brain.composition import bind_evidence_gate, build_memory_module
 from morgan_brain.memory import snapshot
 from morgan_brain.memory.embedder import FakeEmbedder
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.reembed import reembed
 from morgan_brain.memory.store import erasure
 from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import MemoryQuery
 
 HELPER = Path(__file__).resolve().parents[1] / "2027-01-01-stage-cost" / "sequence.py.txt"
 if sha256(HELPER.read_bytes()).hexdigest() != (
@@ -86,7 +88,63 @@ class IdleTrace:
         }
 
 
-async def exercise(path, kind, batch, same):
+async def observe(conn, live, indexed, generation):
+    """Separate diagnostic only. Keep the initial assertion failure visible."""
+
+    def check():
+        return [r[0] for r in conn.execute("PRAGMA integrity_check")]
+
+    result = {"initial": check(), "again": check()}
+    before = conn.total_changes
+    result["counts"] = [
+        list(row)
+        for row in conn.execute(
+            "SELECT project,count(*) FROM memories GROUP BY project ORDER BY project"
+        )
+    ]
+    result["vectors"] = conn.execute("SELECT count(*) FROM vec_items").fetchone()[0]
+    reader = bind_evidence_gate(conn)
+    owners = [("u", "drop"), ("u", "stay"), ("unrelated", "stay")]
+    for owner, project in owners:
+        ids = list(live)
+        found = []
+        for start in range(0, len(ids), 32):
+            group = ids[start : start + 32]
+            got = await reader.evidence(
+                user_id=owner, project=project, evidence_ids=group, effective_at=clock()
+            )
+            found.extend(m.id for m in got.records)
+            assert all(m.content == live[m.id].content for m in got.records)
+        assert found == [k for k, m in live.items() if (m.user_id, m.project) == (owner, project)]
+        result[f"evidence_{owner}_{project}"] = len(found)
+    result["after_evidence"] = check()
+    gate = MemoryGate(build_memory_module(conn, embedder=None, dim=DIM, clock=clock))
+    result["after_open"] = check()
+    with capture_logs():
+        for owner, project in owners:
+            for term in ("rain", "b16"):
+                reply = await gate.recall(
+                    MemoryQuery(
+                        user_id=owner, project=project, text=term, top_k=100, keyword_only=True
+                    )
+                )
+                hits = sorted(m.id for m in reply.memories)
+                assert hits == sorted(
+                    k
+                    for k, m in live.items()
+                    if (m.user_id, m.project) == (owner, project) and term in m.content
+                )
+                result[f"keyword_{owner}_{project}_{term}"] = len(hits)
+                if "after_one" not in result:
+                    result["after_one"] = check()
+    result["after_all"] = check()
+    result["total_changes_delta"] = conn.total_changes - before
+    if result["after_all"] == ["ok"]:
+        result["state"] = await inspect(conn, live, indexed, generation)
+    return result
+
+
+async def exercise(path, kind, batch, same, *, diagnostic=None):
     live, calls = {}, []
     idle = kind == "noop"
     reset = kind not in ("noop", "append")
@@ -110,7 +168,11 @@ async def exercise(path, kind, batch, same):
         with capture_logs():
             await reembed(first, FakeEmbedder(DIM), SETTINGS, everything=True, clock=clock)
         initial = erasure.read_generation(first)
-        await inspect(first, live, OLD, initial)
+        if diagnostic == "external":
+            with closing(open_db(str(path))) as setup:
+                await inspect(setup, live, OLD, initial)
+        else:
+            await inspect(first, live, OLD, initial)
 
         async def interrupt():
             prev = first.total_changes
@@ -171,16 +233,26 @@ async def exercise(path, kind, batch, same):
         assert (calls, progress) == expected(kind, batch)
         generation = initial + int(reset) + int(outcome == "ok")
         indexed = list(live) if outcome == "ok" else []
-        try:
-            state = await inspect(first, live, indexed, generation)
-        except AssertionError as exc:
-            with closing(open_db(str(path))) as reader:
-                details = [
-                    [r[0] for r in conn.execute("PRAGMA integrity_check").fetchmany(3)]
-                    for conn in (first, other, reader)
-                ]
-            raise AssertionError(kind, batch, same, details) from exc
+        if diagnostic:
+            with closing(open_db(str(path))) as fresh:
+                observations = {
+                    label: await observe(conn, live, indexed, generation)
+                    for label, conn in (("stage", first), ("writer", other), ("fresh", fresh))
+                }
+        else:
+            try:
+                state = await inspect(first, live, indexed, generation)
+            except AssertionError as exc:
+                with closing(open_db(str(path))) as reader:
+                    details = [
+                        [r[0] for r in conn.execute("PRAGMA integrity_check").fetchmany(3)]
+                        for conn in (first, other, reader)
+                    ]
+                raise AssertionError(kind, batch, same, details) from exc
     with closing(open_db(str(path))) as conn:
+        if diagnostic:
+            observations["reopened"] = await observe(conn, live, indexed, generation)
+            return observations
         assert await inspect(conn, live, indexed, generation) == state
     return {
         "calls": calls,
@@ -198,6 +270,15 @@ if __name__ == "__main__":
     assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
     assert len(os.sched_getaffinity(0)) == 1
     report = {}
+    if sys.argv[1:] == ["--diagnose"]:
+        for mode in ("original", "external"):
+            with TemporaryDirectory() as folder:
+                report[mode] = asyncio.run(
+                    exercise(Path(folder) / "fixture.db", "append", 3, False, diagnostic=mode)
+                )
+        print(json.dumps({"diagnostic_only": report}, sort_keys=True, separators=(",", ":")))
+        raise SystemExit(1)
+    assert not sys.argv[1:]
     for kind, batch in (
         ("noop", 0),
         ("reset", 2),
