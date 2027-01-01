@@ -80,8 +80,8 @@ def manifest():
 
 
 def stack(conn, embedder):
-    history = SessionHistoryStore(conn, clock=lambda: NOW)
     gate = MemoryGate(build_memory_module(conn, embedder=embedder, dim=4, clock=lambda: NOW))
+    history = SessionHistoryStore(conn, clock=lambda: NOW)
     return gate, history
 
 
