@@ -310,10 +310,13 @@ def _preview_conversation(conversation: dict[str, Any], counts: _PreviewCounts) 
 
 def preview_chatgpt(path: Path) -> dict[str, Any]:
     """Count potential fresh imports without consulting any database or model."""
+    # A single read can reserve the full preview limit even for a tiny export.
+    raw = bytearray()
     with path.open("rb") as source:
-        raw = source.read(MAX_PREVIEW_BYTES + 1)
-    if len(raw) > MAX_PREVIEW_BYTES:
-        raise ValueError("Export exceeds the preview size limit")
+        while block := source.read(min(64 * 1024, MAX_PREVIEW_BYTES + 1 - len(raw))):
+            raw.extend(block)
+            if len(raw) > MAX_PREVIEW_BYTES:
+                raise ValueError("Export exceeds the preview size limit")
     counts = {ARCHIVE_PROJECT: _PreviewCounts(), HOLDOUT_PROJECT: _PreviewCounts()}
     for conversation in _read_export(raw.decode("utf-8")):
         identity = str(conversation.get("conversation_id") or conversation.get("id"))
