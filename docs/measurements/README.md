@@ -51,11 +51,11 @@ make those private artifacts available to a fresh clone.
 | [December retrieval quality](2026-12-retrieval-quality.md) | Four embedding models, the query instruction, rejected ranking changes and consolidation with a live chat model, on the bundled probes and public English and Russian questions. |
 | [September closing checks](2026-09-phase0-closing.md) | Migration, recovery, provider and configuration acceptance against that baseline. |
 | [Fact recall allocations](2026-12-31-fact-projection/README.md) | Deferring full fact records cut peak traced Python allocations by 45.81% on a replicated synthetic workload. |
+| [Fact recall word comparisons](2027-01-01-fact-word-cost/README.md) | A dense prefix exposed a regression. Stopping after all query terms matched saved 49.80% and 50.20% on a second set of public questions. |
 | [Exact reads of facts with shared supports](2026-12-31-shared-support/README.md) | The 33.63% development saving did not repeat on smaller groups. An independent mixed control also failed. |
 | [Process memory during fact recall](2026-12-31-process-footprint/README.md) | Peak resident memory fell 8.37% at 1,024 facts per project. No practical saving at 16 or 128 facts met the threshold. |
 | [Temporal row lifetime](2026-12-31-temporal-rows/README.md) | Cursor iteration saved 11.64% of traced peak allocation and raised p95 latency 25.10%. Rejected on the mixed workload. |
 | [Temporal candidate filter](temporal-read-candidate-filter.md) | Bounded SQL candidate filtering with exact Python interval checks. |
-| [Fact recall word comparisons](2027-01-01-fact-word-cost/README.md) | A dense prefix exposed a regression. Stopping after all query terms matched saved 49.80% and 50.20% on a second set of public questions. |
 | [Historical sleep critic comparison](2026-12-sleep-critic.md) | Synthetic paired reviewer had incomplete usable decisions; mandatory gate not adopted, old runtime not in main. |
 | [Consolidation resource accounting](consolidation-basis-resource-v1.md) | Synthetic preparation timings and Python allocation measurements. |
 | [Equal-budget evaluation](equal-budget-2026-10-01.md) | Frozen reader comparison; no broad answer-quality superiority established. Raw run material was retained locally. |
