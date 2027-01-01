@@ -36,16 +36,20 @@ frequency of mixed offsets in use. The second CPU repeated the cases on the same
 Maintainers can compare the supplemental [baseline](e2-guard-base.json) and
 [candidate](e2-guard-candidate.json) for CPU 9. The fixture injected historical metadata
 and used 219 facts per insertion order, forward and reverse. Across both orders, incorrect
-pages fell from 52/72 to zero, including ten misses at limit one. The manifest identifies
-the separate guard script by hash. The replay below covers the two frozen splits only.
+pages fell from 52/72 to zero, including ten misses at limit one. The
+[supplemental runner](../../../tests/benchmarks/facts_order_guard.py) generates the 219 rows,
+sets the stored offsets and compares against integer microseconds. It checks the database
+bytes before and after the reads. It uses temporary settings and clears inherited Morgan
+overrides. The [original manifest][original] recorded the scratch script. The published
+runner adds isolation and a row count check. Both archived output hashes are unchanged.
 
 Both revisions lost a timezone offset consisting solely of a fraction of a second during
 parsing, before comparison. The sort cannot recover that precision. This limitation concerns
 the offset itself. The frozen histories include recording instants one microsecond apart.
 
-## Replay both splits
+## Replay both splits and the supplemental checks
 
-Engineers can verify all eight hashes from the repository root on Linux with CPUs 4 and 9.
+Engineers can verify all ten output hashes from the repository root on Linux with CPUs 4 and 9.
 Use the [development environment](../../../CONTRIBUTING.md) with Python 3.12.3, SQLite
 3.45.1, MCP 1.30.0 and sqlite-vec 0.1.9 as on Ubuntu WSL2. Assertions must remain enabled.
 The [runner](../../../tests/benchmarks/facts_order.py) uses no models. Independent runs
@@ -61,25 +65,37 @@ git show "$rev:tests/benchmarks/facts_order.py" > "$runner"
 echo "09af841d8170f6727242b9fef6906f69f72719d342900a24dd674b1e6f7a5ce0  $runner" | sha256sum -c -
 git worktree add --detach "$work/main" cc91292269b1dabc168dab2a748d94d210746565
 git worktree add --detach "$work/candidate" 5e19cdef2bec986dfd2cc4ce6c85f59dff4a560b
+verify() {
+  digest=$(python -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' \
+    "$1" < "$record/sha256.json")
+  echo "$digest  $2" | sha256sum -c -
+}
+replay() {
+  local arm=$1 cpu=$2 name=$3 run=$work/$3.env
+  shift 3
+  mkdir -p "$run"/{home,config,data,tmp}
+  (
+    cd "$work/$arm"
+    env -i PATH="$PATH" HOME="$run/home" XDG_CONFIG_HOME="$run/config" \
+      MORGAN_DATA_DIR="$run/data" TMPDIR="$run/tmp" PYTHONPATH="$PWD" \
+      timeout 120 taskset -c "$cpu" python -B "$@"
+  ) > "$work/$name"
+  verify "$name" "$work/$name"
+}
 for split in dev holdout; do
   for cpu in 4 9; do
     for arm in main candidate; do
-      name=e2-$split$cpu-$arm.json
-      run=$work/$name.env
-      mkdir -p "$run"/{home,config,data,tmp}
-      (
-        cd "$work/$arm"
-        env -i PATH="$PATH" HOME="$run/home" XDG_CONFIG_HOME="$run/config" \
-          MORGAN_DATA_DIR="$run/data" TMPDIR="$run/tmp" PYTHONPATH="$PWD" \
-          timeout 120 taskset -c "$cpu" python -B "$runner" "--$split"
-      ) > "$work/$name"
-      digest=$(python -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' \
-        "$name" < "$record/sha256.json")
-      echo "$digest  $work/$name" | sha256sum -c -
+      replay "$arm" "$cpu" "e2-$split$cpu-$arm.json" "$runner" "--$split"
     done
   done
 done
+guard=$PWD/tests/benchmarks/facts_order_guard.py
+verify facts_order_guard.py "$guard"
+replay main 9 e2-guard-base.json "$guard"
+replay candidate 9 e2-guard-candidate.json "$guard" --ordered
 git worktree remove "$work/main"
 git worktree remove "$work/candidate"
 echo "$work"
 ```
+
+[original]: https://github.com/lazarevtill/Morgan/blob/7247e40f41ec9beb3d19986e426deef99b7e3508/docs/measurements/2026-12-31-facts-order/sha256.json
