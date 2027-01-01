@@ -21,6 +21,7 @@ make those private artifacts available to a fresh clone.
 
 | Record | Scope and result |
 | --- | --- |
+| [Grouping handbook citations on Doc2Dial](2027-01-01-doc2dial/README.md) | Promoting the first heading recovered six more multi-chunk replies and lost 24 single-chunk replies. Only 21 groups qualified in 1,949 development cases. |
 | [Recall cost and explicit revision controls](2026-12-31-recall-cost/README.md) | Independent replication and rejection decisions for scoped eligibility. Explicit edges tied simple parent exclusion on a synthetic control. |
 | [Which recall work can be reused?](2027-01-01-recall-attribution/README.md) | Three synthetic comparisons. Bounded reuse saved over 20% overall but slowed misses by over 11% on both CPUs. Includes the [decision log](2027-01-01-recall-attribution/wave.md). |
 | [Git handbook retrieval comparison](2026-12-team-handbook-retrieval.md) | Synthetic BM25 and hybrid comparison with two pinned local models; includes per-query misses and false returns. |

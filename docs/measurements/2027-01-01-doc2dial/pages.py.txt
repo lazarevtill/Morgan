@@ -1,0 +1,217 @@
+"""Build Doc2Dial citation fixtures. Run pages.py.txt --manifest ZIP without scoring."""
+
+import argparse
+import json
+from collections import Counter
+from hashlib import sha256
+from html.parser import HTMLParser
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
+
+from morgan_brain import team_handbook as book
+
+COMMIT = "30fa02bacefca711cc4503f118cc50365225e9b9"
+ARCHIVE = "94499fa5259f69018d2458cb948552e7a05f424711a95a562bb9e816a515dc23"
+FILES = {
+    "doc": "547ed8ee5bfd7babdadfb6246b1b3fc5fa107a4abdef972bc63c9b717000f56f",
+    "dial_validation": "9b4118e345af47451c84e8e27c1dba2844fcaafeacb059380b4ac8fbb9b62a16",
+}
+SOURCE = book.HandbookSource(name="doc2dial", checkout="", commit=COMMIT, files=["page.md"])
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def load(archive):
+    with archive.open("rb") as stream:
+        raw = stream.read(6_221_970 + 1)
+    require(sha256(raw).hexdigest() == ARCHIVE, "unexpected Doc2Dial version")
+    with ZipFile(BytesIO(raw)) as bundle:
+
+        def read(key):
+            data = bundle.read(f"doc2dial_{key}.json")
+            require(sha256(data).hexdigest() == FILES[key], "member hash mismatch")
+            return json.loads(data)
+
+        docs = read("doc")["doc_data"]
+        turns = read("dial_validation")["dial_data"]
+    return {
+        (domain, key): (docs[domain][key], chats)
+        for domain, group in turns.items()
+        for key, chats in group.items()
+    }
+
+
+def normalized(text):
+    return " ".join(text.casefold().split())
+
+
+def groups(data):
+    """Join titles or bodies transitively, using the least page key as representative."""
+    parent = {key: key for key in data}
+    seen = {}
+
+    def root(key):
+        while key != parent[key]:
+            key = parent[key]
+        return key
+
+    for key, (page, _) in data.items():
+        for field in ("title", "doc_text"):
+            name = normalized(page[field])
+            if name:
+                other = seen.setdefault((field, name), key)
+                a, b = sorted((root(key), root(other)))
+                parent[b] = a
+    for key in data:
+        domain, name = root(key)
+        group = sha256(f"40129\0{domain}\0{name}".encode()).hexdigest()
+        yield group, key
+
+
+class Headings(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.names = []
+        self.tag = None
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            self.tag = tag
+            self.parts = []
+
+    def handle_data(self, data):
+        if self.tag:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == self.tag:
+            name = normalized("".join(self.parts))
+            if name:
+                self.names.append((name, int(tag[1])))
+            self.tag = None
+
+
+def format_page(text, html):
+    """Build chunks and source offsets before reading any labels."""
+    parser = Headings()
+    parser.feed(html)
+    parser.close()
+    headings = Counter(name for name, _ in parser.names)
+    levels = dict(parser.names)
+    original = text.split("\n")
+    counts = Counter(map(normalized, original))
+    lines, offsets, titles = [], [], []
+    offset = 0
+    for line in original:
+        name = normalized(line)
+        if headings[name] == counts[name] == 1:
+            marked = "#" * levels[name] + " " + line
+            titles.append(book.TITLE.fullmatch(marked)[1])
+            lines.append(marked)
+            offsets.append((offset, offset + len(line)))
+        else:
+            for i in range(0, len(line) or 1, book.CHUNK_CHARS):
+                piece = line[i : i + book.CHUNK_CHARS]
+                lines.append(piece)
+                offsets.append((offset + i, offset + i + len(piece)))
+        offset += len(line) + 1
+
+    markdown = "\n".join(lines)
+    require(0 < len(markdown.encode()) <= book.MAX_FILE, "file limit")
+    chunks = tuple(book._chunks(SOURCE, "page.md", markdown))
+    require(0 < len(chunks) <= book.MAX_CHUNKS, "chunk limit")
+    owners = [-1] * len(text)
+    for index, chunk in enumerate(chunks):
+        first, last = chunk.first_line - 1, chunk.last_line
+        require(chunk.text == "\n".join(lines[first:last]), "source line mismatch")
+        payload = json.dumps([chunk.payload()], ensure_ascii=False, separators=(",", ":"))
+        require(len(payload.encode()) <= 3600, "single chunk exceeds evidence budget")
+        for start, end in offsets[first:last]:
+            owners[start:end] = [index] * (end - start)
+    displayed = Counter(title[:160] for title in titles if title)
+    stats = {
+        "pages": 1,
+        "headings": len(parser.names),
+        "promoted": len(titles),
+        "clipped": sum(len(title) > 160 for title in titles),
+        "repeated": sum(n > 1 for n in displayed.values()),
+        "chunks": len(chunks),
+    }
+    return chunks, owners, stats
+
+
+def requirement(text, span, owners):
+    start, end = span["start_sp"], span["end_sp"]
+    require(0 <= start < end <= len(text) and text[start:end] == span["text_sp"], "span mismatch")
+    indices = frozenset(owners[i] for i in range(start, end) if not text[i].isspace())
+    return frozenset() if -1 in indices else indices
+
+
+def pages(archive: Path, split: str):
+    data = load(archive)
+    bit = ("dev", "confirm").index(split)
+    for group, key in sorted(groups(data)):
+        if int(group[-1], 16) % 2 != bit:
+            continue
+        page, chats = data[key]
+        require((page["domain"], page["doc_id"]) == key, "source mismatch")
+        text = page["doc_text"]
+        chunks, owners, stats = format_page(text, page["doc_html_raw"])
+        stats.update(dialogues=len(chats), omitted=0, unmappable=0, requirements=0)
+        questions = []
+        for chat in chats:
+            require((chat["domain"], chat["doc_id"]) == key, "dialogue mismatch")
+            turns = chat["turns"]
+            for i, turn in enumerate(turns):
+                if turn["role"] != "agent":
+                    continue
+                if not i or turns[i - 1]["role"] != "user":
+                    stats["omitted"] += 1
+                    continue
+                query = turns[i - 1]["utterance"]
+                refs = dict.fromkeys(ref["sp_id"] for ref in turn["references"])
+                require(query.strip() and refs, "empty query or missing labels")
+                needs = [requirement(text, page["spans"][ref], owners) for ref in refs]
+                stats["requirements"] += len(needs)
+                stats["unmappable"] += needs.count(frozenset())
+                questions.append((query, needs))
+        stats["questions"] = len(questions)
+        yield group, chunks, questions, stats
+
+
+def manifest(archive):
+    result, total = {}, Counter()
+    for split in ("dev", "confirm"):
+        digest = sha256()
+        seen = set()
+        counts = Counter()
+        for group, chunks, questions, stats in pages(archive, split):
+            seen.add(group)
+            counts.update(stats)
+            labels = [[query, list(map(sorted, needs))] for query, needs in questions]
+            row = [group, [chunk.payload() for chunk in chunks], labels]
+            digest.update(json.dumps(row, sort_keys=True, ensure_ascii=False).encode() + b"\n")
+        total.update(counts)
+        result[split] = {**counts, "groups": len(seen), "sha256": digest.hexdigest()}
+    expected = {
+        "pages": 273,
+        "dialogues": 661,
+        "omitted": 284,
+        "questions": 3972,
+        "requirements": 6581,
+        "headings": 2237,
+        "promoted": 2086,
+    }
+    require(all(total[k] == v for k, v in expected.items()), "fixture count drift")
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=Path)
+    print(json.dumps(manifest(parser.parse_args().manifest), sort_keys=True))
