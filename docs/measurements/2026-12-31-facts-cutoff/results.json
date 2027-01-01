@@ -1,0 +1,231 @@
+{
+  "baseline": "cc91292269b1dabc168dab2a748d94d210746565",
+  "candidate": "8a20a28ea191e878a44f88b2a17374a562896d1a",
+  "command": "PYTHONPATH=$PWD python -B \"$record/../../../tests/benchmarks/facts_cutoff.py\"",
+  "cwd": "Each clean Linux checkout using the published replay and isolated settings.",
+  "interpretation": "Correct counts compare unordered IDs for each insertion order. A matching baseline set alone does not establish support for a cutoff.",
+  "results": {
+    "baseline": {
+      "cli": {
+        "explicit": {
+          "correct_ids": 0,
+          "current_facts_calls": 0,
+          "iso_echoes": 0,
+          "rejected": 16,
+          "requests": 16,
+          "sqlite_opens": 0
+        },
+        "implicit": {
+          "current_facts_calls": 2,
+          "matching_baseline_payloads": 2,
+          "rejected": 0,
+          "requests": 2,
+          "sqlite_opens": 2
+        },
+        "invalid": {
+          "current_facts_calls": 0,
+          "rejected": 6,
+          "requests": 6,
+          "sqlite_opens": 0,
+          "timezone_errors": 0
+        }
+      },
+      "cli_help": false,
+      "echo_log_sha256": "7d06ddcef3a08931e15901735c38a26c25445f8afceb9b558ba0c1c43021a105",
+      "log_sha256": "70eb7909620cac5c07a126a43c1773a7f43e11fd86522b0a2a0b08ce8a68f560",
+      "mcp": {
+        "explicit": {
+          "correct_ids": 4,
+          "current_facts_calls": 16,
+          "iso_echoes": 0,
+          "rejected": 0,
+          "requests": 16,
+          "sqlite_opens": 16
+        },
+        "implicit": {
+          "current_facts_calls": 2,
+          "matching_baseline_payloads": 2,
+          "rejected": 0,
+          "requests": 2,
+          "sqlite_opens": 2
+        },
+        "invalid": {
+          "current_facts_calls": 6,
+          "rejected": 0,
+          "requests": 6,
+          "sqlite_opens": 6,
+          "timezone_errors": 0
+        }
+      },
+      "mcp_schema": false,
+      "warnings": 0
+    },
+    "preliminary": {
+      "cli": {
+        "explicit": {
+          "correct_ids": 16,
+          "current_facts_calls": 16,
+          "iso_echoes": 16,
+          "rejected": 0,
+          "requests": 16,
+          "sqlite_opens": 16
+        },
+        "implicit": {
+          "current_facts_calls": 2,
+          "matching_baseline_payloads": 2,
+          "rejected": 0,
+          "requests": 2,
+          "sqlite_opens": 2
+        },
+        "invalid": {
+          "current_facts_calls": 0,
+          "rejected": 6,
+          "requests": 6,
+          "sqlite_opens": 0,
+          "timezone_errors": 6
+        }
+      },
+      "cli_help": true,
+      "echo_log_sha256": "42db02f0f609577b056db7f456d571a8b60e8bb044fc0705c835e6a183634dc9",
+      "log_sha256": "1736d9435848516214d809f09c838481077e7823ae50cf6a842da1bc5a06984b",
+      "mcp": {
+        "explicit": {
+          "correct_ids": 16,
+          "current_facts_calls": 16,
+          "iso_echoes": 16,
+          "rejected": 0,
+          "requests": 16,
+          "sqlite_opens": 16
+        },
+        "implicit": {
+          "current_facts_calls": 2,
+          "matching_baseline_payloads": 2,
+          "rejected": 0,
+          "requests": 2,
+          "sqlite_opens": 2
+        },
+        "invalid": {
+          "current_facts_calls": 0,
+          "rejected": 6,
+          "requests": 6,
+          "sqlite_opens": 0,
+          "timezone_errors": 6
+        }
+      },
+      "mcp_schema": true,
+      "warnings": 0
+    },
+    "candidate": {
+      "cli": {
+        "explicit": {
+          "correct_ids": 16,
+          "current_facts_calls": 16,
+          "iso_echoes": 16,
+          "rejected": 0,
+          "requests": 16,
+          "sqlite_opens": 16
+        },
+        "implicit": {
+          "current_facts_calls": 2,
+          "matching_baseline_payloads": 2,
+          "rejected": 0,
+          "requests": 2,
+          "sqlite_opens": 2
+        },
+        "invalid": {
+          "current_facts_calls": 0,
+          "rejected": 6,
+          "requests": 6,
+          "sqlite_opens": 0,
+          "timezone_errors": 6
+        }
+      },
+      "cli_help": true,
+      "echo_log_sha256": "42db02f0f609577b056db7f456d571a8b60e8bb044fc0705c835e6a183634dc9",
+      "log_sha256": "1736d9435848516214d809f09c838481077e7823ae50cf6a842da1bc5a06984b",
+      "mcp": {
+        "explicit": {
+          "correct_ids": 16,
+          "current_facts_calls": 16,
+          "iso_echoes": 16,
+          "rejected": 0,
+          "requests": 16,
+          "sqlite_opens": 16
+        },
+        "implicit": {
+          "current_facts_calls": 2,
+          "matching_baseline_payloads": 2,
+          "rejected": 0,
+          "requests": 2,
+          "sqlite_opens": 2
+        },
+        "invalid": {
+          "current_facts_calls": 0,
+          "rejected": 6,
+          "requests": 6,
+          "sqlite_opens": 0,
+          "timezone_errors": 6
+        }
+      },
+      "mcp_schema": true,
+      "warnings": 0
+    }
+  },
+  "supplement": "A second pass observed the frozen verifier output at each print via runpy. It checked ISO echoes, Python and response warnings, and implicit payload digests.",
+  "verifier_sha256": "d4465cbc70dd4b67e9c59b87d0a1a7ecfb0b644c65675e9e3f62697a87402e89",
+  "review": {
+    "baseline": {
+      "scenarios": 7,
+      "implicit_sha": "f8b5935be9d77ac9e30d64fc6d5ed4feeaa6f229fe955f332949de696c037035",
+      "invalid": 2,
+      "calls": {
+        "opens": 22,
+        "gate": 22,
+        "store": 22
+      },
+      "python": "3.12.3",
+      "mcp": "1.30.0",
+      "sqlite": "3.45.1"
+    },
+    "candidate": {
+      "scenarios": 70,
+      "implicit_sha": "f8b5935be9d77ac9e30d64fc6d5ed4feeaa6f229fe955f332949de696c037035",
+      "invalid": 12,
+      "calls": {
+        "opens": 211,
+        "gate": 211,
+        "store": 211
+      },
+      "python": "3.12.3",
+      "mcp": "1.30.0",
+      "sqlite": "3.45.1"
+    },
+    "candidate_read_revision": "78e2a3b58520bb48e591ca6c76014a2dc04b178c",
+    "baseline_read_revision": "cc91292269b1dabc168dab2a748d94d210746565"
+  },
+  "preliminary": "78e2a3b58520bb48e591ca6c76014a2dc04b178c",
+  "fixed_mcp_contract": {
+    "description_ceiling": 1300,
+    "description_chars": 581,
+    "effective_at": true,
+    "returned_and_remaining_by_limit": {
+      "0": "error",
+      "1": [
+        1,
+        200
+      ],
+      "200": [
+        200,
+        1
+      ],
+      "201": "error",
+      "default": [
+        50,
+        151
+      ]
+    },
+    "starts_with_use": true,
+    "untrusted": true
+  },
+  "original_receipt_sha256": "1acc028a698be8e2716f68669a51a83b952bc931a066e2cfb49276b235bd8e7b"
+}
