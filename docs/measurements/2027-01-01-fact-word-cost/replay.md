@@ -5,6 +5,8 @@ containing this report. They rebuild the exact package and test trees, including
 rejected alternative. Each reconstructed commit has a new ID. The drivers verify clean
 detached commits and record code hashes. [The protocol](protocol.md) defines the gates.
 
+The driver and patch snapshot is pinned at
+`d2ece280a77ab004e94837b4218c1e509a740e14`.
 Use a disposable Linux environment with the project's development dependencies, CPython
 3.12.3, SQLite 3.45.1, sqlite-vec 0.1.9, git, curl, taskset and CPUs 4 and 9 available.
 The collision driver checks both CPU numbers. Keep Python assertions enabled. Use an
@@ -23,12 +25,16 @@ set -euo pipefail
 umask 077
 repo=$PWD
 record=docs/measurements/2027-01-01-fact-word-cost
-record_dir=$PWD/$record
-report=$(git rev-parse HEAD)
+report=d2ece280a77ab004e94837b4218c1e509a740e14
+if ! git cat-file -e "$report^{commit}" 2>/dev/null; then
+  git fetch --no-tags origin "$report"
+fi
 base=9226100f5596468749b3f58f12690eca59c704ae
 FQ=293e628ef0098fc8b543db82da235e46e9cbaa29
 work=$(mktemp -d)
 echo "$work"
+git archive "$report" "$record" | tar -x -C "$work"
+record_dir="$work/$record"
 test "$(git rev-parse "$base:morgan_brain")" = 5748509d27dc91e2bedda633afb2a0568148e0f2
 test "$(git rev-parse "$base:tests")" = 906d30d38b474abbfa924c1fa1a5cb43784f1267
 for arm in A C B D; do
@@ -209,10 +215,28 @@ function collision() {
   python -B "$driver" --compare "$arm-collisions-4.json" "$arm-collisions-9.json" \
     | tee "$arm-verdict.json"
 }
+```
+
+### Replay the original decision
+
+Investigators repeating the full historical sequence should run this block before
+the revised experiment. If the original selection or veto differs on another system,
+record that result. Stop the historical replay there.
+
+```bash
 panel original C dev --dev public.json
 panel original C holdout --holdout C-dev-4.json C-dev-9.json
 collision original C
 python -B -c 'import json; assert not json.load(open("C-verdict.json"))["passed"]'
+```
+
+### Reproduce D independently
+
+Engineers testing only the proposed scorer should use a fresh directory and run the
+setup, checks and function definitions above. Omit the three C measurements. Start here
+with D's collision screen. This also continues a successful full historical replay.
+
+```bash
 collision early D
 python -B -c 'import json; assert json.load(open("D-verdict.json"))["passed"]'
 panel early D dev --dev public.json
