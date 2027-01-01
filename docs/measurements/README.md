@@ -37,6 +37,7 @@ make those private artifacts available to a fresh clone.
 | [Short-list fusion and input depth](2026-12-31-shallow-fusion/README.md) | Neither a smaller RRF constant on 1,252 Russian topics nor deeper lists on 960 Indonesian topics beat the strongest matched alternative by the required margin. |
 | [Authenticated handbook requests](2026-12-31-handbook-requests/README.md) | The paired time saving of 18.15% missed the service gate. Morgan and SQLite both recovered 37 of 40 labelled sources at eight slots. |
 | [Why handbook postings stayed experimental](2026-12-31-handbook-postings/README.md) | The fastest index doubled retained memory on distinct terms. A compact alternative saved 14.39% and 15.64% against a 20% target. |
+| [Loading pinned handbooks](2027-01-01-handbook-load/README.md) | Grouping Git listings cut startup and reload times by 45.59–46.38% with 256 synthetic files. Includes the rejected first attempt and both control sizes. |
 | [Recency preference](2026-12-23-recency-preference.md) | Two bounded recency rules on the frozen probes and 72 conversations with two local models; not adopted. |
 | [Team notes on LongMemEval-S](2026-12-22-team-notes-longmemeval.md) | 470 English questions through the note store: keywords alone against three local embedding models, and which survive a restart. |
 | [Keyword evidence on LongMemEval-S](2026-12-24-longmemeval-retrieval.md) | All 500 English questions through the handbook's keyword ranker, and 60 through the note store; finds evidence, does not judge answers. |

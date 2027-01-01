@@ -1,0 +1,33 @@
+{
+  "guard_sha256": "811a8e38106db5fb25e11b591d7ddb485cbdd0d40bf63a19f4eaebb27c10bce0",
+  "9226100f5596468749b3f58f12690eca59c704ae": {
+    "refusals": {
+      "directory_diagnostics": [
+        "nonregular",
+        "nonregular",
+        "nonregular",
+        "nonregular",
+        "overlong"
+      ],
+      "priority": 8
+    },
+    "reloads": 4,
+    "requests": 24,
+    "sha256": "f3cbf753652cae3b68e836fa9f1093ad05a7c57dcbfe2d49a916f7727595eee1"
+  },
+  "813d3fdecda735d7b221d1baf117015a09863c0e": {
+    "refusals": {
+      "directory_diagnostics": [
+        "nonregular",
+        "absent",
+        "absent",
+        "extra",
+        "extra"
+      ],
+      "priority": 8
+    },
+    "reloads": 4,
+    "requests": 24,
+    "sha256": "f3cbf753652cae3b68e836fa9f1093ad05a7c57dcbfe2d49a916f7727595eee1"
+  }
+}
