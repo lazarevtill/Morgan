@@ -19,17 +19,23 @@ contributed no scores. All 960 Indonesian topics had positive judgments and both
 
 | Method | nDCG@8 | MRR@8 | Hit@8 | Recall@8 | All positives at eight |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| Empty | 0.00000 | 0.00000 | 0.00000 | 0.00000 | 0.00000 |
 | BM25 | 0.43169 | 0.52731 | 0.77604 | 0.49923 | 0.27813 |
+| mDPR | 0.26217 | 0.34493 | 0.55000 | 0.31223 | 0.15625 |
+| Alternate | 0.37044 | 0.43364 | 0.75208 | 0.47369 | 0.26250 |
 | RRF 16 | 0.42310 | 0.51844 | 0.76771 | 0.49407 | 0.27813 |
 | RRF 32 | 0.43440 | 0.53010 | 0.76667 | 0.50256 | 0.28229 |
 | RRF 64 | 0.44277 | 0.53884 | 0.78542 | 0.51351 | 0.28333 |
+| Score sum 16 | 0.41522 | 0.50087 | 0.76250 | 0.49267 | 0.27917 |
+| Score sum 32 | 0.43239 | 0.52475 | 0.77083 | 0.50520 | 0.29271 |
 | Score sum 64 | 0.44407 | 0.53579 | 0.78125 | 0.51679 | 0.29583 |
 
 The paired 95% interval was **−0.01166 to +0.00788**. Each of 10,000 draws with seed 301
 resampled 821 connected groups of questions and selected the strongest control again.
 Against RRF 16, the candidate won 258 topics, tied 523 and lost 179. Putting BM25 first
 gave +0.01078. Removing unjudged items without refilling gave +0.01721. Only four topics
-had both lists fully judged. Their mean scores tied.
+had both lists fully judged. Their mean scores tied. The published hybrid used
+a different budget and scored 0.42972. It was outside the matched comparison.
 
 ## Where the extra candidates went
 
@@ -55,8 +61,9 @@ results. Scoring unjudged results as zero leaves uncertainty from incomplete lab
 
 ## Replay costs and limits
 
-Benchmark engineers can verify the [runner](../../../tests/benchmarks/fusion_depth.py)
-at `ffaa634b25d7fa9cf9374ce52f637d0b7aa28fd0`. CPU 4 took 8.873 s with a sampled
+Benchmark engineers can [repeat both comparisons](README.md#reproduce-the-development-receipts).
+The [runner](../../../tests/benchmarks/fusion_depth.py)
+ran at `ffaa634b25d7fa9cf9374ce52f637d0b7aa28fd0`. CPU 4 took 8.873 s with a sampled
 peak of 74,125,312 bytes. CPU 9 took 8.64 s plus 7.01 s for an independent streaming
 reconstruction, with a combined peak of 140,406,784 bytes. Both Windows runner outputs
 had SHA-256 `14a1f23148c76aee7f0167440a0c10fa5c62a391fedd995638c62b7f7cc780a1`.
