@@ -839,6 +839,48 @@ async def test_oversized_metadata_bytes_distinct_from_no_evidence():
     assert len(backend.counted) == 1
 
 
+async def test_overlapping_groups_leave_a_count_for_the_smaller_request():
+    backend = FakeExactBackend()
+    config = StrictContextConfig()
+    request = strict_request("fake", config)
+    records = [
+        Memory(id="a", user_id="owner", content="Tea", source="user_stated"),
+        Memory(
+            id="b",
+            user_id="owner",
+            content="Summary",
+            kind="semantic",
+            source="agent_inferred",
+            support_state="current",
+            support_event_ids=["c", "d"],
+        ),
+        Memory(id="c", user_id="owner", content="x" * 5000, source="user_stated"),
+        Memory(id="d", user_id="owner", content="Notes", source="tool_observed"),
+    ]
+    # Removing the last two groups keeps both sources through the fact.
+    groups = [["a"], ["b", "c", "d"], ["c"], ["d"]]
+    closure = EvidenceClosure(records, groups, 1, ["a", "b", "c", "d"], None)
+    history = [Message(user_id="owner", role=Role.USER, content="Earlier")]
+    initial = render_messages([], [], "Tea?")
+    base = await count_request(backend, initial, request)
+    packed = await pack_context(
+        closure,
+        counter=CountedRequest(backend, request, base),
+        history=history,
+        text="Tea?",
+        config=config,
+    )
+    assert [messages for messages, _, _ in backend.counted] == [
+        initial,
+        render_messages(records, history, "Tea?"),
+        render_messages(records, [], "Tea?"),
+        render_messages(records[:1], [], "Tea?"),
+    ]
+    assert packed.records == records[:1]
+    assert packed.counter_calls == len(backend.counted) == 4
+    assert packed.count is backend.counted[-1][2]
+
+
 async def test_budget_can_keep_whole_first_group_and_drop_later_group():
     backend = FakeExactBackend()
     config = StrictContextConfig(total_tokens=10000, output_tokens=32, safety_tokens=7)

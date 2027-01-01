@@ -60,6 +60,7 @@ make those private artifacts available to a fresh clone.
 | [Consolidation resource accounting](consolidation-basis-resource-v1.md) | Synthetic preparation timings and Python allocation measurements. |
 | [Consolidation source selection](2026-12-31-source-selection/README.md) | Keeping candidate IDs in SQLite saved 129 KiB during sparse capture on two CPUs, below the 192 KiB gate. See the [wave decisions](2026-12-31-source-selection/wave.md). |
 | [Equal-budget evaluation](equal-budget-2026-10-01.md) | Frozen reader comparison; no broad answer-quality superiority established. Raw run material was retained locally. |
+| [Repeated strict request counts](2026-12-31-strict-counts/README.md) | Skipping an identical failed count recovered 142 of 960 synthetic requests with every prior success preserved. The last-call fallback admitted more, but shortened 192 successful requests. |
 | [Context inspection](2026-10-context-inspection.md) | Deterministic source/lifecycle inspection; invalid instruments and corrections are retained. |
 | [Fact intervals in CLI evidence](2026-12-31-evidence-display/README.md) | Three histories and four cutoffs produced 12 distinct displays. JSON stayed identical on 20 independently checked requests. |
 | [Memory scale](2026-10-memory-scale.md) | One bounded synthetic scale/restart/forget run; not autonomous-agent quality. |
