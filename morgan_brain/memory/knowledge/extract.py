@@ -22,6 +22,7 @@ and the floor is honest about where it ends.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 #: A word is a run of letters, digits, and the joiners that appear inside real names
 #: (``kube-proxy``, ``O'Neill``, ``asyncio_bus``). Punctuation ends a word.
@@ -260,13 +261,30 @@ def content_words(text: str) -> set[str]:
 
 def shared_words(terms: set[str], text: str) -> int:
     """How many of *terms* (from ``content_words``) *text* mentions, endings aside."""
-    mentioned = content_words(text)
-    return sum(any(_same_word(term, word) for word in mentioned) for term in terms)
+    return word_scorer(terms)(text)
 
 
-def _same_word(a: str, b: str) -> bool:
-    shorter, longer = sorted((a, b), key=len)
-    return a == b or (len(shorter) >= _MIN_STEM and longer.startswith(shorter))
+def word_scorer(terms: set[str]) -> Callable[[str], int]:
+    """Group one query's terms once for scoring successive facts."""
+    target = len(terms)
+    groups: dict[str, list[str]] = {}
+    for term in terms:
+        groups.setdefault(term[:_MIN_STEM], []).append(term)
+
+    def score(text: str) -> int:
+        matched: set[str] = set()
+        for word in content_words(text):
+            # Short keys can only coincide for identical words.
+            for term in groups.get(word[:_MIN_STEM], ()):
+                if term in matched:
+                    continue
+                if word == term or word.startswith(term) or term.startswith(word):
+                    matched.add(term)
+                    if len(matched) == target:
+                        return target
+        return len(matched)
+
+    return score
 
 
 def _words_with_position(text: str) -> list[tuple[str, bool]]:
