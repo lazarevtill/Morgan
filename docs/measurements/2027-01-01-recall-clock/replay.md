@@ -174,8 +174,8 @@ tree for the 20-change run. No PR was merged by these checks.
 | 16 through #205 | 3,057 | 7 | [6dc1573c](https://github.com/lazarevtill/Morgan/actions/runs/53083147101) |
 | 20 through #209 | 3,093 | 7 | [54ebf05c](https://github.com/lazarevtill/Morgan/actions/runs/53089130444) |
 
-These runs exercised the earlier branches together, including a different
-#201 revision in the first run. They did not run the later clock benchmark.
+These runs exercised the earlier branches together. The first run used an earlier
+revision of PR #201. All three runs predate the clock benchmark.
 The counts include neither the ten subtests nor the two warnings in each log.
 The manifest identifies historical inputs even if a temporary test branch is
 retired. The branch checks do not confer owner approval.
