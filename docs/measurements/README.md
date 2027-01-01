@@ -83,6 +83,7 @@ make those private artifacts available to a fresh clone.
 | [Memory scale](2026-10-memory-scale.md) | One bounded synthetic scale/restart/forget run; not autonomous-agent quality. |
 | [Indexing subject history](2026-12-31-subject-index/README.md) | The independent full-read saving was 19.56% against a 20% target. Two synthetic spaces exceeded their page limit. Keep the current schema. See [wave decisions](2026-12-31-subject-index/wave.md). |
 | [Native caller](2026-10-native-caller-memory.md) | A bounded synthetic owner-assistant panel passed its frozen gate; not general readiness. |
+| [Import preview under an address-space limit](2027-01-01-import-preview/README.md) | The first reader failed a latency replay. [Releasing the buffer](2027-01-01-preview-buffer/README.md) fixed all 60 constrained failures in a fresh study and lowered traced peak allocation on short ASCII turns. |
 | [Reader controls](2026-10-reader-controls.md) | Five simple constrained controls passed once; broader product admission remains separate. |
 | [Personal MCP read sizes](2026-12-31-mcp-text/README.md) | Compact text reduced held-out tokens by 22.69% to 23.68% on two tokenizers. The first implementation failed its conversion cost limit. |
 

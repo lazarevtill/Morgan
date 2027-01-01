@@ -1,0 +1,162 @@
+"""Run release_controls.py A_ROOT C_ROOT E_ROOT SEED on one Linux CPU."""
+
+import argparse
+import json
+import os
+import sys
+from contextlib import chdir
+from hashlib import sha256
+from itertools import chain
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import capacity
+from capacity import MIB
+from timing import revision
+
+ORDERS = ("ACE", "ECA", "AEC", "CEA", "EAC", "CAE")
+TRACE = "peak_traced_bytes"
+RSS = ("vmhwm_after_kib", "rss_after_kib")
+
+
+def diagnostic(mode, cap, headroom):
+    """Use A's exact read inside E's helper to isolate buffer lifetime."""
+    from morgan_brain.app import chatgpt_import as preview
+
+    calls = 0
+
+    def one_read(path):
+        nonlocal calls
+        calls += 1
+        with path.open("rb") as source:
+            raw = source.read(preview.MAX_PREVIEW_BYTES + 1)
+        if len(raw) > preview.MAX_PREVIEW_BYTES:
+            raise ValueError("Export exceeds the preview size limit")
+        return raw.decode("utf-8")
+
+    with patch.object(preview, "_preview_text", one_read):
+        capacity.child(mode, int(cap), int(headroom))
+    if calls != 1:
+        raise RuntimeError("one-read helper was not used exactly once")
+
+
+def compare(result, case, repeat, rows, metric):
+    new = rows["E"][metric]
+    for other in "AC":
+        old = rows[other][metric]
+        if min(old, new) <= 0:
+            raise ValueError("missing peak")
+        pair = other + "E"
+        if metric == TRACE:
+            result["savings"].setdefault(case, {}).setdefault(pair, []).append(1 - new / old)
+        if case == "reduced":
+            failed = 5 * new > 4 * old
+        else:
+            floor = 4 * MIB if metric == TRACE else 4096
+            failed = 10 * new > 11 * old and new - old > floor
+        if failed:
+            result["veto"].append([case, repeat, pair, metric])
+
+
+def measure(result, roots, case, raw, expected):
+    if len(raw) != (1024 if case == "small" else 8 * MIB):
+        raise ValueError(f"wrong fixture size for {case}")
+    result["sha256"][case] = sha256(raw).hexdigest()
+    with TemporaryDirectory() as folder:
+        (Path(folder) / "export.json").write_bytes(raw)
+
+        def trial(arm, repeat, mode):
+            small = mode == "cli"
+            row = capacity.run_trial(
+                folder, mode, 256 * MIB if small else len(raw), 64 if small else 0, expected
+            )
+            result["trials"].append({"case": case, "arm": arm, "repeat": repeat, **row})
+            if small:
+                result["one_read_memory_errors"] += row["status"] == "MemoryError"
+            elif row["status"] != 0:
+                raise RuntimeError(f"{case} {arm} {mode} failed")
+            return row
+
+        if case != "small":
+            orders = ORDERS if case == "reduced" else ("ACE",)
+            modes = ("trace",) if case == "reduced" else ("trace", "rss")
+            for repeat, order in enumerate(orders, 1):
+                for mode in modes:
+                    rows = {}
+                    for arm in order:
+                        with chdir(roots[arm]):
+                            rows[arm] = trial(arm, repeat, mode)
+                    for metric in (TRACE,) if mode == "trace" else RSS:
+                        compare(result, case, repeat, rows, metric)
+
+        if case in ("small", "reduced"):
+            # run_trial launches its own module by filename. Redirect just these three children.
+            with chdir(roots["E"]), patch.object(capacity, "__file__", __file__):
+                if case == "small":
+                    for repeat in (1, 2):
+                        trial("one_read", repeat, "cli")
+                else:
+                    trial("one_read", 1, "trace")
+
+
+def run(result, roots, seed):
+    from release_inputs import fixtures, stress
+
+    heads = {arm: revision(root) for arm, root in roots.items()}
+    result["heads"] = heads
+    if (
+        heads["A"] != "9226100f5596468749b3f58f12690eca59c704ae"
+        or heads["C"] != "ae2b3fa9d2edbae854d1ae24daf8b770140cb227"
+        or len(set(heads.values())) != 3
+    ):
+        raise ValueError("expected original A, bounded C and distinct E")
+    for case, raw, expected in chain(fixtures(seed), stress(seed)):
+        if case in ("medium", "multibyte"):
+            continue
+        measure(result, roots, case, raw, expected)
+
+    if set(result["sha256"]) != {"small", "reduced", "escaped", "literal", "field"}:
+        raise ValueError("missing fixture")
+    if len(result["trials"]) != 39:
+        raise ValueError("unexpected trial count")
+    if heads != {arm: revision(root) for arm, root in roots.items()}:
+        raise RuntimeError("checkout changed during comparison")
+    result["decision"] = "reject" if result["veto"] else "pass"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("roots", nargs=3, type=Path)
+    parser.add_argument("seed", type=int, choices=(44221, 73513))
+    args = parser.parse_args()
+    roots = {k: p.resolve() for k, p in zip("ACE", args.roots, strict=True)}
+    cpu = sorted(os.sched_getaffinity(0))
+    if len(cpu) != 1 or sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12):
+        parser.error("pin CPython 3.12 to one CPU")
+    result = {
+        "decision": "reject",
+        "cpu": cpu,
+        "seed": args.seed,
+        "sha256": {},
+        "trials": [],
+        "savings": {},
+        "one_read_memory_errors": 0,
+        "veto": [],
+    }
+    try:
+        run(result, roots, args.seed)
+    except Exception as exc:
+        result["failure"] = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        print(json.dumps(result, allow_nan=False))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("checks require assertions enabled")
+    if sys.argv[1:2] == ["_child"]:
+        diagnostic(*sys.argv[2:])
+    else:
+        main()

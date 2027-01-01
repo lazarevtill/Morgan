@@ -1,0 +1,220 @@
+"""Offline opportunity screen for the import preview splitter. Run from the Morgan root."""
+
+import argparse
+import json
+import os
+import platform
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+from random import Random
+from statistics import mean, median
+from tempfile import TemporaryDirectory
+from time import monotonic_ns
+from unittest.mock import patch
+
+from morgan_brain.app import chatgpt_import as app
+from morgan_brain.memory import credentials
+
+# Each pair of arms leads four times. Adjacent reversed orders reduce drift.
+ORDERS = ("AOI", "IOA", "OIA", "AIO", "IAO", "OAI", "IOA", "AOI")
+FORMS = {
+    "ascii": ("abcdef0123456789", ""),
+    "paragraphs": ("the path runs past the river under the old bridge ", "\n\n"),
+    "lines": ("тропинка вдоль реки у старого моста ", "\n"),
+    "mixed": ("trail\u2003river 🌲\tмост\u00a0", "\u2002 \t"),
+}
+PRIMARY = 87_000
+
+
+def turn(rng, form, size):
+    phrase, separator = FORMS[form]
+    blocks = []
+    for _ in range(8):
+        length = rng.randint(200, 800) - len(separator)
+        if form == "ascii":
+            block = "".join(rng.choices(phrase, k=length))
+        else:
+            words = phrase.strip().split(" ")
+            rng.shuffle(words)
+            unit = " ".join(words) + " "
+            block = unit * (length // len(unit) + 1)
+        blocks.append(block[:length].strip().ljust(length, phrase[0]) + separator)
+    cycle = "".join(blocks)
+    text = (cycle * (size // len(cycle) + 1))[: size - 1] + phrase[0]
+    if len(text.strip()) != size:
+        raise ValueError("unexpected turn length")
+    return text
+
+
+def fixture(path, seed, case, sizes):
+    identity = f"synthetic-{seed}-{case}"
+    rng = Random(identity)  # noqa: S311 - reproducible synthetic fixture
+    mapping = {}
+    for i, (form, size) in enumerate(sizes):
+        mapping[str(i)] = {
+            "message": {
+                "id": f"{identity}-{i}",
+                "author": {"role": "user"},
+                "create_time": 1700000000 + i,
+                "content": {"content_type": "text", "parts": [turn(rng, form, size)]},
+            }
+        }
+    export = [{"conversation_id": identity, "mapping": mapping}]
+    raw = json.dumps(export, ensure_ascii=False, separators=(",", ":")).encode()
+    path.write_bytes(raw)
+    return {"sha256": sha256(raw).hexdigest(), "bytes": len(raw), "turns": len(mapping)}
+
+
+def preflight(path):
+    """Capture the exact split counts once. Validate every input in source order."""
+    nodes = json.loads(path.read_bytes())[0]["mapping"].values()
+    expected = iter(node["message"]["content"]["parts"][0] for node in nodes)
+    counts = []
+    split = app.split_for_embedding
+
+    def capture(text):
+        if text != next(expected):
+            raise ValueError("changed splitter input")
+        pieces = split(text)
+        counts.append(len(pieces))
+        return pieces
+
+    with patch.object(app, "split_for_embedding", capture):
+        result = app.preview_chatgpt(path)
+    projects = result["projects"].values()
+    if (
+        next(expected, None) is not None
+        or len(counts) != sum(p["eligible_turns"] for p in projects)
+        or sum(counts) != sum(p["candidate_chunks"] for p in projects)
+    ):
+        raise ValueError("unexpected source admission or split counts")
+    return result, counts
+
+
+def measure(path, repeats):
+    expected, counts = preflight(path)
+    split = app.split_for_embedding
+    cursor = iter(())
+    elapsed = 0
+
+    def oracle(_text):
+        return range(next(cursor))
+
+    def instrumented(text):
+        nonlocal elapsed
+        start = monotonic_ns()
+        pieces = split(text)
+        elapsed += monotonic_ns() - start
+        return pieces
+
+    raw = {key: [] for key in ("A", "O", "I", "split")}
+    for order in ORDERS:
+        for arm in order:
+            times, inner = [], []
+            target = {"A": split, "O": oracle, "I": instrumented}[arm]
+            with patch.object(app, "split_for_embedding", target):
+                for i in range(repeats + 1):
+                    cursor, elapsed = iter(counts), 0
+                    start = monotonic_ns()
+                    result = app.preview_chatgpt(path)
+                    total = monotonic_ns() - start
+                    if result != expected or (arm == "O" and next(cursor, None) is not None):
+                        raise ValueError("changed preview or unused counts")
+                    if i:  # First call warms each arm in each block.
+                        times.append(total)
+                        inner.append(elapsed)
+            raw[arm].append(median(times))
+            if arm == "I":
+                raw["split"].append(median(inner))
+    return {"report": expected, "calls_per_block": repeats, "median_ns": raw}
+
+
+def summarize(cases):
+    """Equal form weights within each block. Resample entire paired blocks."""
+    blocks = [case["median_ns"] for case in cases]
+
+    def ratios(num, den):
+        return [
+            mean(Fraction(b[num][i]) / Fraction(b[den][i]) for b in blocks)
+            for i in range(len(ORDERS))
+        ]
+
+    savings = [1 - ratio for ratio in ratios("O", "A")]
+    rng = Random(301)  # noqa: S311 - paired bootstrap
+    draws = sorted(median(rng.choices(savings, k=len(ORDERS))) for _ in range(10_000))
+    return {
+        "oracle_saving": median(savings),
+        "ci95": [draws[249], draws[9749]],
+        "I_over_A": median(ratios("I", "A")),
+        "split_fraction": median(ratios("split", "I")),
+    }
+
+
+def decision(primary):
+    low, high = primary["ci95"]
+    if high < Fraction(1, 5):
+        return "reject"
+    if (
+        primary["oracle_saving"] < Fraction(3, 10)
+        or low < Fraction(1, 5)
+        or primary["I_over_A"] > Fraction(11, 10)
+    ):
+        return "defer"
+    return "consider_candidate"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", action="store_true")
+    parser.add_argument("--seed", type=int, default=31051)
+    args = parser.parse_args()
+    sources = []
+    for digest, module in (
+        ("16fb4e99f35fef52e52e98685eb2d63d3d53dcbe12430714229cc93e809d0569", app),
+        ("492dbc909aa6c2307f3d1d178cdc49d4bc849ae8cad37542f60ea9af3e3d1ca6", credentials),
+    ):
+        source = Path(module.__file__).resolve()
+        expected = Path.cwd().joinpath(*module.__name__.split(".")).with_suffix(".py")
+        if source != expected or sha256(source.read_bytes()).hexdigest() != digest:
+            raise ValueError("expected baseline modules from the current checkout")
+        sources.append({"sha256": digest, "module": module.__name__})
+    cpus = sorted(os.sched_getaffinity(0))
+    if not args.manifest and len(cpus) != 1:
+        parser.error("pin the timing process to one CPU")
+    forms = list(FORMS)
+    ordinary = [(forms[i // 4 % 4], (80, 512, 2048, 5999)[i % 4]) for i in range(128)]
+    workloads = {"ordinary": ordinary}
+    for size in (PRIMARY, 1_000_000, 3_000_000):
+        for form in forms:
+            workloads[f"{form}-{size}"] = [(form, size)]
+    output = {
+        "seed": args.seed,
+        "script": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "sources": sources,
+        "fixtures": {},
+    }
+    results = {}
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "turns.json"
+        for name, specs in workloads.items():
+            output["fixtures"][name] = fixture(path, args.seed, name, specs)
+            if not args.manifest:
+                results[name] = measure(path, 16 if specs[0][1] <= PRIMARY else 2)
+    if results:
+        for case in results.values():
+            case.update(summarize([case]))
+        primary = summarize([results[f"{form}-{PRIMARY}"] for form in forms])
+        output.update(
+            python=platform.python_version(),
+            cpus=cpus,
+            orders=ORDERS,
+            cases=results,
+            primary=primary,
+            decision=decision(primary),
+        )
+    print(json.dumps(output, separators=(",", ":"), default=float, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()
