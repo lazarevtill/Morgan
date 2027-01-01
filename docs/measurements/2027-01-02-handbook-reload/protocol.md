@@ -41,7 +41,7 @@ verification. Previously live objects, child processes and native allocations li
 this incremental Python peak. Process peak RSS is a separate budget check.
 
 On **each** panel and operator, pair three fresh runs per revision by ordinal. Require
-access peak savings of both ?20% and ?2 MiB in **every** pair. The absolute floor rules
+access peak savings of at least 20% and at least 2 MiB in **every** pair. The absolute floor rules
 out small savings on a noisy operation, the relative floor requires a meaningful fraction
 of the whole reload. Reject any other operation whose median grows by both >10% and
 >1 MiB. Report all raw pairs, spread and medians. These repeated controls do not estimate
