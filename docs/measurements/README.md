@@ -25,6 +25,7 @@ make those private artifacts available to a fresh clone.
 | [Which recall work can be reused?](2027-01-01-recall-attribution/README.md) | Three synthetic comparisons. Bounded reuse saved over 20% overall but slowed misses by over 11% on both CPUs. Includes the [decision log](2027-01-01-recall-attribution/wave.md). |
 | [Git handbook retrieval comparison](2026-12-team-handbook-retrieval.md) | Synthetic BM25 and hybrid comparison with two pinned local models; includes per-query misses and false returns. |
 | [Public ArguAna handbook ranking](2026-12-team-handbook-public-arguana.md) | Controlled comparison on 96 real labelled queries and 496 candidates; not a leaderboard or production holdout. |
+| [Chinese handbook name lookup](2027-01-01-han-lookup/README.md) | Nine methods on 253 titles and 3,499 questions. Explicit headings helped names. A direct pair scan exceeded its 10 ms budget. |
 | [Full public handbook retrieval corpora](2026-12-team-handbook-full-corpora.md) | Full public ArguAna and FiQA corpora; offline ranking, not a service-cap expansion. |
 | [Team shared-memory acceptance](2026-12-team-shared-memory-acceptance.md) | Scoped context switches, declared lineage, concurrent replay and corrections after restart. |
 | [One snapshot for team evidence](2026-12-31-team-evidence/README.md) | The authenticated local route saved 31.94% in the independent repeat on held-out batches of one or four IDs. Includes concurrent commit visibility and host clock limits. |
