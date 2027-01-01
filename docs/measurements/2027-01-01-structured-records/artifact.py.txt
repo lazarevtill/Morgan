@@ -1,0 +1,305 @@
+"""Frozen SDK controls. Run --manifest, dev or confirmation from a clean checkout."""
+
+import argparse
+import json
+from collections import Counter
+from copy import deepcopy
+from hashlib import sha256
+from itertools import product
+from pathlib import Path
+
+from morgan_brain import team_artifacts as art
+from morgan_brain import team_context as ctx
+
+SEEDS = {"dev": 42043, "confirmation": 91121}
+PREFIX = "morgan-artifact-v1\n"
+SPACE = "fixture"
+AT = "2026-12-17T12:00:00+00:00"
+
+
+def digest(obj):
+    return sha256(
+        json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def record(key, text):
+    return {
+        "memory_id": key,
+        "text": text,
+        "agent": "fixture-author",
+        "instruction_like": False,
+        "effective_at": AT,
+        "recorded_at": AT,
+        "revision_root_id": key,
+        "revision_state": "active",
+        "revises": [],
+        "eligible_leaf_count": 1,
+        "eligible_leaf_ids": [key],
+        "revision_truncated": False,
+        "content_sha256": sha256(text.encode()).hexdigest(),
+    }
+
+
+def handoff(label, sources):
+    return {
+        "schema_version": 1,
+        "kind": "handoff",
+        "title": "Spring",
+        "text": f"Review café 東京 {label}",
+        "origin": "planning",
+        "source_ids": sources,
+        "handoff": {"owner": "reader", "status": "proposed", "acceptance": ["Check schedule"]},
+    }
+
+
+def fixtures(seed):
+    source = {
+        "namespace": digest(["deployment", seed]),
+        "observed_at": f"2026-12-18T12:00:00.{seed:06d}+00:00",
+    }
+    kinds = ["valid", "same/literal", "same/escaped", "conflict/literal", "conflict/escaped"]
+    keys = ["source_ids", "origin", "owner", "status"]
+    matrix = list(product(("root", "parent"), keys, kinds))
+    for position, field, variant in [*matrix, ("root", "plain", "valid")]:
+        name = "/".join((position, field, variant))
+        tag = digest([seed, name])[:12]
+        root, parent, a, b, c = [f"{tag}-{letter}" for letter in "rpabc"]
+        target = root if position == "root" else parent
+        artifact = handoff(tag, [b, a])
+        other = {"source_ids": [c, a], "origin": "notes", "owner": "editor", "status": "blocked"}
+        obj = artifact["handoff"] if field in ("owner", "status") else artifact
+        text = json.dumps(artifact, sort_keys=seed % 5 == 1, ensure_ascii=seed % 5 != 1, indent=2)
+        if field != "plain":
+            marker = f'"{field}":'
+            assert text.count(marker) == 1
+            label = marker
+            if variant.endswith("escaped") or variant == "valid":
+                label = f'"\\u{ord(field[0]):04x}{field[1:]}":'
+            if variant != "valid":
+                prior = other[field] if variant.startswith("conflict") else obj[field]
+                label += json.dumps(prior) + "," + marker
+            text = text.replace(marker, label)
+            assert json.loads(text) == artifact
+            pairs = json.loads(text, object_pairs_hook=list)
+            fields = dict(pairs)["handoff"] if field in ("owner", "status") else pairs
+            values = [value for key, value in fields if key == field]
+            if variant == "valid":
+                assert values == [obj[field]]
+            else:
+                assert values == [prior, obj[field]]
+                assert (values[0] != values[1]) == variant.startswith("conflict")
+        else:
+            text = json.dumps(artifact, ensure_ascii=False, separators=(",", ":"))
+        outer = handoff("outer", [parent]) if target != root else artifact
+        texts = {target: PREFIX + text, b: "Evidence B", a: "Evidence A", c: "Evidence C"}
+        if field == "plain":
+            texts[b] = 'Plain note about {"owner":1,"owner":2}'
+        edges = {target: [b, a]}
+        if target != root:
+            edges[root] = [parent]
+            texts[root] = PREFIX + json.dumps(outer)
+        rows = {key: record(key, value) for key, value in texts.items()}
+        yield name, source, rows, root, outer, target, artifact, edges
+
+
+class Reader:
+    def __init__(self, source, rows):
+        self.source = source
+        self.rows = rows
+        self.read = set()
+
+    def evidence(self, space, ids, *, portable_namespace=False):
+        assert space == SPACE and len(ids) == len(set(ids)) <= 32
+        self.read.update(ids)
+        return {
+            "space": space,
+            "records": [deepcopy(self.rows[i]) for i in ids],
+            "missing_ids": [],
+            **(self.source if portable_namespace else {}),
+        }
+
+
+def anchored(source, rows, root, target, edges):
+    # Independent expected bytes of a retained last-value interpretation and its private preview.
+    ids = list(dict.fromkeys([root, target, *edges[target]]))
+    observed = {
+        "space": SPACE,
+        "root": root,
+        "records": [rows[i] for i in ids],
+        "missing": [],
+        "edges": edges,
+        "complete": True,
+    }
+    bundle = {
+        "version": "morgan.artifact-full-observation.v2",
+        "observation": observed,
+        "source": source,
+        "observation_sha256": digest(observed),
+        "untrusted": True,
+        "execution_authorized": False,
+        "current_at_export": True,
+    }
+    bundle["bundle_sha256"] = digest(bundle)
+    selected = [root, edges[target][0]]
+    preview = {
+        "version": "morgan.context-preview.v1",
+        "source": source,
+        "root_id": root,
+        "full_bundle_sha256": bundle["bundle_sha256"],
+        "current_at_export": True,
+        "references": [
+            {
+                "memory_id": i,
+                "revision_state": "active",
+                "disclosure": "included" if i in selected else "withheld",
+            }
+            for i in ids
+        ],
+        "included": [
+            {k: rows[i][k] for k in ("memory_id", "text", "content_sha256")} for i in selected
+        ],
+        "source_graph_complete": True,
+        "transfer_authorized": False,
+        "execution_authorized": False,
+        "untrusted": True,
+    }
+    preview["preview_sha256"] = digest(preview)
+    return bundle, preview, selected[1:]
+
+
+def attempt(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except ValueError:
+        return REFUSED
+
+
+REFUSED = object()
+
+
+def evaluate(name, source, rows, root, outer, target, artifact, edges):
+    valid = name.endswith("/valid")
+    reader = Reader(source, rows)
+    body = rows[target]["text"]
+    bundle, preview, selected = anchored(source, rows, root, target, edges)
+    anchor = bundle["bundle_sha256"]
+    namespace = source["namespace"]
+    ctx.verify_context_preview(
+        preview, expected_sha256=preview["preview_sha256"], expected_namespace=namespace
+    )
+    direct = attempt(art.TeamArtifact.decode, body)
+    inspect = attempt(art.resolve_artifact, reader, SPACE, root)
+    fresh = attempt(art.export_full_artifact_observation, reader, SPACE, root)
+    verified = attempt(art.verify_artifact_bundle, deepcopy(bundle), expected_sha256=anchor)
+    projected = attempt(
+        ctx.project_artifact_context,
+        deepcopy(bundle),
+        expected_sha256=anchor,
+        expected_namespace=namespace,
+        selected_ids=selected,
+    )
+    current = attempt(ctx.preview_artifact_context, reader, SPACE, root, selected_ids=selected)
+    flags = Counter()
+    if valid:
+        typed = direct is not REFUSED and direct.model_dump(mode="json") == artifact
+        if typed and "/plain/" not in name:
+            flags["canonical_misses"] += int(direct.encode() != body)
+        lineage = inspect is not REFUSED and (
+            inspect["lineage"]["current"]
+            and inspect["lineage"]["complete"]
+            and inspect["lineage"]["edges"] == edges
+            and inspect["observation_sha256"] == bundle["observation_sha256"]
+            and inspect["artifact"] == outer
+            and inspect["writer"] == rows[root]["agent"]
+            and inspect["execution_authorized"] is False
+            and inspect["direct_sources"] == [rows[key] for key in edges[root]]
+        )
+        checks = {
+            "typed": typed,
+            "inspection": lineage,
+            "export": fresh == bundle,
+            "verify": verified is None,
+            "retained_selection": projected == preview,
+            "new_selection": current == preview,
+        }
+    else:
+        lineage = inspect is REFUSED
+        if target != root and inspect is not REFUSED:
+            status = inspect["lineage"]
+            flags["parent_direct_ids_active"] += int(inspect["direct_evidence_current"])
+            flags["parent_incomplete"] += int(not status["complete"])
+            lineage = (
+                status["complete"] is False
+                and status["current"] is False
+                and status["invalid_artifacts"] == [target]
+                and status["edges"] == {root: [target]}
+            )
+        checks = {
+            "typed": direct is REFUSED,
+            "inspection": lineage,
+            "export": fresh is REFUSED,
+            "verify": verified is REFUSED,
+            "retained_selection": projected is REFUSED,
+            "new_selection": current is REFUSED,
+            "no_inferred_source_reads": reader.read <= {root, target},
+        }
+    return [key for key, ok in checks.items() if not ok], flags
+
+
+def group(name):
+    if "/plain/" in name:
+        return "plain"
+    return "valid" if name.endswith("/valid") else "ambiguous"
+
+
+def manifest(cases):
+    counts = Counter(group(case[0]) for case in cases)
+    assert counts == {"ambiguous": 32, "valid": 8, "plain": 1}
+    assert len({case[0] for case in cases}) == len(cases)
+    anchors = [
+        anchored(source, rows, root, target, edges)
+        for _, source, rows, root, _, target, _, edges in cases
+    ]
+    return {"cases": counts, "inputs": digest(cases), "anchors": digest(anchors)}
+
+
+def panel(seed):
+    cases = list(fixtures(seed))
+    frozen = manifest(cases)
+    failures = {}
+    passed = Counter()
+    controls = Counter()
+    for case in cases:
+        name = case[0]
+        problems, flags = evaluate(*case)
+        controls.update(flags)
+        passed[group(name)] += int(not problems)
+        if problems:
+            failures[name] = problems
+    assert digest(cases) == frozen["inputs"]
+    return {
+        "manifest": frozen,
+        "passed": passed,
+        "controls": controls,
+        "failures": failures,
+        "accepted": not failures,
+        "standalone_verified": len(cases),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--manifest", action="store_true")
+    mode.add_argument("split", choices=SEEDS, nargs="?")
+    args = parser.parse_args()
+    assert Path(art.__file__).resolve().parents[1] == Path.cwd()
+    results = (
+        {name: manifest(list(fixtures(seed))) for name, seed in SEEDS.items()}
+        if args.manifest
+        else panel(SEEDS[args.split])
+    )
+    print(json.dumps(results, sort_keys=True))

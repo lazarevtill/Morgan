@@ -1,0 +1,89 @@
+"""Observe the existing restart test without printing evidence or HTTP details."""
+
+import json
+import subprocess
+import sys
+import threading
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from traceback import extract_tb
+from unittest.mock import patch
+
+import morgan_brain
+from morgan_brain.team_client import TeamMemoryClient
+from tests.integration import test_team_portability_revocation as fixture
+
+
+def observe(root):
+    done = threading.Event()
+    jumps, reads, first = [], [], []
+    evidence = TeamMemoryClient.evidence
+    serve = fixture._serve
+
+    def start(cfg, env, **kwargs):
+        return serve(cfg, {**env, "PYTHONDONTWRITEBYTECODE": "1"}, **kwargs)
+
+    def sample():
+        prev = time.time_ns()
+        while not done.wait(0.002):
+            now = time.time_ns()
+            if now < prev:
+                jumps.append([len(reads), prev - now])
+            prev = now
+
+    def recorded(client, space, ids, **kwargs):
+        begin = datetime.now(UTC)
+        result = evidence(client, space, ids, **kwargs)
+        end = datetime.now(UTC)
+        if len(ids) == 3 and not kwargs.get("portable_namespace"):
+            rows = result["records"]
+            if not first:
+                first.extend(rows)
+            fields = set()
+            if len(rows) != len(first):
+                fields.add("row_count")
+            else:
+                for left, right in zip(first, rows, strict=True):
+                    fields.update(
+                        k for k in left.keys() | right.keys() if left.get(k) != right.get(k)
+                    )
+            latest = max(datetime.fromisoformat(row["effective_at"]) for row in rows)
+            reads.append(
+                {
+                    "changed": sorted(fields),
+                    "active": sum(row["revision_state"] == "active" for row in rows),
+                    "latest_is_future": latest > max(begin, end),
+                }
+            )
+        return result
+
+    thread = threading.Thread(target=sample)
+    thread.start()
+    failed = None
+    try:
+        with (
+            patch.object(fixture, "_serve", start),
+            patch.object(TeamMemoryClient, "evidence", recorded),
+        ):
+            fixture.test_selective_preview_respects_live_revocation_across_invalid_roster_reload(
+                root
+            )
+    except Exception as exc:  # noqa: BLE001 - record class and location without fixture data
+        failed = [
+            type(exc).__name__,
+            [e.lineno for e in extract_tb(exc.__traceback__) if e.filename == fixture.__file__],
+        ]
+    finally:
+        done.set()
+        thread.join()
+    return {"wall_steps_ns": jumps, "reads": reads, "failure": failed}
+
+
+if __name__ == "__main__":
+    assert __debug__ and Path(morgan_brain.__file__).resolve().parents[1] == Path.cwd()
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    assert head == sys.argv[1] and not subprocess.check_output(["git", "status", "--porcelain"])
+    with TemporaryDirectory() as tmp:
+        print(json.dumps({"head": head, **observe(Path(tmp))}, sort_keys=True))

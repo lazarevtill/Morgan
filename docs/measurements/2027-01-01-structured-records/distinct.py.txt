@@ -1,0 +1,23 @@
+"""Generate a second timing driver with equal but distinct response texts."""
+
+from hashlib import sha256
+from pathlib import Path
+
+source = Path(__file__).with_name("preview_cost.py.txt").read_bytes()
+assert (
+    sha256(source).hexdigest() == "8a3c914165e7a6f87864ec54a81825dbaeba9970f9900142bd28f0d2709e11c8"
+)
+text = source.decode()
+before = "        self.calls = []"
+after = """        self.final = {
+            key: dict(row, text=row["text"].encode().decode()) for key, row in self.rows.items()
+        }
+        assert self.final == self.rows
+        assert all(self.final[k]["text"] is not r["text"] for k, r in self.rows.items())
+        self.calls = []"""
+access = "[self.rows[i] for i in ids]"
+assert text.count(before) == text.count(access) == 1
+text = text.replace(before, after)
+text = text.replace(access, "[(self.final if portable_namespace else self.rows)[i] for i in ids]")
+with Path("distinct.py").open("x", encoding="utf-8", newline="\n") as file:
+    file.write(text)
