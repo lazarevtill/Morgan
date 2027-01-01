@@ -11,7 +11,7 @@ Differences are in percentage points. Repeated synthetic requests and public pro
 have different units and should never be pooled.
 
 | Hypothesis | Owner | Baseline | Candidate | Dataset | Quality delta | Cost delta | Security | Independent reproduction | Decision | Evidence | Next step |
-|---|---|---|---|---|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Later adopted replacements should lead | Handbook maintainer | 192/384 | 384/384 | Synthetic original confirmation | +50, tied full graph caller | Same request limit, time unmeasured | 12 expected denials, pinned source and lifecycle checks | 5,780 requests on separate checkouts | ACCEPT for review after two revisions | [All panels][succession] | Review [#223][pr] alongside [#224][evidence] |
 | A reranker can recover the referenced prose without moving literals down | Benchmark engineer | Numeric first match 38/52 | Perfect reordering at most 16/52 | Public KEP development | −42.31 | Full ID instead of numeric at 20 adds 321,324 bytes in total | Read-only public snapshot | Identical ranking receipt on a second checkout | REJECT | [Ranking](results.json) | Keep literal priority |
 | Earliest line can retain every prior hit | Client engineer | 38/52 | 51/52 | Same KEP development | +25, one lost | Same 52 requests and bytes | 104 correct absences, pin checks | Independent rerun agreed except two build times | REJECT | [Client](client-9.json) | Leave confirmation sealed |
@@ -35,7 +35,7 @@ flowchart LR
 ```
 
 | Frozen artifact | Commit |
-|---|---|
+| --- | --- |
 | First protocol | `185e454257f0b108dc83bdb7a7f7df056676f322` |
 | Manifest and labels | `5764c68334cc92fb138419b500509f3f78dcccb0` |
 | Ranking driver | `b827ce6ce83d8c83da17972e57015a4545e0e69d` |
