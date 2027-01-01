@@ -65,8 +65,11 @@ It leaves the output folder for inspection. Set aside 100 MiB of scratch space.
 
 After the original comparison, the checker switched to explicit checks
 that remain active with Python optimization. The shell verifies the clean
-revision on both sides of each call. The receipt records both checker
-versions. No original counts, normalized hashes or product code changed.
+revision on both sides of each call. The [isolation test][isolation] sets
+a lowercase database override and verifies the database SQLite actually
+opens. Direct runs now use only explicit Morgan settings, including the
+database path. The receipt records all three checker versions. No original
+counts, normalized hashes or product code changed.
 
 The supplemental fixture is archived verbatim. It uses the checkout name
 to select its expected result and writes to the supplied data directory.
@@ -118,7 +121,7 @@ run() (
 (
   cd "$evidence"
   sha256sum --check <<'HASHES'
-c6a291614c18953539d5d3ac5472b23737340900784d83f39a59a7f92b19077a  check.py
+9ca10ad9fd80ec04daa2d4f077ae0f1aa87f0ea17755bedea9b0075d02cd1b96  check.py
 fff0c4eed8f1d5678cf21da6cace69398d0bafa7b28bf64ee42ea795f8d85085  cf-offpanel.py.txt
 HASHES
 )
@@ -170,6 +173,7 @@ done
 echo "$work"
 ```
 
+[isolation]: ../../../tests/unit/test_recall_confidence_replay.py
 [base]: https://github.com/lazarevtill/Morgan/blob/9226100f5596468749b3f58f12690eca59c704ae/morgan_brain/surfaces/cli/payloads.py
 [fix]: https://github.com/lazarevtill/Morgan/commit/441e256540d06c1a9bea133bf9d5ca2469e45055
 [order]: https://github.com/lazarevtill/Morgan/pull/193

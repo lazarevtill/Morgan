@@ -7,8 +7,10 @@
   "pydantic_core": "2.50.5",
   "original_check_sha256": "e7c0a11893b2a5782218d678815a9a9ced5e716695e50491356f9239d4117192",
   "original_check_commit": "090d6cf8ffcf870a6788ed695f74b371e9c20d60",
-  "check_sha256": "c6a291614c18953539d5d3ac5472b23737340900784d83f39a59a7f92b19077a",
-  "check_commit": "d8426c2188218d1ace1f588f186ac7cdfef857d9",
+  "explicit_checks_sha256": "c6a291614c18953539d5d3ac5472b23737340900784d83f39a59a7f92b19077a",
+  "explicit_checks_commit": "d8426c2188218d1ace1f588f186ac7cdfef857d9",
+  "check_sha256": "9ca10ad9fd80ec04daa2d4f077ae0f1aa87f0ea17755bedea9b0075d02cd1b96",
+  "check_commit": "3906720df2c5650ea6e513143d69b572b777f40c",
   "control": "9226100f5596468749b3f58f12690eca59c704ae",
   "candidate": "441e256540d06c1a9bea133bf9d5ca2469e45055",
   "blocks": [
