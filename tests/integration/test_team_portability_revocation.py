@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ def _json_copy(value: dict[str, object]) -> dict[str, Any]:
 
 
 def test_selective_preview_respects_live_revocation_across_invalid_roster_reload(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg, env, revocations = tmp_path / "team.json", _credentials(), _deny_file(tmp_path)
     configuration = _baseline(tmp_path)
@@ -42,6 +43,10 @@ def test_selective_preview_respects_live_revocation_across_invalid_roster_reload
         writer = TeamMemoryClient(origin, env[_key("writer")])
         reader = TeamMemoryClient(origin, env[_key("reader")])
         other = TeamMemoryClient(origin, env[_key("other")])
+
+        # Keep the notes active across backward clock steps while all reads stay live.
+        effective_at = "2020-01-01T00:00:00+00:00"
+        monkeypatch.setattr(writer, "remember", partial(writer.remember, effective_at=effective_at))
 
         def capture(text: str, identity: str) -> str:
             return str(
@@ -73,6 +78,15 @@ def test_selective_preview_respects_live_revocation_across_invalid_roster_reload
         assert len(old_roster["included"]) == 1
         assert withheld_text not in json.dumps(old_roster)
         original_rows = writer.evidence("platform", [root, original, withheld])
+        records = original_rows["records"]
+        assert original_rows["missing_ids"] == []
+        assert isinstance(records, list)
+        assert [row["memory_id"] for row in records] == [root, original, withheld]
+        for row in records:
+            assert row["effective_at"] == effective_at
+            assert row["revision_state"] == "active"
+            assert row["eligible_leaf_ids"] == [row["memory_id"]]
+            assert row["eligible_leaf_count"] == 1
 
         # Move the same legacy reader to inherited grants; previously stored IDs and source
         # namespace must not change when the static roster changes shape.
