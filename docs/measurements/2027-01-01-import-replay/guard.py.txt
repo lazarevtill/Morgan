@@ -1,0 +1,273 @@
+"""Offline, synthetic replay controls. From a clean product root with PYTHONPATH
+set to that checkout, run python -B /path/to/guard.py FULL_PRODUCT_SHA.
+"""
+
+import asyncio
+import hashlib
+import json
+import os
+import platform
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from morgan_brain.app import chatgpt_import
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.episodic import EventIdentityConflict
+from morgan_brain.memory.store.erasure import StoreInterruptedByForget
+from morgan_brain.models import Memory, MemorySource, OriginKind
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+PROJECT = "archive/chatgpt"
+OWNER = "guardowner"
+STAMP = 1700000000
+MESSAGE = "sourceidentifier"
+SHORT = "x" * 6000
+TAIL = "suffixlighthouse"
+LATER = "subsequentmountain"
+CONFLICT = "event identity conflict: content"
+
+
+def identity(part):
+    return hashlib.sha256(f"chatgpt:{MESSAGE}#{part}".encode()).hexdigest()[:32]
+
+
+def turn(text, role="assistant", message_id=MESSAGE, **attributes):
+    return {
+        "id": message_id,
+        "author": {"role": role},
+        "channel": "final",
+        "create_time": STAMP,
+        "content": {"content_type": "text", "parts": [text]},
+        **attributes,
+    }
+
+
+def export(folder, *turns):
+    mapping = {str(n): {"message": item} for n, item in enumerate(turns)}
+    path = folder / "synthetic.json"
+    path.write_text(json.dumps([{"id": "c2", "mapping": mapping}]), encoding="utf-8")
+    return path
+
+
+def cli_controls(folder, baseline):
+    env = {
+        key: os.environ[key]
+        for key in ("PATH", "PYTHONPATH", "SYSTEMROOT", "WINDIR")
+        if key in os.environ
+    }
+    for key in (
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ):
+        env[key] = str(folder)
+    env.update(
+        MORGAN_DATA_DIR=str(folder / "data"),
+        MORGAN_SNAPSHOT_DIR=str(folder / "snapshots"),
+        MORGAN_OWNER_USER_ID=OWNER,
+        MORGAN_EMBEDDING_BACKEND="none",
+        PYTHONHASHSEED="0",
+        PYTHONNOUSERSITE="1",
+        PYTHONUTF8="1",
+    )
+
+    def cli(*args, expected=0):
+        run = subprocess.run(
+            [sys.executable, "-P", "-B", "-m", "morgan_brain.surfaces.cli", *args, "--json"],
+            cwd=folder,
+            check=False,
+            env=env,
+            timeout=45,
+            capture_output=True,
+            encoding="utf-8",
+        )
+        assert run.returncode == expected, (args[0], run.returncode)
+        if expected:
+            for sensitive in (MESSAGE, OWNER, SHORT[:20], TAIL, LATER, identity(0), identity(1)):
+                assert sensitive not in run.stderr
+        return json.loads(run.stdout)
+
+    first = turn(SHORT + TAIL, "user")
+    path = export(folder, first, turn(SHORT, "user"), turn(LATER, "user", "later"))
+    preview = cli("import", path, "--preview")["projects"][PROJECT]
+    assert (preview["candidate_chunks"], preview["eligible_turns"]) == (4, 3)
+    duplicate = cli("import", path, expected=0 if baseline else 1)
+    if baseline:
+        assert (
+            duplicate["memories"],
+            duplicate["skipped_turns"],
+            duplicate["unresolved_user_turns"],
+        ) == (3, 1, 3)
+    else:
+        assert duplicate == {"error": CONFLICT}
+
+    def recall(text):
+        return cli("recall", text, "--project", PROJECT)["results"]
+
+    (tail,) = recall(TAIL)
+    assert (tail["id"], tail["content"], tail["source"], tail["author_id"]) == (
+        identity(1),
+        TAIL,
+        "unknown",
+        "",
+    )
+    later = [item["content"] for item in recall(LATER)]
+    assert later == ([LATER] if baseline else [])
+    exact = cli("import", export(folder, first))
+    assert (exact["memories"], exact["skipped_turns"], exact["unresolved_user_turns"]) == (0, 2, 1)
+    return {
+        "preview_chunks": preview["candidate_chunks"],
+        "duplicate_refused": duplicate.get("error") == CONFLICT,
+        "suffix_searchable": tail["content"] == TAIL,
+        "subsequent_hits": len(later),
+        "exact_skips": exact["skipped_turns"],
+    }
+
+
+class Probe:
+    def __init__(self):
+        self.calls = 0
+
+    async def embed(self, text):
+        self.calls += 1
+        return [1.0, 0.0, 0.0, 0.0]
+
+    async def embed_batch(self, texts):
+        return [await self.embed(text) for text in texts]
+
+
+async def guard(folder, name, changes, baseline):
+    with closing(open_db(str(folder / f"{name}.db"))) as conn:
+        probe = Probe()
+        gate = MemoryGate(build_memory_module(conn, embedder=probe, dim=4))
+        prefix = Memory(
+            id=identity(0),
+            content=SHORT,
+            project=PROJECT,
+            user_id=OWNER,
+            author_id=OWNER,
+            source=MemorySource.AGENT_INFERRED,
+            origin_kind=OriginKind.IMPORT,
+            created_at=datetime.fromtimestamp(STAMP, tz=UTC),
+            client="cli",
+            session_id="",
+        )
+        suffix = prefix.model_copy(update={"id": identity(1), "content": TAIL, **changes})
+        await gate.store(prefix)
+        await gate.store(suffix)
+        assert probe.calls == 2
+        assert (await gate.get(suffix.id, user_id=suffix.user_id)).content == TAIL
+        if name == "user":
+            assert await gate.get(suffix.id, user_id=OWNER) is None
+
+        async def replay(*turns):
+            return await chatgpt_import.import_chatgpt(
+                export(folder, *turns), gate=gate, user_id=OWNER, canary_every=1
+            )
+
+        def state():
+            return conn.total_changes, conn.serialize(), probe.calls
+
+        before = state()
+        with patch.object(gate, "check_embedding_space", side_effect=AssertionError) as canary:
+            if name == "legacy":
+                exact = await replay(turn(SHORT + TAIL))
+                assert (exact.memories, exact.skipped_turns) == (0, 2)
+                assert state() == before
+                hidden = turn(SHORT, metadata={"is_visually_hidden_from_conversation": True})
+                excluded = await replay(hidden, turn(" "), turn(SHORT, channel="analysis"))
+                assert (excluded.memories, excluded.skipped_turns, excluded.conversations) == (
+                    0,
+                    3,
+                    0,
+                )
+                assert (await replay()).memories == 0
+                assert state() == before
+
+            try:
+                short = await replay(turn(SHORT))
+            except EventIdentityConflict as error:
+                assert error.fields == ("content",) and str(error) == CONFLICT
+                refused = True
+            else:
+                assert (short.memories, short.skipped_turns) == (0, 1)
+                refused = False
+            assert refused == (name == "legacy" and not baseline)
+            assert (await gate.get(prefix.id, user_id=OWNER)).author_id == OWNER
+            assert state() == before
+
+            if name == "legacy":
+                # Commit a synthetic erasure between exact replay and the continuation check.
+                store = gate.store
+                generation = gate.capture_erasure_generation()
+
+                async def erase_after_store(memory, *, expected_generation):
+                    assert memory.id == prefix.id and expected_generation == generation
+                    result = await store(memory, expected_generation=expected_generation)
+                    await gate.forget(user_id=OWNER, project=PROJECT)
+                    return result
+
+                with patch.object(gate, "store", erase_after_store):
+                    try:
+                        await replay(turn(SHORT))
+                    except StoreInterruptedByForget:
+                        assert gate.capture_erasure_generation() != generation
+                    else:
+                        raise AssertionError("erasure failed to interrupt replay")
+                for part in (0, 1):
+                    assert await gate.get(identity(part), user_id=OWNER) is None
+            assert probe.calls == 2
+            canary.assert_not_called()
+        return "content" if refused else "skip"
+
+
+def main(revision):
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    root = Path.cwd()
+    assert Path(chatgpt_import.__file__).resolve() == root / "morgan_brain/app/chatgpt_import.py"
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == revision
+    assert not subprocess.check_output(["git", "status", "--porcelain"])
+    baseline = revision == BASE
+    cases = {
+        "legacy": {},
+        "user": {"user_id": "elsewhere"},
+        "project": {"project": "archive/chatgpt-holdout"},
+        "origin": {"origin_kind": OriginKind.REMEMBER},
+        "session": {"session_id": "chatgpt:other"},
+    }
+    with TemporaryDirectory() as temp:
+        folder = Path(temp).resolve()
+        outcomes = {
+            name: asyncio.run(guard(folder, name, changes, baseline))
+            for name, changes in cases.items()
+        }
+        cli = cli_controls(folder, baseline)
+    return {
+        "revision": revision,
+        "guard_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "python": platform.python_version(),
+        "sqlite": sqlite3.sqlite_version,
+        "system": platform.system(),
+        "cli": cli,
+        "continuations": outcomes,
+        "legacy_exact_exclusion_erasure": "passed",
+        "replay_embedding_and_canary_calls": 0,
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(sys.argv[1]), sort_keys=True))
