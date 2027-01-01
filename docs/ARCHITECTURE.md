@@ -133,6 +133,15 @@ that fails changes nothing. When the model answering already owns the space, onl
 without a vector are embedded, unless `--all` is given. The replacement advances the erasure
 generation, so a write prepared with the old model's vector is refused.
 
+A concurrent forget can remove an ID and a later import can reuse it for different text.
+Before replacing the index, Morgan checks the generation under the write lock. After one
+change it discards the prepared vectors and the list of IDs it planned to keep, then
+stages the current records again outside the lock. Even a forget in an unrelated project
+can repeat a full pass. If the active embedding space changed or the generation changes
+again during that retry, the command stops without replacing the index. Check the active
+model before running `morgan reembed` again. A late addition alone still needs only the
+missing records.
+
 Nothing embeds at open. A process's first embedding call carries the check
 (`CheckedEmbedder`): the five strings ride on the request that was being sent anyway, and the
 answer is compared with the recorded fingerprint. A model answering outside the tolerance is
