@@ -124,30 +124,39 @@ def prefixes(path, batch, known, stats):
     return pools
 
 
-def arms(mdpr, bm25, hybrid):
+def score_sum(mdpr, bm25):
+    """Normalize within the supplied prefixes, retaining dense-first order on ties."""
     totals = {}
-    for source in (mdpr[:16], bm25[:16]):
+    for source in (mdpr, bm25):
         if source:
             high, low = source[0][1], source[-1][1]
             for doc, score in source:
                 scaled = (score - low) / (high - low) if high != low else 0
                 totals[doc] = totals.get(doc, 0) + scaled
-    dense = [doc for doc, _ in mdpr[:64]]
-    sparse = [doc for doc, _ in bm25[:64]]
-    d, b = dense[:16], sparse[:16]
+    return sorted(totals, key=totals.get, reverse=True)[:8]
+
+
+def references(d, b, hybrid):
     interleave = (doc for pair in zip_longest(d, b) for doc in pair if doc is not None)
-    lists = {
+    return {
         "empty": [],
         "mdpr": d[:8],
         "bm25": b[:8],
         "hybrid": [doc for doc, _ in hybrid[:8]],
         "alternate": list(dict.fromkeys(interleave))[:8],
-        "score_sum": sorted(totals, key=totals.get, reverse=True)[:8],
     }
+
+
+def arms(mdpr, bm25, hybrid):
+    dense = [doc for doc, _ in mdpr[:64]]
+    sparse = [doc for doc, _ in bm25[:64]]
+    d, b = dense[:16], sparse[:16]
+    lists = references(d, b, hybrid)
+    lists["score_sum"] = score_sum(mdpr[:16], bm25[:16])
     for prefix, inputs in (("rrf", [d, b]), ("keyword", [b, d]), ("deep", [dense, sparse])):
         for k in (60, 10):
             lists[prefix + str(k)] = fusion.reciprocal_rank_fusion(inputs, k=k)[:8]
-    return lists, {"union16": set(totals), "union64": set(dense) | set(sparse)}
+    return lists, {"union16": set(d) | set(b), "union64": set(dense) | set(sparse)}
 
 
 def metrics(ranking, labels, positives):
@@ -173,60 +182,77 @@ def summarize(rows):
     }
 
 
-def language(directory):
+def cohort(directory):
     labels, groups, duplicates = judgments(directory)
     check(len(labels) >= 700 and len(groups) >= 400, "Insufficient topic or component coverage")
-    return replay(directory, labels, groups, duplicates)
+    return labels, groups, duplicates
+
+
+def language(directory):
+    return replay(directory, *cohort(directory))
+
+
+def batches(directory, labels, counts):
+    for batch in batched(sorted(labels), 250):
+        runs = {s: prefixes(directory / f"{s}.gz", batch, labels, counts[s]) for s in SOURCES}
+        for q in batch:
+            yield q, tuple(runs[s][q] for s in SOURCES)
 
 
 def replay(directory, labels, groups, duplicates):
     counts = defaultdict(Counter)
+    rankings = ((q, *arms(*sources)) for q, sources in batches(directory, labels, counts))
+    return evaluate(labels, groups, duplicates, counts, rankings, MATCHED, (60, 10))
+
+
+def evaluate(labels, groups, duplicates, counts, rankings, matched, comparison):
+    """The last two matched arms are the incumbent and candidate, in that order."""
+    before, after = comparison
+    incumbent, candidate = matched[-2:]
     scores = defaultdict(list)
     hashes = defaultdict(hashlib.sha256)
     paired = Counter()
     topics = {}
     fully = []
-    for batch in batched(sorted(labels), 250):
-        runs = {s: prefixes(directory / f"{s}.gz", batch, labels, counts[s]) for s in SOURCES}
-        for q in batch:
-            answers = labels[q]
-            n = sum(answers.values())
-            lists, unions = arms(*(runs[s][q] for s in SOURCES))
-            old, new = lists["rrf60"], lists["rrf10"]
-            for k in (60, 10):
-                lists[f"condensed{k}"] = [doc for doc in lists[f"rrf{k}"] if doc in answers]
-            for name, ranking in lists.items():
-                hashes[name].update(json.dumps([q, ranking]).encode() + b"\n")
-                scores[name].append(metrics(ranking, answers, n))
-            for name, union in unions.items():
-                covered = sum(answers.get(d, 0) for d in union)
-                scores[name].append(
-                    {
-                        "hit": covered > 0,
-                        "fraction": covered / n,
-                        "all": covered == n,
-                        "positive": covered,
-                        "oracle_recall8": min(8, covered) / n,
-                    }
-                )
-            topics[q] = [scores[name][-1]["ndcg"] for name in MATCHED]
-            a, b = topics[q][-2:]
-            paired["wins"] += b > a
-            paired["ties"] += b == a
-            paired["losses"] += b < a
-            paired["changed"] += old != new
-            paired["unjudged_additions"] += len(set(new) - set(old) - answers.keys())
-            if len(lists["condensed10"]) == len(lists["condensed60"]) == 8:
-                fully.append((a, b))
+    for q, lists, unions in rankings:
+        answers = labels[q]
+        n = sum(answers.values())
+        old, new = lists[incumbent], lists[candidate]
+        for k in comparison:
+            lists[f"condensed{k}"] = [doc for doc in lists[f"rrf{k}"] if doc in answers]
+        for name, ranking in lists.items():
+            hashes[name].update(json.dumps([q, ranking]).encode() + b"\n")
+            scores[name].append(metrics(ranking, answers, n))
+        for name, union in unions.items():
+            covered = sum(answers.get(d, 0) for d in union)
+            scores[name].append(
+                {
+                    "hit": covered > 0,
+                    "fraction": covered / n,
+                    "all": covered == n,
+                    "positive": covered,
+                    "oracle_recall8": min(8, covered) / n,
+                }
+            )
+        topics[q] = [scores[name][-1]["ndcg"] for name in matched]
+        a, b = topics[q][-2:]
+        paired["wins"] += b > a
+        paired["ties"] += b == a
+        paired["losses"] += b < a
+        paired["changed"] += old != new
+        paired["unjudged_additions"] += len(set(new) - set(old) - answers.keys())
+        if len(lists[f"condensed{before}"]) == len(lists[f"condensed{after}"]) == 8:
+            fully.append((a, b))
 
     stats = {name: summarize(rows) for name, rows in scores.items()}
-    deltas = {key: stats["rrf10"][key] - stats["rrf60"][key] for key in ("hit8", "recall")}
+    deltas = {key: stats[candidate][key] - stats[incumbent][key] for key in ("hit8", "recall")}
     for prefix in ("rrf", "keyword", "condensed", "deep"):
-        deltas[prefix] = stats[prefix + "10"]["ndcg"] - stats[prefix + "60"]["ndcg"]
+        if f"{prefix}{before}" in stats:
+            deltas[prefix] = stats[f"{prefix}{after}"]["ndcg"] - stats[f"{prefix}{before}"]["ndcg"]
     full = {"topics": len(fully)}
     if fully:
-        full["rrf60"], full["rrf10"] = map(fmean, zip(*fully, strict=True))
-        deltas["fully"] = full["rrf10"] - full["rrf60"]
+        full[incumbent], full[candidate] = map(fmean, zip(*fully, strict=True))
+        deltas["fully"] = full[candidate] - full[incumbent]
     blocks = [
         [len(g), *(sum(col) for col in zip(*(topics[q] for q in g), strict=True))] for g in groups
     ]
@@ -270,11 +296,11 @@ def interval(panels):
     return [draws[249], draws[9749]]
 
 
-def decision(reports, ci):
+def decision(reports, ci, matched=MATCHED):
     failed = []
     vectors = []
     for code, r in reports.items():
-        vector = [r["arms"][arm]["ndcg"] for arm in MATCHED]
+        vector = [r["arms"][arm]["ndcg"] for arm in matched]
         vectors.append(vector)
         r["margin"] = gap([vector])
         if r["margin"] <= 0:
@@ -292,7 +318,7 @@ def decision(reports, ci):
         name: summarize([r["arms"][name] for r in reports.values()])
         for name in next(iter(reports.values()))["arms"]
     }
-    strongest = max(MATCHED[:-1], key=lambda k: means[k]["ndcg"])
+    strongest = max(matched[:-1], key=lambda k: means[k]["ndcg"])
     return {
         "passed": not failed,
         "failed": failed,
