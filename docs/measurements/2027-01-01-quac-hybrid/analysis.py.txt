@@ -1,0 +1,111 @@
+"""Paired contextual comparisons. Run this file directly for the synthetic check."""
+
+import json
+
+import numpy as np
+
+RAW = ["lexical", "sqlite", "cosine", "cosine_all", "hybrid", "rrf", "first"]
+SWAP = [*RAW, "near_lexical", "near_sqlite", "near_rrf", "early", "local"]
+SIMPLE = RAW + [name + "_one" for name in RAW] + ["agree", "repeat"]
+EXTRA = ["empty", "near", "suppress", "thin", "oracle_a", "oracle_b"]
+ARMS = sorted(set(SWAP + SIMPLE + EXTRA))
+RANKERS = ["lexical", "rrf", "cosine_all"]
+
+
+def _totals(components, columns):
+    """Row zero is observed. Each other row resamples entire components with replacement."""
+    group, ids = np.unique(components, return_inverse=True)
+    n = len(group)
+    blocks = np.zeros((n, len(columns)), dtype=np.int64)
+    np.add.at(blocks, ids, np.asarray(columns, dtype=np.int64).T)
+    totals = np.empty((10001, len(columns)), dtype=np.int64)
+    totals[0] = blocks.sum(axis=0)
+    rng = np.random.default_rng(301)
+    for i in range(1, len(totals), 64):
+        batch = totals[i : i + 64]
+        indices = rng.integers(n, size=(len(batch), n))
+        batch[:] = blocks[indices].sum(axis=1)
+    return totals.T
+
+
+def _estimate(gain, denominator):
+    """Fractional gain and linear percentile interval over draws only."""
+    if np.any(denominator <= 0):
+        raise ValueError("Undefined rate in observed panel or component draw")
+    values = gain / denominator
+    return {"delta": float(values[0]), "ci95": np.percentile(values[1:], [2.5, 97.5]).tolist()}
+
+
+def evaluate(components, positive, hits, words):
+    """The caller checks top-one, negative returns and lexical parity before interpreting gates."""
+    arms = ARMS
+    cols = [positive, *(hits[k] for k in arms), *(words[k] for k in arms)]
+    data = np.asarray(cols)
+    if not components or data.shape != (len(cols), len(components)) or data.dtype.kind not in "bui":
+        raise ValueError("Expected nonempty aligned integer rows")
+    y, support, costs = data[0], data[1 : len(arms) + 1], data[len(arms) + 1 :]
+    if data.min() < 0 or y.max() > 1 or np.any(support > y) or costs.max() > 200:
+        raise ValueError("Invalid labels, hits or word counts")
+    totals = _totals(components, cols)
+    p = totals[0]
+    h = dict(zip(arms, totals[1 : len(arms) + 1], strict=True))
+    w = dict(zip(arms, totals[len(arms) + 1 :], strict=True))
+
+    # Compare integer counts before converting paired changes to rates.
+    best = np.maximum.reduce([h[k] for k in SWAP])
+    gap = h["near"] - best
+    a = _estimate(gap, p)
+    a["rival"] = max(SWAP, key=lambda k: h[k][0])
+    a["hit_margin"] = int(gap[0])
+    a["oracle_margin"] = int(h["oracle_a"][0] - best[0])
+    a["gates"] = {
+        "gain": bool(100 * gap[0] >= 3 * p[0]),
+        "oracle": bool(100 * a["oracle_margin"] >= 3 * p[0]),
+        "lower_bound": a["ci95"][0] > 0,
+    }
+    a["passed"] = all(a["gates"].values())
+
+    # Recompute eligibility and the cheapest eligible rival separately for every draw.
+    raw = np.maximum.reduce([h[k] for k in RAW])
+    eligible = {k: 50 * (raw - h[k]) <= p for k in SIMPLE}
+    cheapest = np.minimum.reduce([np.where(eligible[k], w[k], np.iinfo("i8").max) for k in SIMPLE])
+    savings = w["hybrid"] - w["suppress"]
+    margin = cheapest - w["suppress"]
+    b = _estimate(margin, cheapest)
+    b["rival"] = min((k for k in SIMPLE if eligible[k][0]), key=lambda k: w[k][0])
+    b["hit_margin"] = int(h["suppress"][0] - raw[0])
+    b["vs_hybrid"] = _estimate(savings, w["hybrid"])
+    b["oracle_words_saved"] = int(w["hybrid"][0] - w["oracle_b"][0])
+    b["thin_overshoot"] = int(w["suppress"][0] - w["thin"][0])
+    b["thin_hit_margin"] = int(h["suppress"][0] - h["thin"][0])
+    b["gates"] = {
+        "savings": bool(5 * savings[0] >= w["hybrid"][0]),
+        "quality": bool(-50 * b["hit_margin"] <= p[0]),
+        "cheaper": bool(20 * margin[0] >= cheapest[0]),
+        "beats_thin": b["thin_hit_margin"] > 0,
+        "lower_bound": b["ci95"][0] > 0,
+    }
+    b["passed"] = all(b["gates"].values())
+    raw_pairs = {k: _estimate(h["hybrid"] - h[k], p) for k in RANKERS}
+    return {"A": a, "B": b, "hybrid_vs": raw_pairs}
+
+
+if __name__ == "__main__":
+    # Unequal clusters. Two rival swaps tie overall and each wins on a different cluster.
+    hits = {k: [0, 0, 0] for k in ARMS}
+    words = {k: [100, 100, 100] for k in ARMS}
+    words["empty"] = [0, 0, 0]
+    hits.update(early=[1, 0, 0], local=[0, 1, 0], hybrid=[1, 0, 0], suppress=[1, 0, 0])
+    hits["near"] = hits["oracle_a"] = [1, 1, 0]
+    words["suppress"] = words["oracle_b"] = [80, 80, 80]
+    words["thin"] = [80, 80, 79]
+    result = evaluate(["b", "a", "a"], [True, True, False], hits, words)
+    a, b = result["A"], result["B"]
+    if a["passed"] or a["ci95"] != [0.0, 0.5] or not b["passed"] or b["thin_overshoot"] != 1:
+        raise RuntimeError("Synthetic paired checks failed")
+    # The cheap rival only qualifies if the draw excludes the first cluster.
+    words["lexical_one"] = [50, 50, 50]
+    second = evaluate(["b", "a", "a"], [True, True, False], hits, words)["B"]
+    if second["passed"] or second["ci95"] != [-0.6, 0.2]:
+        raise RuntimeError("Quality eligibility should be recomputed in every draw")
+    print(json.dumps(result, allow_nan=False))
