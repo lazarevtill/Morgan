@@ -1,0 +1,184 @@
+"""Count candidate cases in local Node.js releases. No storage or retrieval calls."""
+
+import hashlib
+import json
+import re
+import sys
+from collections import Counter, defaultdict
+from datetime import date
+from pathlib import Path
+
+TAGS = ("v14.0.0", "v18.0.0", "v22.14.0")
+DAYS = tuple(map(date.fromisoformat, ("2020-04-21", "2022-04-19", "2025-02-11")))
+PULL = r"https://github\.com/nodejs/node/pull/(\d+)"
+TYPE = {
+    "Application",
+    "Compile-time",
+    "Documentation-only",
+    "Runtime",
+    "End-of-Life",
+    "Deprecation revoked",
+}
+COMMIT = re.compile(
+    r"^\* \\\[\[\x60[0-9a-f]+\x60\]\(https://github\.com/nodejs/node/commit/[0-9a-f]+\)\] - "
+    r"(?:\*\*\(SEMVER-[A-Z]+\)\*\* )?(.+) \([^()]+\) \[#(\d+)\]\(" + PULL + r"\)$"
+)
+CATEGORIES = ("changed", "same", "absent")
+
+
+def key(text):
+    return " ".join(re.findall(r"[^\W_]+", text.casefold()))
+
+
+def snapshot(text, graph, headings, mapping):
+    source = {}
+    lines = re.split("^### ", text, flags=re.MULTILINE)[1:]
+    for block in lines:
+        title, body = block.split("\n", 1)
+        dep, name = re.fullmatch(r"(DEP\d{4}):? (.+)", title).groups()
+        assert dep not in source
+        normalized = key(name)
+        if normalized:
+            first = headings.setdefault(normalized, dep)
+            graph[dep].add(first)
+            graph[first].add(dep)
+        [kind] = re.findall(r"^Type: (.+)$", body, flags=re.MULTILINE)
+        category = kind.split(" (", 1)[0].rstrip(".")
+        assert category in TYPE
+        [metadata] = re.findall(r"<!-- YAML\n(.*?)-->", body, flags=re.DOTALL)
+        prs = set(re.findall(r"^ +pr-url: " + PULL + "$", metadata, flags=re.MULTILINE))
+        for pr in prs:
+            mapping[pr].add(dep)
+        source[dep] = (category, prs)
+    assert len(source) == text.count("\nType: ")
+    return source
+
+
+def bullets(text, mapping, graph, titles, counts):
+    day = None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            header = re.match(r"## (\d{4}-\d{2}-\d{2}), Version ", line)
+            day = date.fromisoformat(header[1]) if header else None
+        if not line.startswith("* ") or "/node/commit/" not in line:
+            continue
+        link = re.search(PULL + r"\)$", line)
+        if not link or link[1] not in mapping:
+            continue
+        counts["linked_bullets"] += 1
+        if day is None or not DAYS[0] < day <= DAYS[-1]:
+            counts["outside_window_or_undated"] += 1
+            continue
+        pr = link[1]
+        label = "PR" + pr
+        for dep in mapping[pr]:
+            graph[label].add(dep)
+            graph[dep].add(label)
+        match = COMMIT.fullmatch(line)
+        if not match or match[2] != pr:
+            counts["parse"] += 1
+            continue
+        title = match[1]
+        if not key(title) or re.search(
+            r"@|https?:|DEP[-_ ]?\d|#\d|\bPR\s*\d|\]\(", title, re.IGNORECASE
+        ):
+            counts["identifier_or_link"] += 1
+            continue
+        titles[key(title)][pr].append(day)
+
+
+def groups(graph, cases):
+    remaining = set(graph)
+    buckets = []
+    while remaining:
+        todo = [remaining.pop()]
+        seen = set()
+        while todo:
+            node = todo.pop()
+            seen.add(node)
+            todo.extend(graph[node] & remaining)
+            remaining -= graph[node]
+        block = Counter(cases[n] for n in seen if n in cases)
+        if block:
+            digest = hashlib.sha256("\n".join(sorted(seen)).encode()).hexdigest()
+            buckets.append((digest, block))
+    return sorted(buckets)
+
+
+def panel(blocks):
+    cells = sum((b for _, b in blocks), Counter())
+    prior = sum(bool(b["changed"] + b["same"]) for _, b in blocks)
+    return {
+        "groups": len(blocks),
+        "with_prior": prior,
+        "queries": sum(cells.values()),
+        "categories": {k: cells[k] for k in CATEGORIES},
+        "components_by_category": {k: sum(k in b for _, b in blocks) for k in CATEGORIES},
+        "split_sha256": hashlib.sha256("\n".join(h for h, _ in blocks).encode()).hexdigest(),
+        "passes": len(blocks) >= 30 and prior >= 10 and all(cells.values()) and len(cells) == 3,
+    }
+
+
+def screen(root):
+    files = {}
+    graph, mapping = defaultdict(set), defaultdict(set)
+    titles = defaultdict(lambda: defaultdict(list))
+    counts, snapshots, headings = Counter(), [], {}
+
+    def read(path):
+        data = (root / path).read_bytes()
+        files[path] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+        assert sum(f["bytes"] for f in files.values()) <= 9_000_000
+        return data.decode()
+
+    for tag in TAGS:
+        assert "The Node.js license applies to all parts" in read(tag + "/LICENSE")
+        snapshots.append(snapshot(read(tag + "/deprecations.md"), graph, headings, mapping))
+    for major in range(14, 23):
+        bullets(read(f"{TAGS[-1]}/CHANGELOG_V{major}.md"), mapping, graph, titles, counts)
+
+    candidates = defaultdict(list)
+    for title, by_pr in titles.items():
+        if len(by_pr) > 1:
+            counts["shared_title_bullets"] += sum(map(len, by_pr.values()))
+            continue
+        [(pr, dates)] = by_pr.items()
+        counts["repeated_title_bullets"] += len(dates) - 1
+        candidates[pr].append((min(dates), title))
+    cases = {}
+    for pr, options in candidates.items():
+        counts["extra_titles"] += len(options) - 1
+        if len(mapping[pr]) != 1:
+            counts["multiple_notices"] += 1
+            continue
+        [dep] = mapping[pr]
+        day, _ = min(options)
+        idx = 1 if day <= DAYS[1] else 2
+        after = snapshots[idx].get(dep)
+        if not after or pr not in after[1]:
+            counts["no_next_snapshot_link"] += 1
+            continue
+        before = snapshots[idx - 1].get(dep)
+        cases["PR" + pr] = (
+            "absent" if not before else "same" if before[0] == after[0] else "changed"
+        )
+    assert counts["linked_bullets"] == sum(counts.values()) - counts["linked_bullets"] + len(cases)
+    blocks = groups(graph, cases)
+    panels = {"dev": panel(blocks[::2]), "confirm": panel(blocks[1::2])}
+    assert sum(p["queries"] for p in panels.values()) == len(cases)
+    return {
+        "driver": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "files": files,
+        "python": sys.version.split()[0],
+        "snapshots": dict(zip(TAGS, map(len, snapshots), strict=True)),
+        "linked_prs": len(mapping),
+        "bullet_accounting": counts,
+        "accepted_bullets": len(cases),
+        "panels": panels,
+        "decision": "eligible" if all(p["passes"] for p in panels.values()) else "defer",
+    }
+
+
+if not __debug__:
+    raise SystemExit("Use Python with assertions enabled")
+print(json.dumps(screen(Path(sys.argv[1])), indent=2, sort_keys=True))
