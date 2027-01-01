@@ -1,0 +1,107 @@
+"""From the product checkout, set PYTHONPATH=$PWD and run python -B loopback.py.txt A or B."""
+
+import json
+import runpy
+import sys
+import tempfile
+from contextlib import contextmanager
+from hashlib import sha256
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from morgan_brain import team_context as sdk
+from morgan_brain.team_artifacts import TeamArtifact, publish_artifact
+from morgan_brain.team_client import TeamMemoryClient, TeamMemoryRequestError
+
+ARM = sys.argv[1]
+SPACE = "platform"
+if not __debug__ or ARM not in ("A", "B"):
+    raise ValueError("Use A or B with assertions enabled")
+assert Path(sdk.__file__).resolve() == Path.cwd() / "morgan_brain/team_context.py"
+
+
+@contextmanager
+def expect(client, batches):
+    # Forward all calls to the real HTTP client. Only compare paths and request bodies.
+    with patch.object(client, "_request", wraps=client._request) as calls:
+        yield
+    bodies = [{"ids": ids, **({"portable_namespace": True} if p else {})} for ids, p in batches]
+    assert [c.args for c in calls.call_args_list] == [("/platform/evidence", b) for b in bodies]
+
+
+def check(reader, other, notes, levels, previous):
+    root = levels[0][0]
+    ids = sum(levels, [])
+    if ARM == "B":
+        batches = [(levels[0], False), (levels[0] + levels[1], True)]
+        if len(levels) == 3:
+            batches += [(levels[2], False), (ids, True)]
+    else:
+        batches = [(level, False) for level in levels] + [(ids, True)]
+    with expect(reader, batches):
+        view = sdk.preview_artifact_context(reader, SPACE, root, selected_ids=ids[-2:][::-1])
+    assert view["root_id"] == root and view["current_at_export"] is (previous is None)
+    assert view["source_graph_complete"] and view["untrusted"]
+    assert not view["execution_authorized"] and not view["transfer_authorized"]
+    selected = [root, *ids[-2:]]
+    assert view["references"] == [
+        dict(memory_id=k, disclosure="included" if k in selected else "withheld",
+             revision_state="inactive" if previous and k == levels[-1][0] else "active")
+        for k in ids
+    ]
+    assert view["included"] == [
+        dict(memory_id=k, text=notes[k], content_sha256=sha256(notes[k].encode()).hexdigest())
+        for k in selected
+    ]
+    assert "withheld-marker" not in json.dumps(view)
+    original = previous or view
+    anchors = dict(expected_sha256=original["preview_sha256"],
+                   expected_namespace=original["source"]["namespace"])
+    if previous:
+        assert view["source"]["namespace"] == anchors["expected_namespace"]
+        with expect(reader, batches), pytest.raises(ValueError, match="no longer matches"):
+            sdk.revalidate_context_preview(reader, SPACE, previous, **anchors)
+    else:
+        with expect(other, batches[:1]), pytest.raises(TeamMemoryRequestError) as error:
+            sdk.revalidate_context_preview(other, SPACE, view, **anchors)
+        assert error.value.status == 403
+    return view, [len(batch) for batch, _ in batches]
+
+
+def run(url, keys):
+    writer, reader, other = (TeamMemoryClient(url, keys[name])
+                             for name in ("slack-demo", "local-demo", "other-demo"))
+    notes = {}
+
+    def put(sources=(), revises=()):
+        key = f"case-{len(notes)}"
+        doc = TeamArtifact(kind="distill" if sources else "capture", title=key,
+                           text=key if notes else "withheld-marker", origin="fixture",
+                           source_ids=list(sources))
+        saved = publish_artifact(writer, SPACE, doc, request_id=key, revises=revises)
+        identity = saved["memory_id"]
+        notes[identity] = doc.encode()
+        return identity
+
+    leaves = [put() for _ in range(29)]
+    middle = [put(leaves[:15]), put(leaves[15:])]
+    graphs = [[[put(leaves[:4])], leaves[:4]], [[put(middle)], middle, leaves]]
+    saved = [check(reader, other, notes, levels, None) for levels in graphs]
+    put(revises=[leaves[0]])
+    historical = [
+        check(reader, other, notes, levels, previous)
+        for levels, (previous, _) in zip(graphs, saved, strict=True)
+    ]
+    return dict(arm=ARM, widths=[w for _, w in saved], forbidden=len(saved),
+                historical=len(historical), stale_refused=len(historical))
+
+
+if __name__ == "__main__":
+    demo = runpy.run_path("examples/team-memory/demo.py")
+    with tempfile.TemporaryDirectory() as tmp:
+        service, keys = demo["make_demo_service"](Path(tmp))
+        with demo["serve_demo"](service) as url:
+            result = run(url, keys)
+    print(json.dumps(result))
