@@ -35,6 +35,23 @@ def gate(conn, embedder):
     )
 
 
+@pytest.mark.parametrize("expected", [None, 0])
+async def test_store_reads_generation_once_per_snapshot(expected):
+    conn = open_db(":memory:")
+    try:
+        writer = gate(conn, FakeEmbedder(dim=4))
+        event = Memory(id="example", user_id="owner", content="synthetic source")
+        statements = []
+        conn.set_trace_callback(statements.append)
+        # A fresh store checks preparation and write. Exact replay only prepares.
+        for reads in (2, 1):
+            statements.clear()
+            await writer.store(event, expected_generation=expected)
+            assert sum("from erasure_state" in sql.casefold() for sql in statements) == reads
+    finally:
+        conn.close()
+
+
 @pytest.mark.parametrize(
     ("erased_owner", "erased_project"),
     [("owner", "personal"), ("owner", "other-context"), ("other-owner", "personal")],

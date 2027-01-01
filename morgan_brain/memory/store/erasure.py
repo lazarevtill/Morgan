@@ -41,9 +41,12 @@ def advance_generation(conn: sqlite3.Connection) -> None:
         raise RuntimeError("Morgan erasure generation metadata is missing")
 
 
-def require_generation(conn: sqlite3.Connection, expected: int) -> None:
-    if read_generation(conn) != expected:
+def require_generation(conn: sqlite3.Connection, expected: int) -> int:
+    """Return the observed generation if it matches the caller's expectation."""
+    generation = read_generation(conn)
+    if generation != expected:
         raise StoreInterruptedByForget(
             "Store preparation crossed a committed forget; retry explicitly only if "
             "you still intend to store this memory"
         )
+    return generation
