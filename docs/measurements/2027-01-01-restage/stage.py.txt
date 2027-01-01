@@ -1,0 +1,322 @@
+"""Deterministic maintenance schedules with independent gate writes and a fresh index oracle."""
+
+import asyncio
+import json
+import os
+import resource
+import subprocess
+import sys
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from math import ceil
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import structlog
+
+import morgan_brain
+from morgan_brain.composition import build_memory_module
+from morgan_brain.config import Settings
+from morgan_brain.memory import fingerprint, snapshot
+from morgan_brain.memory.embedder import FakeEmbedder, hash_vector
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.reembed import reembed
+from morgan_brain.memory.store import erasure, spaces, vectors
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind
+
+NOW = datetime(2026, 12, 1, tzinfo=UTC)
+USER = "sample"
+DIM = 16
+SETTINGS = Settings.model_construct(embedding_model="fixed", embedding_dim=DIM)
+CANARIES = list(fingerprint.STRINGS)
+MODES = ("all", "backfill", "keep-target", "keep-other")
+ACTIONS = ("delete", "append", "same-copy", "same-edit", "new-copy", "new-edit")
+PANELS = {"dev": (17, 2, "depot"), "confirmation": (33, 11, "библиотека")}
+
+
+def clock():
+    return NOW
+
+
+def digest(value):
+    return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def schedules():
+    for mode in MODES:
+        yield mode, "stable", "none"
+        for trigger in ("batch", "end"):
+            for action in ACTIONS:
+                yield mode, action, trigger
+
+
+def corpus(panel):
+    n, at, prefix = PANELS[panel]
+    events = [
+        Memory(
+            id=f"{panel}-{i}",
+            user_id=USER,
+            project="source" if i == at else "archive",
+            origin_kind=OriginKind.IMPORT,
+            client="cli",
+            session_id=f"{prefix}-{i}",
+            content=f"{prefix}entry{i}",
+            source=MemorySource.USER_STATED,
+            created_at=NOW - timedelta(days=n - i),
+        )
+        for i in range(n)
+    ]
+    change = events[at].model_copy(
+        update={"id": f"{panel}-new", "session_id": f"{prefix}-new", "content": f"{prefix}revision"}
+    )
+    return events, change
+
+
+def manifest(panel):
+    events, change = corpus(panel)
+    return {
+        "rows": digest([m.model_dump(mode="json") for m in [*events, change]]),
+        "schedules": list(schedules()),
+        "spec": PANELS[panel],
+        "canaries": digest(CANARIES),
+        "dim": DIM,
+    }
+
+
+def gate(conn, *, enabled):
+    embedder = FakeEmbedder(DIM) if enabled else None
+    return MemoryGate(build_memory_module(conn, embedder=embedder, dim=DIM, clock=clock))
+
+
+def backup(path, reason, n):
+    copy = snapshot.take(str(path), into=path.parent / "copies", reason=reason, clock=clock)
+    assert copy.counts["memories"] == n
+
+
+async def capture(writer, events):
+    for event in events:
+        assert await writer.store(event) == event.id
+
+
+async def setup(conn, writer, path, events, mode, at):
+    # Start with no vectors, all vectors, or just one vector in the current space.
+    first = {"backfill": [], "all": events, "keep-target": [events[at]], "keep-other": [events[0]]}[
+        mode
+    ]
+    if first:
+        await capture(writer, first)
+        backup(path, "seed", len(first))
+        seed = await reembed(conn, FakeEmbedder(DIM), SETTINGS, everything=True, clock=clock)
+        assert (seed.embedded, seed.kept) == (len(first), 0)
+    existing = {event.id for event in first}
+    await capture(writer, [m for m in events if m.id not in existing])
+    return existing
+
+
+async def intervene(path, writer, action, live, target, change):
+    if action != "append":
+        version = writer.data_version()
+        backup(path, "forget", len(live))
+        await writer.forget(user_id=USER, project="source", unchanged_since=version)
+        del live[target.id]
+    if action != "delete":
+        event = change.model_copy(
+            update={
+                "id": target.id if action.startswith("same") else change.id,
+                "content": target.content if action.endswith("copy") else change.content,
+            }
+        )
+        await capture(writer, [event])
+        live[event.id] = event
+
+
+class Meter(FakeEmbedder):
+    def __init__(self, trigger, live, interrupt):
+        super().__init__(DIM)
+        self.live = live
+        self.trigger = trigger
+        self.interrupt = interrupt
+        self.fired = False
+        self.calls = []
+        self.lengths = []
+        self.obsolete = 0
+
+    async def embed_batch(self, texts):
+        assert 0 < len(texts) <= 16 and len(self.calls) < 12
+        marker = texts == CANARIES
+        self.calls.append(texts)
+        self.lengths.append("F" if marker else len(texts))
+        if not marker:
+            current = {m.content for m in self.live.values()}
+            self.obsolete += sum(t not in current for t in texts)
+        answer = await super().embed_batch(texts)
+        if (
+            len(self.calls) > 1
+            and not self.fired
+            and self.trigger == ("end" if marker else "batch")
+        ):
+            self.fired = True
+            await self.interrupt()
+        return answer
+
+
+async def observe(conn, reader, probe):
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    ids = [r[0] for r in conn.execute("SELECT id FROM memories ORDER BY id")]
+    records = [(await reader.get(key, user_id=USER)).model_dump(mode="json") for key in ids]
+    meta = [
+        (ident, user, project, json.loads(payload))
+        for ident, user, project, payload in conn.execute(
+            "SELECT id,user_id,project,payload FROM vec_meta ORDER BY id"
+        )
+    ]
+    metadata = []
+    packed = {}
+    for row in conn.execute(
+        "SELECT m.id,v.user_id,v.project,v.status,v.scope,v.author_id,v.embedding "
+        "FROM vec_items v LEFT JOIN vec_meta m ON v.rowid=m.rowid ORDER BY m.id"
+    ):
+        metadata.append(tuple(row[:-1]))
+        packed[row[0]] = row[-1].hex()
+    rank = list(
+        conn.execute(
+            "SELECT m.id,v.distance FROM vec_items v JOIN vec_meta m ON m.rowid=v.rowid "
+            "WHERE v.embedding MATCH ? AND k=64 AND v.user_id=? ORDER BY v.distance",
+            (vectors.pack(hash_vector(probe, DIM)), USER),
+        )
+    )
+    recall = await reader.recall(
+        MemoryQuery(user_id=USER, project="source", all_projects=True, text=probe, top_k=8)
+    )
+    fused = [m.model_dump(mode="json") for m in recall.memories]
+    return {
+        "records": digest(records),
+        "meta": digest(meta),
+        "index": digest(metadata),
+        "vectors": packed,
+        "order": [r[0] for r in rank],
+        "scores": [1 - r[1] for r in rank],
+        "fused": digest([recall.abstained, recall.reason, fused]),
+    }
+
+
+async def inspect(conn, reader, probe):
+    state = await observe(conn, reader, probe)
+    active = spaces.active(conn)
+    assert active and (active.model, active.dims, active.table_name) == ("fixed", DIM, "vec_items")
+    assert active.fingerprint == fingerprint.pack([hash_vector(t, DIM) for t in CANARIES])
+    return state, erasure.read_generation(conn)
+
+
+async def run_case(panel, schedule, path):
+    mode, action, trigger = schedule
+    events, change = corpus(panel)
+    n, at, _ = PANELS[panel]
+    live = {m.id: m for m in events}
+    target = events[at]
+    erased = action not in ("stable", "append")
+    with closing(open_db(str(path))) as conn, closing(open_db(str(path))) as other:
+        reader = gate(conn, enabled=True)
+        writer = gate(other, enabled=False)
+        prior = await setup(conn, writer, path, events, mode, at)
+        generation = erasure.read_generation(conn)
+
+        async def interrupt():
+            assert not conn.in_transaction
+            await intervene(path, writer, action, live, target, change)
+
+        meter = Meter(trigger, live, interrupt)
+        backup(path, "reembed", n)
+        result = await reembed(conn, meter, SETTINGS, everything=mode == "all", clock=clock)
+        assert meter.fired == (action != "stable") and not conn.in_transaction
+        # Use only current text as a query, even after a deletion.
+        probe = list(live.values())[-1].content if action != "stable" else target.content
+        actual, after = await inspect(conn, reader, probe)
+    with closing(open_db(str(path))) as reopened:
+        second = await inspect(reopened, gate(reopened, enabled=True), probe)
+    with closing(open_db(":memory:")) as fresh:
+        index = gate(fresh, enabled=True)
+        await capture(index, live.values())
+        expected = await observe(fresh, index, probe)
+        assert len(expected["vectors"]) == len(live)
+        assert all(
+            expected["vectors"][i] == vectors.pack(hash_vector(m.content, DIM)).hex()
+            for i, m in live.items()
+        )
+
+    bad = [key for key in expected if actual[key] != expected[key]]
+    if second != (actual, after):
+        bad.append("restart")
+    if after != generation + 1 + int(erased):
+        bad.append("generation")
+    kept = len(prior - {target.id}) if erased else len(prior)
+    if mode == "all":
+        kept = 0
+    if (result.embedded, result.kept) != (len(live) - kept, kept):
+        bad.append("counts")
+    lengths = meter.lengths
+    batches = [size for size in lengths if size != "F"]
+    if not (
+        2 <= lengths.count("F") <= 4
+        and lengths[0] == lengths[-1] == "F"
+        and len(batches) <= 2 * ceil(n / 16) + 1
+        and sum(batches) <= 2 * n + 1
+        and not meter.obsolete
+    ):
+        bad.append("work")
+    if action == "stable":
+        full, tail = divmod(n - kept, 16)
+        if lengths != ["F", *[16] * full, *([tail] if tail else []), "F"]:
+            bad.append("stable")
+    found = actual["vectors"]
+    want = expected["vectors"]
+    return {
+        "schedule": schedule,
+        "issues": bad,
+        "calls": lengths,
+        "requests": digest(meter.calls),
+        "obsolete": meter.obsolete,
+        "counts": [result.embedded, result.kept],
+        "expected_counts": [len(live) - kept, kept],
+        "generation_change": after - generation,
+        "missing": sorted(want.keys() - found.keys()),
+        "extra": sorted(found.keys() - want.keys(), key=str),
+        "wrong": [k for k in want if k in found and want[k] != found[k]],
+        "old": action.endswith("edit")
+        and found.get(next(reversed(live))) == vectors.pack(hash_vector(target.content, DIM)).hex(),
+        "expected": digest(expected),
+        "actual": digest(actual),
+        "reopened": digest(second[0]),
+    }
+
+
+def measure(panel):
+    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+    assert not subprocess.check_output(["git", "status", "--porcelain"])
+    assert len(os.sched_getaffinity(0)) == 1 and os.environ["PYTHONHASHSEED"] == "0"
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
+    cases = []
+    for plan in schedules():
+        with TemporaryDirectory() as tmp:
+            cases.append(asyncio.run(run_case(panel, plan, Path(tmp) / "events.db")))
+            assert sum(p.stat().st_size for p in Path(tmp).rglob("*") if p.is_file()) < 60 * 1024**2
+        assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss < 512 * 1024
+    assert len(cases) == 52
+    return {
+        "panel": panel,
+        "manifest": digest(manifest(panel)),
+        "cases": cases,
+        "head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        "driver": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "passed": sum(not c["issues"] for c in cases),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions are required")
+    _, arg = sys.argv
+    out = {p: manifest(p) for p in PANELS} if arg == "--manifest" else measure(arg)
+    print(json.dumps(out, sort_keys=True, separators=(",", ":")))
