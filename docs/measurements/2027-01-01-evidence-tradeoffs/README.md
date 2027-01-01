@@ -18,6 +18,38 @@ Gains use the stated baseline. A comparison with a weaker control can change the
 | Resume scanning after each embedding batch | Storage | [#239][repair] | [Cursor][cursor] | 8,192 records, eight paired runs per operator | Rebuild and backfill digests matched | Rebuild elapsed −62% and −65%, idle +12% on CPU 9 | Five recovery checks matched | Both saw faster large runs, only CPU 9 vetoed | Reject | [Paired intervals][stage] | Keep existing scan |
 | Pay for a cursor only after finding work | Storage | [#239][repair] | [Design only][plan] | 96 identical-code runs, then 65 originals plus 17 writes | Baseline failed the integrity check | No candidate timing | Warning persisted across repeated checks on one reader | Separate operator matched the append diagnostic on both revisions | Defer | [SQLite controls][late] | Leave the integrity check in place |
 
+## Retained receipts
+
+Maintainers can check the original aggregate numbers even if a branch disappears.
+The [manifest](manifest.json) pins each copy to its source commit, path, byte count
+and SHA-256. These eight files contain the scores already used for the decisions.
+
+| Experiment | CPU 4 | CPU 9 |
+| --- | --- | --- |
+| Page ranking | [Pooled replies](pooled-4.json) | [Pooled replies](pooled-9.json) |
+| Strict history | [Allocation and timing](history-4.json) | [Allocation and timing](history-9.json) |
+| Batch cursor | [Rebuild and controls](stage-4.json) | [Rebuild and controls](stage-9.json) |
+| Identical code | [No-work screen](idle-4.json) | [No-work screen](idle-9.json) |
+
+From this directory, verify a clean LF checkout without network access.
+
+```sh
+python -I -B - <<'PY'
+import hashlib, json, pathlib
+rows = json.loads(pathlib.Path("manifest.json").read_bytes())
+assert len(rows) == len({r["name"] for r in rows}) == 8
+for row in rows:
+    raw = pathlib.Path(row["name"]).read_bytes()
+    assert len(raw) == row["bytes"] and hashlib.sha256(raw).hexdigest() == row["sha256"]
+    json.loads(raw)
+PY
+```
+
+Full replay still requires the linked drivers, raw samples and exact product revisions.
+Keep the manifest's source branches and the linked candidate branches reachable until
+their commits have another durable reference. A commit ID alone cannot keep a Git object
+reachable. The article corpus and individual SQLite diagnostics are outside this archive.
+
 ## Why the larger numbers were insufficient
 
 Retrieval and runtime engineers should check these comparisons before reusing the results.
