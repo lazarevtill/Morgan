@@ -4,7 +4,8 @@ Handbook and client maintainers can use this study to decide whether to add a ru
 withholds retrieved text. **Reject both rules on development.** Even with labels to choose
 the cutoff, Morgan's score margin correctly withheld text on only 24 of 752 unanswerable
 turns. A client checking for new question terms reached 207 but lost 513 complete evidence
-hits. The [protocol](protocol.md) stopped both proposals before confirmation.
+hits. The [protocol](protocol.md) stopped both proposals before confirmation. See the
+[decision log](wave.md) for the trade-offs and next steps.
 
 ## What the reader knew
 
