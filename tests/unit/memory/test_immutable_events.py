@@ -1,9 +1,11 @@
 """Durable assertion identity is separate from index preparation and ingestion time."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
+from pydantic import ValidationError
 
 from morgan_brain.composition import build_memory_module
 from morgan_brain.memory.embedder import FakeEmbedder
@@ -38,6 +40,81 @@ def event(**changes):
     return Memory.model_validate(
         {"id": "stable", "user_id": "owner", "content": "Synthetic tea preference", **changes}
     )
+
+
+@pytest.fixture(params=[0, 1])
+def repeated_hour(request):
+    try:
+        zone = ZoneInfo("America/New_York")
+    except ZoneInfoNotFoundError:
+        pytest.skip("New York fold tests require local IANA zone data")
+    return datetime(2022, 11, 6, 1, 30, tzinfo=zone, fold=request.param)
+
+
+def test_event_aliases_refuse_the_other_occurrence_of_a_repeated_hour(repeated_hour):
+    other = repeated_hour.replace(fold=1 - repeated_hour.fold)
+    with pytest.raises(ValidationError, match="conflicting event time aliases"):
+        event(created_at=repeated_hour, effective_at=other)
+
+
+def test_event_aliases_accept_the_same_instant_in_either_order(repeated_hour):
+    utc = datetime(2022, 11, 6, 5 + repeated_hour.fold, 30, tzinfo=UTC)
+    fresh = repeated_hour.replace(tzinfo=ZoneInfo.no_cache("America/New_York"))
+    for alias in (utc, fresh, repeated_hour.isoformat()):
+        assert event(created_at=repeated_hour, effective_at=alias).created_at is repeated_hour
+        assert event(created_at=alias, effective_at=repeated_hour).created_at.astimezone(UTC) == utc
+    with pytest.raises(ValidationError, match="conflicting event time aliases"):
+        event(created_at=utc + timedelta(microseconds=1), effective_at=repeated_hour)
+
+
+async def test_replay_compares_the_selected_offset_without_rewriting_it(stack, repeated_hour):
+    gate, conn, embedder, _ = stack
+    original = event(created_at=repeated_hour)
+    await gate.store(original)
+    stored_time = conn.execute("SELECT created_at FROM memories").fetchone()[0]
+    assert stored_time == repeated_hour.isoformat()
+    changes = conn.total_changes
+    assert await gate.store(original) == original.id
+    for changed in (
+        repeated_hour.replace(fold=1 - repeated_hour.fold),
+        repeated_hour.replace(microsecond=1),
+    ):
+        with pytest.raises(EventIdentityConflict) as exc:
+            await gate.store(event(created_at=changed))
+        assert exc.value.fields == ("created_at",)
+    assert conn.total_changes == changes and embedder.calls == 1
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("0001-01-01T00:00:00+01:00", "0001-01-01T01:00:00+02:00"),
+        ("9999-12-31T23:00:00-01:00", "9999-12-31T22:00:00-02:00"),
+    ],
+)
+def test_aliases_do_not_require_a_representable_utc_datetime(left, right):
+    assert event(created_at=left, effective_at=right).created_at.isoformat() == left
+
+
+def test_time_aliases_keep_naive_and_unparsed_values_distinct():
+    naive = "2022-11-06T01:30:00"
+    assert event(created_at=None, effective_at=None).created_at is None
+    assert event(created_at=0, effective_at=0).created_at == datetime(1970, 1, 1, tzinfo=UTC)
+    assert event(created_at=naive, effective_at=naive).created_at.tzinfo is None
+    for other in (None, naive + "+00:00"):
+        with pytest.raises(ValidationError, match="conflicting event time aliases"):
+            event(created_at=naive, effective_at=other)
+
+
+@pytest.mark.parametrize("legacy", [None, "2026-09-01T00:00:00"])
+async def test_legacy_replay_can_omit_time_but_cannot_assign_utc(stack, legacy):
+    gate, conn, _, now = stack
+    await gate.store(event())
+    conn.execute("UPDATE memories SET created_at=?", (legacy,))
+    conn.commit()
+    assert await gate.store(event()) == "stable"
+    with pytest.raises(EventIdentityConflict, match="created_at"):
+        await gate.store(event(created_at=now))
 
 
 async def test_replay_does_no_embedding_or_index_writes_and_does_not_mutate_caller(stack):
