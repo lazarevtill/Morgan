@@ -33,8 +33,8 @@ All supplied branches are independent evidence; sorting is presentation, not inf
 
 ## Replay and search
 
-Unchanged reimports add no memories and do not re-embed. Reusing a message identity with
-changed content, actor, or known conversation provenance fails closed. Legacy records with
+Unchanged reimports add no memories and do not re-embed. Each stored piece must match
+the supplied content, actor and known conversation provenance. Legacy records with
 empty session IDs are not retroactively attributed. Previously owner-attributed user records
 now raise an identity conflict on replay; they are not silently accepted or rewritten.
 Exact replay can preserve a legacy owner-labelled assistant record only when its source is
@@ -44,7 +44,18 @@ explicit event time must still match; the stored session is empty or matches the
 A resumed import may run from a different working directory. This exception does not apply to
 unrelated events and does not rewrite historical attribution. Old records that a previous
 importer wrongly accepted are not silently deleted or reclassified.
-An interrupted import may have committed earlier messages; replay safely resumes them.
+
+When every supplied piece of a visible, nonempty turn matches, the importer checks the
+next piece ID for the same owner. If it finds an imported piece in the same project
+whose session ID matches the conversation or is empty on a legacy record, it treats
+the turn as shortened. It reports a content conflict and keeps the original evidence.
+Only the next ID is checked, so a gap can hide a later piece. Comparison uses the
+split text and cannot detect changes to whitespace stripped at the edges of pieces.
+
+The importer commits pieces individually. Earlier commits survive an interruption or a
+later conflict. A replay can add a missing suffix after an exact prefix. Without a completion
+marker, an append looks the same as resuming an interrupted turn. Missing, empty and
+filtered turns do not trigger this check or delete evidence.
 
 The existing archive/holdout project split remains: roughly 20% of conversations are in
 `archive/chatgpt-holdout`, separate from `archive/chatgpt`. Search an explicit scope, or use
