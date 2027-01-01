@@ -5,6 +5,10 @@ possible nDCG@8 under the proposed rule was **at most 0.7711**. SQLite BM25 alre
 scored **0.7854**. The [protocol](protocol.md) required beating the strongest control
 by 0.020. We stopped without changing the product or scoring evaluation questions.
 
+The [follow-up with field-aware controls](subject.md) found a stronger comparison.
+Prioritizing complete subject phrases before BM25 reached 0.90300. On this panel,
+even a perfect order inside every primary tie could no longer clear the required gain.
+
 | Hypothesis | Owner | Baseline | Candidate | Dataset | Quality delta | Cost delta | Security | Independent reproduction | Decision | Evidence | Next step |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Break shared-word ties with exact overlap | Retrieval | FTS5 BM25 | Optimistic stable bound | 965 FreebaseQA dev questions | At most −0.01426 nDCG@8 vs FTS | Same eight slots, no inference | One disposable project | Identical receipt on CPU 9 | Reject | [Receipt](development.json) | Keep existing scoring |
