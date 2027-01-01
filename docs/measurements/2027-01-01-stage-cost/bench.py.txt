@@ -1,0 +1,305 @@
+"""Offline reembed benchmark. Run prepare, run or steps with PANEL DIR [CELL ...]."""
+
+import asyncio
+import importlib.metadata
+import json
+import os
+import platform
+import resource
+import shutil
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from datetime import UTC, datetime
+from hashlib import file_digest, sha256
+from itertools import batched
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import CLOCK_MONOTONIC_RAW, clock_gettime_ns, process_time_ns
+
+import structlog
+
+import morgan_brain
+from morgan_brain.composition import build_memory_module
+from morgan_brain.config import Settings
+from morgan_brain.memory import fingerprint, snapshot
+from morgan_brain.memory.embedder import FakeEmbedder, hash_vector
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.reembed import reembed
+from morgan_brain.memory.store import erasure, spaces, vectors
+from morgan_brain.memory.store.db import open_db, open_readonly
+from morgan_brain.models import Memory, MemorySource, OriginKind
+
+BASE = "83579f02bea8a92e231df99f4bde61dfb7363764"
+PANELS = {"dev": (54173, 8192), "confirmation": (80639, 8193)}
+CELLS = ("all", "backfill", "small", "sparse", "noop", "wide")
+CANARIES = list(fingerprint.STRINGS)
+PROGRESS = []
+
+
+def clock():
+    return datetime(2026, 12, 1, tzinfo=UTC)
+
+
+def tick():
+    return clock_gettime_ns(CLOCK_MONOTONIC_RAW), process_time_ns()
+
+
+def digest(obj):
+    return sha256(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def file_hash(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def inputs(panel, cell):
+    seed, n = PANELS[panel]
+    n = {"small": 256, "wide": 1024}.get(cell, n)
+    dims = 1024 if cell == "wide" else 32
+    rows = []
+    for i in range(n):
+        j = i if panel == "dev" else n - 1 - i
+        key = sha256(f"{seed}/{j}".encode()).hexdigest()[:24]
+        text = (
+            f"В журнале {seed} запись {j} отмечена для повторной сверки при передаче смены."
+            if j % 3 == 0
+            else f"Log {seed} entry {j} needs another check when the next shift takes over."
+        )
+        rows.append((key, f"owner-{j % 2}", f"project-{j % 5}", text))
+    return rows, Settings.model_construct(embedding_model="fixed", embedding_dim=dims)
+
+
+def missing(cell, i):
+    return cell == "backfill" or (cell == "sparse" and i % 32 == 31)
+
+
+async def populate(conn, path, rows, settings, cell):
+    dims = settings.embedding_dim
+    gates = [
+        MemoryGate(build_memory_module(conn, dim=dims, embedder=e, clock=clock))
+        for e in (None, FakeEmbedder(dims))
+    ]
+    for i, (identity, user, project, text) in enumerate(rows):
+        event = Memory(
+            id=identity,
+            user_id=user,
+            project=project,
+            content=text,
+            author_id=user,
+            source=MemorySource.USER_STATED,
+            origin_kind=OriginKind.REMEMBER,
+        )
+        enabled = i > 0 and not missing(cell, i)
+        assert await gates[int(enabled)].store(event) == identity
+        if i == 0 and cell != "backfill":
+            with TemporaryDirectory() as folder:
+                snapshot.take(str(path), into=Path(folder), reason="seed", clock=clock)
+                result = await reembed(
+                    conn, FakeEmbedder(dims), settings, everything=False, clock=clock
+                )
+                assert result.embedded == 1
+
+
+def prepare(path, rows, settings, cell):
+    with closing(open_db(str(path))) as conn:
+        asyncio.run(populate(conn, path, rows, settings, cell))
+        assert tuple(conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()) == (0, 0, 0)
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("PRAGMA page_size").fetchone()[0] == 4096
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        n = len(rows) - sum(missing(cell, i) for i in range(len(rows)))
+        assert conn.execute("SELECT count(*) FROM vec_items").fetchone()[0] == n
+        assert conn.execute("SELECT count(*) FROM vec_meta").fetchone()[0] == n
+    assert not list(path.parent.glob(path.name + "-*"))
+    return {
+        "db": file_hash(path),
+        "bytes": path.stat().st_size,
+        "rows": len(rows),
+        "corpus": digest(rows),
+        "dims": settings.embedding_dim,
+        "initial_vectors": n,
+    }
+
+
+class Meter(FakeEmbedder):
+    def __init__(self, dims):
+        super().__init__(dims)
+        self.calls = []
+
+    async def embed_batch(self, texts):
+        self.calls.append(texts)
+        return await super().embed_batch(texts)
+
+
+def log_progress(logger, method, event):
+    if event["event"] == "reembed.progress":
+        PROGRESS.append(event["embedded"])
+    raise structlog.DropEvent
+
+
+def diagnostic(conn):
+    stats = {"total": 0, "selection": 0, "selects": 0, "locked_selects": 0}
+    selecting = False
+
+    def trace(sql):
+        nonlocal selecting
+        q = " ".join(sql.upper().split())
+        selecting = q.startswith("SELECT ") and "FROM MEMORIES " in q and "STAGED_VECTORS" in q
+        if selecting:
+            stats["selects"] += 1
+            stats["locked_selects"] += int(conn.in_transaction)
+
+    def step():
+        stats["total"] += 1
+        if selecting:
+            stats["selection"] += 1
+        return 0
+
+    conn.set_trace_callback(trace)
+    conn.set_progress_handler(step, 1)
+    return stats
+
+
+async def timed(path, settings, force, steps):
+    meter = Meter(settings.embedding_dim)
+    PROGRESS.clear()
+    stats = {}
+    with closing(open_db(str(path))) as conn:
+        before = erasure.read_generation(conn)
+        start = tick()
+        copy = snapshot.take(
+            str(path), into=path.parent / "snapshots", reason="reembed", clock=clock
+        )
+        if steps:
+            stats["vm"] = diagnostic(conn)
+        begin = tick()
+        result = await reembed(conn, meter, settings, everything=force, clock=clock)
+        end = tick()
+        if steps:
+            conn.set_progress_handler(None, 0)
+            conn.set_trace_callback(None)
+    stop = tick()
+    if not steps:
+        for key, a, b in (("total_ns", start, stop), ("core_ns", begin, end)):
+            stats[key] = [y - x for x, y in zip(a, b, strict=True)]
+            assert min(stats[key]) > 0
+    return stats, copy, before, meter.calls, result
+
+
+def validate(path, rows, settings, before):
+    packed = sha256()
+    dims = settings.embedding_dim
+    with closing(open_readonly(str(path))) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert erasure.read_generation(conn) == before + 1
+        space = spaces.active(conn)
+        assert space and (space.model, space.dims, space.table_name) == ("fixed", dims, "vec_items")
+        assert space.fingerprint == fingerprint.pack([hash_vector(t, dims) for t in CANARIES])
+        assert conn.execute("SELECT count(*) FROM vec_items").fetchone()[0] == len(rows)
+        assert conn.execute("SELECT count(*) FROM vec_meta").fetchone()[0] == len(rows)
+        current = conn.execute(
+            "SELECT e.id,e.user_id,e.project,e.content,m.user_id,m.project,m.payload,"
+            "v.user_id,v.project,v.author_id,v.status,v.scope,v.embedding FROM memories e "
+            "LEFT JOIN vec_meta m ON e.id=m.id LEFT JOIN vec_items v ON v.rowid=m.rowid "
+            "ORDER BY e.rowid"
+        )
+        for record, expected in zip(current, rows, strict=True):
+            _, user, project, text = expected
+            assert record[:4] == expected and record[4:6] == (user, project)
+            assert json.loads(record[6]) == {"content": text, "user_id": user}
+            assert record[7:12] == (user, project, user, "stored", "private")
+            assert record[12] == vectors.pack(hash_vector(text, dims))
+            packed.update(record[12])
+    return {
+        "vectors": packed.hexdigest(),
+        "fingerprint": sha256(space.fingerprint).hexdigest(),
+        "space_id": space.id,
+        "generation": before + 1,
+    }
+
+
+def measure(source, entry, rows, settings, cell, steps):
+    force = cell in ("all", "small", "wide")
+    wanted = [row[3] for i, row in enumerate(rows) if force or missing(cell, i)]
+    expected = [CANARIES, *map(list, batched(wanted, 16)), CANARIES]
+    assert (entry["corpus"], entry["dims"]) == (digest(rows), settings.embedding_dim)
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "events.db"
+        shutil.copyfile(source, path)
+        assert file_hash(path) == entry["db"]
+        stats, copy, before, calls, result = asyncio.run(timed(path, settings, force, steps))
+        assert copy.counts["memories"] == len(rows)
+        assert calls == expected and [
+            *range(16, len(wanted), 16),
+            *([len(wanted)] if wanted else []),
+        ] == PROGRESS
+        assert (result.embedded, result.kept) == (len(wanted), len(rows) - len(wanted))
+        if steps:
+            assert stats["vm"]["selects"] >= len(calls) and stats["vm"]["locked_selects"] == 1
+            assert 0 < stats["vm"]["selection"] < stats["vm"]["total"]
+        stats["outcome"] = {
+            "embedded": result.embedded,
+            "kept": result.kept,
+            "snapshot": copy.bytes,
+            "calls": len(calls),
+            "requests": digest(calls),
+            "progress": digest(PROGRESS),
+            **validate(path, rows, settings, before),
+        }
+        return {"input": entry, **stats}
+
+
+def main(mode, panel, directory, *cells):
+    root = Path(directory)
+    manifest = root / "manifest.json"
+    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+    assert not subprocess.check_output(["git", "status", "--porcelain"])
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    assert mode in ("prepare", "run", "steps") and os.environ["PYTHONHASHSEED"] == "0"
+    (cpu,) = os.sched_getaffinity(0)
+    order = cells or CELLS
+    assert len(set(order)) == len(order) and set(order) <= set(CELLS)
+    structlog.configure(processors=[log_progress])
+    versions = {
+        "python": platform.python_version(),
+        "sqlite": sqlite3.sqlite_version,
+        "sqlite_vec": importlib.metadata.version("sqlite-vec"),
+        "pydantic": importlib.metadata.version("pydantic"),
+    }
+    signature = {"panel": panel, "driver": file_hash(Path(__file__)), "versions": versions}
+    output = {}
+    report = {"mode": mode, "head": head, "cpu": cpu, "order": order, "cells": output, **signature}
+    if mode == "prepare":
+        assert head == BASE
+        root.mkdir(mode=0o700)
+    else:
+        meta = json.loads(manifest.read_bytes())
+        assert meta["head"] == BASE and all(meta[k] == v for k, v in signature.items())
+
+    for cell in order:
+        rows, settings = inputs(panel, cell)
+        # The no-op control starts from the same complete vector index.
+        file_cell = "all" if cell == "noop" else cell
+        path = root / f"{file_cell}.db"
+        if mode == "prepare":
+            other = next((output[k] for k in ("all", "noop") if k in output), None)
+            output[cell] = (
+                other if other and file_cell == "all" else prepare(path, rows, settings, cell)
+            )
+        else:
+            output[cell] = measure(path, meta["cells"][cell], rows, settings, cell, mode == "steps")
+    report["rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    assert report["rss_kib"] < 256 * 1024
+    payload = json.dumps(report, separators=(",", ":"), sort_keys=True)
+    if mode == "prepare":
+        manifest.write_text(payload + "\n")
+    print(payload)
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    main(*sys.argv[1:])
