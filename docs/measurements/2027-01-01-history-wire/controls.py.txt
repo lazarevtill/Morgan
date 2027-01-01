@@ -3,12 +3,15 @@
 import argparse
 import asyncio
 import json
+import logging
 import runpy
 from contextlib import closing
 from dataclasses import asdict, replace
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+import structlog
 
 from morgan_brain.app.chat import TurnRequest
 from morgan_brain.app.strict_context import (
@@ -290,6 +293,7 @@ async def run(reuse):
 
 
 if __name__ == "__main__":
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.WARNING))
     parser = argparse.ArgumentParser()
     parser.add_argument("--reuse", action="store_true", help="Both arms include PR 192")
     print(
