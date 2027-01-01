@@ -58,6 +58,7 @@ make those private artifacts available to a fresh clone.
 | [Public Go release history](2026-12-31-release-history/README.md) | On 45 dated questions Morgan tied indexed SQL and date-ordered keyword lookup. Includes restart checks, scoped source withdrawal and the [wave decisions](2026-12-31-release-history/wave.md). |
 | [September closing checks](2026-09-phase0-closing.md) | Migration, recovery, provider and configuration acceptance against that baseline. |
 | [Fact recall allocations](2026-12-31-fact-projection/README.md) | Deferring full fact records cut peak traced Python allocations by 45.81% on a replicated synthetic workload. |
+| [Fact recall word comparisons](2027-01-01-fact-word-cost/README.md) | A dense prefix exposed a regression. Stopping after all query terms matched saved 49.80% and 50.20% on a second set of public questions. |
 | [Exact reads of facts with shared supports](2026-12-31-shared-support/README.md) | The 33.63% development saving did not repeat on smaller groups. An independent mixed control also failed. |
 | [Process memory during fact recall](2026-12-31-process-footprint/README.md) | Peak resident memory fell 8.37% at 1,024 facts per project. No practical saving at 16 or 128 facts met the threshold. |
 | [Temporal row lifetime](2026-12-31-temporal-rows/README.md) | Cursor iteration saved 11.64% of traced peak allocation and raised p95 latency 25.10%. Rejected on the mixed workload. |

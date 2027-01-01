@@ -1,0 +1,33 @@
+diff --git a/morgan_brain/memory/knowledge/extract.py b/morgan_brain/memory/knowledge/extract.py
+index 40f7b7c1035034d89bf2dffcc215a41b57c66f2f..830c1ecaefd434c9122df7f24ade18e8b60ace87 100644
+--- a/morgan_brain/memory/knowledge/extract.py
++++ b/morgan_brain/memory/knowledge/extract.py
+@@ -261,12 +261,22 @@ def content_words(text: str) -> set[str]:
+ def shared_words(terms: set[str], text: str) -> int:
+     """How many of *terms* (from ``content_words``) *text* mentions, endings aside."""
+     mentioned = content_words(text)
+-    return sum(any(_same_word(term, word) for word in mentioned) for term in terms)
+-
+-
+-def _same_word(a: str, b: str) -> bool:
+-    shorter, longer = sorted((a, b), key=len)
+-    return a == b or (len(shorter) >= _MIN_STEM and longer.startswith(shorter))
++    score = 0
++    for term in terms:
++        if term in mentioned:
++            score += 1
++            continue
++        length = len(term)
++        if length < _MIN_STEM:
++            continue
++        for word in mentioned:
++            size = len(word)
++            if (size > length and word.startswith(term)) or (
++                _MIN_STEM <= size < length and term.startswith(word)
++            ):
++                score += 1
++                break
++    return score
+
+
+ def _words_with_position(text: str) -> list[tuple[str, bool]]:
