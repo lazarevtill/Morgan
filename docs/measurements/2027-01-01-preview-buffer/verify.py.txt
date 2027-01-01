@@ -1,0 +1,114 @@
+"""Check a directory of raw trial receipts. Pass --timed to rescore the warm comparison."""
+
+import json
+import sys
+from itertools import product
+from pathlib import Path
+
+import release_controls as controls
+import release_timing as warm
+
+A, C = warm.timing.BASE, warm.timing.BOUNDED
+E = "420b4a805f8485beebf4e449b648b223a0f9b56f"
+MIB = 1024**2
+
+
+def verify(path, timed):
+    def read(name):
+        return json.loads((path / (name + ".json")).read_bytes())
+
+    frozen = read("inputs")
+    seed = frozen["seed"]
+    assert seed in (44221, 73513)
+    manifest = frozen["manifest"]
+    normal = {k: manifest[k] for k in warm.timing.FLOOR_MS}
+    cpu = read("A")["cpu"]
+    assert len(cpu) == 1
+    for arm in "CE":
+        assert read("guard-" + arm) == {"streams": 8, "cli": 11, "passed": True}
+    peaks = {}
+    for arm in "ABCE":
+        r = read(arm)
+        assert (r["arm"], r["seed"], r["cpu"], r["manifest"]) == (arm, seed, cpu, normal)
+        cli = {
+            (t["case"], t["headroom_mib"], t["repeat"]): t["status"]
+            for t in r["trials"]
+            if t["mode"] == "cli"
+        }
+        assert len(r["trials"]) == (18 if arm == "B" else 26)
+        assert r["capacity_passed"] and len(cli) == 18
+        for name, h, repeat in product(("small", "medium", "multibyte"), (64, 128, 384), (1, 2)):
+            status = cli[name, h, repeat]
+            assert status == 0 or (arm == "A" and h < 384 and status == "MemoryError")
+            if arm == "A":
+                assert any(
+                    cli[name, size, 1] == cli[name, size, 2] == "MemoryError" for size in (64, 128)
+                )
+        assert r["memory_errors"] == sum(v == "MemoryError" for v in cli.values())
+        for t in r["trials"]:
+            size = normal[t["case"]]["bytes"]
+            assert t["cap_bytes"] == (size if arm == "B" or size == 8 * MIB else 256 * MIB)
+            if t["mode"] != "cli":
+                assert t["status"] == 0
+                peaks[arm, t["case"], t["mode"]] = t
+    for name in normal:
+        for key in controls.RSS:
+            new = peaks["E", name, "rss"][key]
+            for arm in "AC":
+                old = peaks[arm, name, "rss"][key]
+                assert new - old <= 4096 or 10 * new <= 11 * old, (name, arm, key, old, new)
+    old, new = (peaks[arm, "small", "trace"][controls.TRACE] for arm in "AE")
+    assert old - new >= 128 * MIB and 5 * new <= old
+
+    def check_head(data, names):
+        assert data["heads"] == {"A": A, "C": C, "E": E}
+        assert data["sha256"] == {key: manifest[key]["sha256"] for key in names}
+        assert (data["seed"], data["cpu"]) == (seed, cpu)
+
+    extra = read("controls")
+    check_head(extra, ("small", "reduced", "escaped", "literal", "field"))
+    assert len(extra["trials"]) == 39
+    diagnostic = [t for t in extra["trials"] if t["arm"] == "one_read"]
+    assert [(t["case"], t["mode"], t["repeat"]) for t in diagnostic] == [
+        ("small", "cli", 1),
+        ("small", "cli", 2),
+        ("reduced", "trace", 1),
+    ]
+    assert all(t["headroom_mib"] == 64 and t["cap_bytes"] == 256 * MIB for t in diagnostic[:2])
+    assert diagnostic[2]["status"] == 0 and diagnostic[2]["cap_bytes"] == 8 * MIB
+    assert extra["one_read_memory_errors"] == sum(t["status"] == "MemoryError" for t in diagnostic)
+    checked = {"savings": {}, "veto": []}
+    for name in ("reduced", "escaped", "literal", "field"):
+        order = controls.ORDERS if name == "reduced" else ("ACE",)
+        for n, arms in enumerate(order, 1):
+            for mode in ("trace",) if name == "reduced" else ("trace", "rss"):
+                group = [
+                    t
+                    for t in extra["trials"]
+                    if (t["case"], t["mode"], t["repeat"]) == (name, mode, n) and t["arm"] in "ACE"
+                ]
+                assert "".join(t["arm"] for t in group) == arms
+                assert all(t["status"] == 0 and t["cap_bytes"] == 8 * MIB for t in group)
+                for metric in (controls.TRACE,) if mode == "trace" else controls.RSS:
+                    controls.compare(checked, name, n, {t["arm"]: t for t in group}, metric)
+    assert checked["savings"] == extra["savings"]
+    assert checked["veto"] == extra["veto"]
+    print(seed, cpu, "small peak bytes", old, new, "vetoes", checked["veto"])
+    assert extra["decision"] == "pass" and not checked["veto"]
+    if timed:
+        r = read("time")
+        check_head(r, normal)
+        assert tuple(r["orders"]) == warm.ORDERS and len(r["workers"]) == len(warm.ORDERS)
+        score = json.loads(json.dumps(warm.score(r["triplets_ns_A_C_E"]), default=float))
+        assert all(r[key] == value for key, value in score.items())
+        print(score["decision"], score["reduced_p95"])
+        for name, pairs in score["results"].items():
+            print(name, [(p, v["ns"]["p95"], v["veto"]) for p, v in pairs.items()])
+        assert score["decision"] == "pass"
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    assert len(sys.argv) == 2 or sys.argv[2:] == ["--timed"]
+    verify(Path(sys.argv[1]), sys.argv[2:] == ["--timed"])

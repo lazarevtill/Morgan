@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Supply absolute clean checkout paths, a seed, a logical CPU and a new output directory.
+set -euo pipefail
+A=$1
+C=$2
+E=$3
+seed=$4
+cpu=$5
+out=$6
+drivers=$(cd "$(dirname "$0")" && pwd)
+mkdir "$out"
+out=$(cd "$out" && pwd)
+export HOME=$out/home TMPDIR=$out/tmp XDG_CONFIG_HOME=$out/config MORGAN_DATA_DIR=$out/data
+mkdir "$HOME" "$TMPDIR" "$XDG_CONFIG_HOME"
+export PYTHONHASHSEED=0 PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
+execute() (
+    cd "$1"
+    shift
+    export PYTHONPATH=$PWD
+    taskset -c "$cpu" python -B "$@"
+)
+test "$(git -C "$A" rev-parse HEAD)" = 9226100f5596468749b3f58f12690eca59c704ae
+test "$(git -C "$C" rev-parse HEAD)" = ae2b3fa9d2edbae854d1ae24daf8b770140cb227
+test "$(git -C "$E" rev-parse HEAD)" = 420b4a805f8485beebf4e449b648b223a0f9b56f
+for target in "$A" "$C" "$E"; do
+    test -z "$(git -C "$target" status --porcelain)"
+done
+execute "$C" "$drivers/guard.py" > "$out/guard-C.json"
+execute "$E" "$drivers/guard.py" > "$out/guard-E.json"
+execute "$A" "$drivers/release_inputs.py" "$seed" > "$out/inputs.json"
+cmp "$out/inputs.json" "$drivers/inputs-$seed.json"
+for arm in A B C E; do
+    case $arm in
+        A|B) tree=$A ;;
+        C) tree=$C ;;
+        E) tree=$E ;;
+    esac
+    execute "$tree" "$drivers/release_inputs.py" "$seed" "$arm" > "$out/$arm.json"
+done
+execute "$A" "$drivers/release_controls.py" "$A" "$C" "$E" "$seed" > "$out/controls.json"
+execute "$A" "$drivers/verify.py" "$out"
+test ! -e "$MORGAN_DATA_DIR"
+execute "$A" "$drivers/release_timing.py" "$A" "$C" "$E" "$seed" > "$out/time.json"
+execute "$A" "$drivers/verify.py" "$out" --timed
+test ! -e "$MORGAN_DATA_DIR"
