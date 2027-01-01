@@ -1,0 +1,251 @@
+"""Score already packed paragraph positions. Run directly for synthetic checks only."""
+
+import json
+import math
+from collections import Counter
+from statistics import fmean
+
+import numpy as np
+
+CANDIDATE = "near_hybrid"
+ARMS = sorted(
+    ["empty", "first", "sqlite", "masked", "lexical", "dense", "cosine", "rrf", "hybrid", "year"]
+    + [
+        f"{rule}_{base}"
+        for rule in ("year", "near")
+        for base in ("sqlite", "lexical", "rrf", "hybrid")
+    ]
+)
+RIVALS = [name for name in ARMS if name != CANDIDATE]
+SECOND = 1 / math.log2(3)
+
+
+def _validate(rows, pairs):
+    if not rows or not pairs:
+        raise ValueError("Expected questions and eligible pairs")
+    for row in rows:
+        sizes, gold, orders = row["sizes"], row["gold"], row["orders"]
+        assert row["years"] >= 0 and sizes and gold == sorted(set(gold))
+        assert all(len(s) == 3 and min(s) >= 0 for s in sizes)
+        assert all(0 <= i < len(sizes) for i in gold)
+        assert sorted(orders) == ARMS and not orders["empty"]
+        for order in orders.values():
+            assert len(order) == len(set(order)) <= 2 and all(0 <= i < len(sizes) for i in order)
+            assert sum(sizes[i][1] for i in order) <= 2400
+    assert len({tuple(sorted(p)) for p in pairs}) == len(pairs)
+    for i, j in pairs:
+        assert i != j and 0 <= min(i, j) <= max(i, j) < len(rows)
+        a, b = rows[i], rows[j]
+        assert a["component"] == b["component"] and a["sizes"] == b["sizes"]
+        assert a["years"] == b["years"] == 2
+        assert 1 <= len(a["gold"]) <= 2 and 1 <= len(b["gold"]) <= 2
+        assert set(a["gold"]).isdisjoint(b["gold"])
+
+
+def _score(rows, pairs, name, groups):
+    first, complete, words, sizes, tokens, passages = 0, [], 0, 0, 0, 0
+    recall, rr, ndcg = [], [], []
+    chosen = [row["orders"][name] for row in rows]
+    missing = placeholders = returns = 0
+    for row, order in zip(rows, chosen, strict=True):
+        gold = row["gold"]
+        returns += bool(order)
+        passages += len(order)
+        for p in order:
+            w, b, t = row["sizes"][p]
+            words += w
+            sizes += b
+            tokens += t
+        matched = len(set(order).intersection(gold))
+        complete.append(bool(gold) and matched == len(gold))
+        if not gold:
+            placeholders += bool(order)
+            continue
+        one = bool(order) and order[0] in gold
+        two = len(order) > 1 and order[1] in gold
+        first += one
+        missing += len(gold) - matched
+        recall.append(matched / len(gold))
+        rr.append(1 if one else 0.5 if two else 0)
+        ndcg.append((one + SECOND * two) / (1 + SECOND * (len(gold) >= 2)))
+
+    won = Counter()
+    wrong = identical = 0
+    for i, j in pairs:
+        # Complete nonempty support within two slots still permits an unrelated first result.
+        if (
+            complete[i]
+            and complete[j]
+            and chosen[i][0] in rows[i]["gold"]
+            and chosen[j][0] in rows[j]["gold"]
+        ):
+            won[rows[i]["component"]] += 1
+        identical += chosen[i] == chosen[j]
+        for a, b in ((i, j), (j, i)):
+            wrong += bool(chosen[a]) and chosen[a][0] in rows[b]["gold"]
+    counts = [won[g] for g in groups]
+    return (
+        complete,
+        counts,
+        {
+            "hits1": first,
+            "hits2": len(recall) - rr.count(0),
+            "recall": fmean(recall),
+            "complete": sum(complete),
+            "coverage": sum(complete) / len(recall),
+            "mrr": fmean(rr),
+            "ndcg": fmean(ndcg),
+            "missed_support": missing,
+            "placeholder_returns": placeholders,
+            "returns": returns,
+            "passages": passages,
+            "words": int(words),
+            "bytes": int(sizes),
+            "tokens": int(tokens),
+            "pair_hits": sum(counts),
+            "pair_macro": fmean(won[g] / groups[g] for g in groups),
+            "wrong_first": wrong,
+            "identical": identical,
+        },
+    )
+
+
+def _compare(counts, groups):
+    # Integer scaling gives exact macro ties even with unequal numbers of pairs per group.
+    unit = math.lcm(*groups.values())
+    denom = unit * len(groups)
+    scaled = {
+        name: [v * (unit // n) for v, n in zip(data, groups.values(), strict=True)]
+        for name, data in counts.items()
+    }
+    best = max(RIVALS, key=lambda k: sum(scaled[k]))
+    differences = [
+        [x - y for x, y in zip(scaled[CANDIDATE], scaled[k], strict=True)] for k in RIVALS
+    ]
+    observed = differences[RIVALS.index(best)]
+    delta = sum(observed)
+    data = np.array(differences, dtype=np.int64 if denom < 2**63 else object).T
+    rng = np.random.default_rng(301)
+    draws = []
+    for _ in range(100):
+        # Sample complete components jointly, reselecting the best rival for each draw.
+        idx = rng.integers(len(groups), size=(100, len(groups)))
+        draws.extend(int(x) / denom for x in data[idx].sum(axis=1).min(axis=1))
+    return {
+        "best": best,
+        "delta": delta / denom,
+        "ci95": np.percentile(draws, [2.5, 97.5]).tolist(),
+        "wins": sum(v > 0 for v in observed),
+        "losses": sum(v < 0 for v in observed),
+    }, 20 * delta >= denom
+
+
+def evaluate(rows, pairs):
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    _validate(rows, pairs)
+    totals = Counter(rows[i]["component"] for i, _ in pairs)
+    groups = dict(sorted(totals.items()))
+    paired = {i for p in pairs for i in p}
+    positive = {i for i, r in enumerate(rows) if r["gold"]}
+    infeasible = {
+        i
+        for i in positive
+        if len(rows[i]["gold"]) > 2 or sum(rows[i]["sizes"][j][1] for j in rows[i]["gold"]) > 2400
+    }
+    complete, counts, arms = {}, {}, {}
+    for name in ARMS:
+        complete[name], counts[name], arms[name] = _score(rows, pairs, name, groups)
+
+    def stratum(ids):
+        labels = positive.intersection(ids)
+        return {
+            "questions": len(ids),
+            "positives": len(labels),
+            "complete": {k: sum(values[i] for i in labels) for k, values in complete.items()},
+        }
+
+    all_ids = set(range(len(rows)))
+    strata = {
+        key: stratum({i for i, r in enumerate(rows) if min(3, r["years"]) == year})
+        for year, key in enumerate(("0", "1", "2", "3+"))
+    }
+    strata.update(
+        paired=stratum(paired),
+        unpaired=stratum(all_ids - paired),
+        infeasible=stratum(infeasible),
+        feasible=stratum(positive - infeasible),
+    )
+    comparison, improved = _compare(counts, groups)
+    best = comparison["best"]
+    full = max(RIVALS, key=lambda k: arms[k]["complete"])
+    candidate = arms[CANDIDATE]
+    gain = candidate["complete"] - arms[full]["complete"]
+    comparison.update(
+        full_best=full,
+        complete_delta=gain,
+        complete_wins=sum(complete[CANDIDATE][i] and not complete[full][i] for i in positive),
+        complete_losses=sum(complete[full][i] and not complete[CANDIDATE][i] for i in positive),
+        coverage_delta=gain / len(positive),
+        wrong_delta=candidate["wrong_first"] - arms[best]["wrong_first"],
+        token_delta=candidate["tokens"] - arms["year_sqlite"]["tokens"],
+    )
+    gates = {
+        "gain": improved,
+        "lower": comparison["ci95"][0] > 0,
+        "wins": 5 * comparison["wins"] >= 3 * len(groups),
+        "wrong": comparison["wrong_delta"] <= 0,
+        "coverage": 50 * gain >= -len(positive),
+        "tokens": 10 * candidate["tokens"] <= 11 * arms["year_sqlite"]["tokens"],
+    }
+    passed = all(gates.values())
+    return {
+        "n": len(rows),
+        "positives": len(positive),
+        "placeholders": len(rows) - len(positive),
+        "feasible": len(positive) - len(infeasible),
+        "pairs": len(pairs),
+        "paired_rows": len(paired),
+        "components": len(groups),
+        "arms": arms,
+        "strata": strata,
+        "comparison": comparison,
+        "gates": gates,
+        "passed": passed,
+        "decision": "advance" if passed else "reject",
+    }
+
+
+def _check():
+    def row(gold, candidate):
+        orders = {k: [0] for k in RIVALS}
+        orders.update(empty=[], near_hybrid=candidate)
+        return {
+            "component": 1,
+            "years": 2,
+            "sizes": [(10, 1200, 30)] * 3,
+            "gold": gold,
+            "orders": orders,
+        }
+
+    rows = [row([0], [0]), row([1], [1]), row([], [0]), row([0, 1, 2], [0])]
+    result = evaluate(rows, [(0, 1)])
+    assert result["passed"] and result["comparison"]["best"] == "cosine"
+    assert result["feasible"] == 2 and result["arms"][CANDIDATE]["placeholder_returns"] == 1
+    assert result["arms"]["year"]["wrong_first"] == 1
+    rows[1]["orders"][CANDIDATE] = [0, 1]
+    result = evaluate(rows, [(0, 1)])
+    assert result["arms"][CANDIDATE]["complete"] == 2 and not result["passed"]
+    assert result["arms"][CANDIDATE]["pair_hits"] == 0 and not result["gates"]["tokens"]
+    json.dumps(result, allow_nan=False)
+    # Each rival wins on a different group. Their macro scores tie despite unequal sizes.
+    counts = dict.fromkeys(ARMS, (0, 0))
+    counts.update(near_hybrid=[1, 3], cosine=[1, 0], dense=[0, 3])
+    estimate, gain = _compare(counts, {1: 1, 2: 3})
+    assert gain and estimate["best"] == "cosine" and estimate["delta"] == 0.5
+    assert estimate["ci95"] == [0, 0.5]
+
+
+if __name__ == "__main__":
+    _check()
+    print("Synthetic checks passed")
