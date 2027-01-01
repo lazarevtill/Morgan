@@ -1,0 +1,142 @@
+"""Replay one label-free, pre-screened dialogue. Run directly for synthetic checks."""
+
+import asyncio
+import math
+import sqlite3
+from contextlib import closing
+
+from morgan_brain import team_handbook as h
+
+
+class _SectionEncoder:
+    """Let prepare batch the windows. Search parity reuses only the active query vector."""
+
+    def __init__(self, encoder):
+        self.encoder = encoder
+        self.query = None
+        self.vector = None
+
+    async def embed_batch(self, texts):
+        return self.encoder("windows", texts)
+
+    async def embed(self, text):
+        if text != self.query:
+            raise ValueError("unexpected parity query")
+        return self.vector
+
+
+def _sqlite(db, query):
+    words = sorted(set(h.WORDS.findall(query.casefold())))
+    if not words:
+        return []
+    match = " OR ".join(f'"{word}"' for word in words)
+    rows = db.execute("SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY rank, rowid", (match,))
+    return [i for (i,) in rows]
+
+
+def _rrf(sql, dense):
+    scores = dict.fromkeys(dense, 0.0)
+    for order in (sql, dense):
+        for rank, i in enumerate(order, 1):
+            scores[i] += 1 / (10 + rank)
+    return sorted(scores, key=lambda i: (-scores[i], i))
+
+
+def _orders(db, index, query, raw):
+    lexical, exact = index._lexical.rank(query)
+    vector = h._normal(raw)
+    scores = [math.sumprod(row, vector) for row in index._vectors]
+    cosine = h._ranks(scores, 0.2)
+    dense = h._ranks(scores, -math.inf)
+    sql = _sqlite(db, query)
+    orders = {
+        "lexical": index._rank(query, lexical, None, exact),
+        "sqlite": sql,
+        "cosine": cosine,
+        "cosine_all": dense,
+        "hybrid": index._rank(query, lexical, cosine, exact),
+        "rrf": _rrf(sql, dense),
+    }
+    for ids in orders.values():
+        if len(set(ids)) != len(ids) or any(i < 0 or i >= len(scores) for i in ids):
+            raise ValueError("invalid window position")
+    return {key: ids[:3] for key, ids in orders.items()}
+
+
+async def _parity(index, query, orders):
+    for mode, key, seconds in (("hybrid", "hybrid", math.inf), ("lexical_only", "lexical", 0)):
+        result = await index.search(query, limit=3, seconds=seconds)
+        ids = [hit["first_line"] - 1 for hit in result["matches"]]
+        if result["mode"] != mode or ids != orders[key]:
+            raise ValueError("handbook search parity failed")
+
+
+async def _rank(db, windows, questions, encoder):
+    chunks = tuple(h.Chunk("", "", "", "", i, i, text) for i, text in enumerate(windows, 1))
+    cached = _SectionEncoder(encoder)
+    index = h.HandbookIndex(chunks, cached)
+    await index.prepare()
+    turns = []
+    for i, current in enumerate(questions):
+        queries = {"current": current}
+        if i:
+            queries["context"] = f"{questions[i - 1]} {current}"
+        turn = {}
+        for kind, query in queries.items():
+            cached.query = query
+            (cached.vector,) = encoder(kind, [query])
+            turn[kind] = _orders(db, index, query, cached.vector)
+            if i in (0, len(questions) - 1):
+                await _parity(index, query, turn[kind])
+        if not i:
+            turn["context"] = {name: ids.copy() for name, ids in turn["current"].items()}
+        turns.append(turn)
+    return turns
+
+
+def rank_section(windows: list[str], questions: list[str], encoder) -> list[dict]:
+    """Produce up to three zero-based positions per order, without using any answer data."""
+    if not windows or not questions or h.RRF_K != 10:
+        raise ValueError("expected nonempty section and native RRF constant 10")
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE VIRTUAL TABLE docs USING fts5(text)")
+        db.executemany("INSERT INTO docs(rowid, text) VALUES (?, ?)", enumerate(windows))
+        return asyncio.run(_rank(db, windows, questions, encoder))
+
+
+def _check():
+    calls = []
+
+    def encode(kind, texts):
+        calls.append((kind, texts))
+        return [[1.0, 0.0] if kind != "windows" or s == "\n\nother" else [0.0, 1.0] for s in texts]
+
+    windows = ["alpha", "alpha", "other", "ADR-7"] + ["omega"] * 13
+    first, middle, last = rank_section(windows, ["alpha", "ADR-7", "why"], encode)
+    assert first["current"] == first["context"]
+    assert first["current"] == {
+        "lexical": [0, 1],
+        "sqlite": [0, 1],
+        "cosine": [2],
+        "cosine_all": [2, 0, 1],
+        "hybrid": [0, 2, 1],
+        "rrf": [0, 1, 2],
+    }
+    assert middle["current"]["hybrid"] == [3]
+    assert last["current"]["lexical"] == []
+    assert last["context"]["hybrid"][0] == 3
+    assert calls == [
+        ("windows", ["\n\n" + w for w in windows[:16]]),
+        ("windows", ["\n\nomega"]),
+        ("current", ["alpha"]),
+        ("current", ["ADR-7"]),
+        ("context", ["alpha ADR-7"]),
+        ("current", ["why"]),
+        ("context", ["ADR-7 why"]),
+    ]
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("self-check requires assertions")
+    _check()
