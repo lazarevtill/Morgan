@@ -343,7 +343,8 @@ def main():
             assert digest(report) == stamp
             assert report["scripts"][0] == sha256(Path(__file__).read_bytes()).hexdigest()
             arms.append(report)
-        data = compare(arms[0], arms[1])
+        old, new = arms
+        data = compare(old, new)
     else:
         data = asyncio.run(capture("held" if args.held else "dev"))
     print(json.dumps({**data, "sha256": digest(data)}, separators=(",", ":")))
