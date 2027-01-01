@@ -26,6 +26,28 @@ Compare all work, including tokenization and build counts. Report the peak of ea
 operation and retain the full output. Any change in access, catalog, provenance,
 ranking, source validation or index work stops the comparison.
 
+## Results with both index builds retained
+
+Reviewers can inspect the [three A runs](handbook-dev-a.jsonl), [three B
+runs](handbook-dev-b.jsonl) and [diagnostic scores](handbook-dev-score.json).
+The modified file has SHA-256
+`e54da1c0e2ca29bb4ba491739d3dad31cbc042f6dffe00939353cede3a014d16`.
+All six `work` objects matched, including both rebuilds and 2,048 tokenizations
+during a grant change. Compare these objects directly, since the original scorer
+drops the two counters when comparing different implementations.
+
+| Operation | A median bytes | B median bytes | Median paired saving |
+| --- | ---: | ---: | ---: |
+| Startup | 16,782,478 | 7,445,004 | 55.64% |
+| Grants only | 16,820,189 | 7,451,721 | 55.70% |
+| One changed space | 16,787,250 | 7,418,712 | 55.81% |
+| New pins, same text | 16,787,226 | 7,418,776 | 55.81% |
+| Changed model | 16,787,202 | 7,418,638 | 55.81% |
+
+These are incremental traced allocations for the whole operation on the earlier
+development panel. This supplementary comparison used one operator. It supplies
+no estimate for deployed workloads or latency.
+
 [prior]: https://github.com/lazarevtill/Morgan/blob/6b47c858b63dee784c13b626f96b57cf099d7bc5/docs/measurements/2027-01-02-handbook-reload/README.md
 [driver]: https://github.com/lazarevtill/Morgan/blob/6b47c858b63dee784c13b626f96b57cf099d7bc5/docs/measurements/2027-01-02-handbook-reload/bench.py.txt
 [env]: https://github.com/lazarevtill/Morgan/blob/6b47c858b63dee784c13b626f96b57cf099d7bc5/docs/measurements/2027-01-02-handbook-reload/protocol.md

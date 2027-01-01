@@ -1,0 +1,92 @@
+"""Observe development RSS around the frozen roster driver, never used for scoring."""
+
+import hashlib
+import json
+import resource
+import runpy
+import subprocess
+import sys
+import tracemalloc
+from pathlib import Path
+from types import SimpleNamespace
+
+driver = Path(__file__).resolve().with_name("bench.py.txt")
+digest = "1696f3becd2d8bb4471fcda3db495d3a2cfbb8a1054898ae3e3b9e6229fc013f"
+if not __debug__ or hashlib.sha256(driver.read_bytes()).hexdigest() != digest:
+    raise SystemExit("Expected the frozen bench.py.txt and enabled assertions")
+
+bench = runpy.run_path(str(driver))
+write = bench["write"]
+if sys.argv[1] == "fixture":
+    args = [Path(p) for p in sys.argv[2:4]]
+    print(json.dumps(write(*args, *map(int, sys.argv[4:]))))
+    raise SystemExit
+
+mode, rev = sys.argv[1:]
+assert mode in {"local-trace", "local-plain", "child-plain", "child-trace"}
+stages = {}
+
+
+def sample(stage):
+    status = Path("/proc/self/status").read_text().splitlines()
+    rss = next(int(line.split()[1]) for line in status if line.startswith("VmRSS:"))
+    stages[stage] = [rss, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss]
+
+
+def observed_write(*args):
+    sample("before_write")
+    if mode.startswith("child"):
+        command = [sys.executable, "-B", "-P", __file__, "fixture", *map(str, args)]
+        payload = json.loads(subprocess.check_output(command, timeout=12))
+    else:
+        payload = write(*args)
+    sample("after_write")
+    return payload
+
+
+def start(depth):
+    sample("before_operation")
+    if mode.endswith("trace"):
+        tracemalloc.start(depth)
+
+
+def stop():
+    if mode.endswith("trace"):
+        tracemalloc.stop()
+    sample("after_operation")
+
+
+async def observed_verify(*args):
+    result = await bench["verify"](*args)
+    sample("after_verify")
+    observations.append(stages.copy())
+    return result
+
+
+observations = []
+bench["run"].__globals__.update(
+    write=observed_write,
+    verify=observed_verify,
+    tracemalloc=SimpleNamespace(
+        start=start, stop=stop, get_traced_memory=tracemalloc.get_traced_memory
+    ),
+)
+result = bench["measure"]("dev", rev)
+assert len(observations) == 6
+behavior = hashlib.sha256(json.dumps(result["behavior"], sort_keys=True).encode()).hexdigest()
+print(
+    json.dumps(
+        {
+            "diagnostic": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "revision": rev,
+            "mode": mode,
+            "cpu": result["cpu"],
+            "behavior": behavior,
+            "driver": result["driver"],
+            "rss_kib": result["rss_kib"],
+            "stages_kib": dict(zip(result["behavior"], observations, strict=True)),
+            "peak_bytes": result["peak_bytes"] if mode.endswith("trace") else None,
+        },
+        sort_keys=True,
+    )
+)

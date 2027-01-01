@@ -1,0 +1,236 @@
+"""Independent offline file and in-process roster checks. Run from a clean Morgan checkout."""
+
+import asyncio
+import io
+import json
+import os
+import secrets
+import sys
+from contextlib import nullcontext
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import httpx
+from structlog.testing import capture_logs
+
+from morgan_brain.surfaces import team_config as roster
+from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app
+
+LIMIT = 16 * 1024 * 1024
+OLD = 65536
+STORE = "/morgan-synthetic"
+INVALID = "Invalid team configuration"
+LARGE = "Team configuration is too large"
+CASES = {}
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def ordinary():
+    return {
+        "version": 1,
+        "data_dir": STORE,
+        "spaces": ["blue", "red"],
+        "agents": {
+            "reader": {"token_env": "MORGAN_TEAM_KEY_A", "grants": {"blue": ["read"]}},
+            "peer": {"token_env": "MORGAN_TEAM_KEY_B", "grants": {"red": ["read"]}},
+        },
+        "teams": {"group": {"members": ["reader"], "grants": {"blue": ["write"]}}},
+    }
+
+
+def inherited():
+    names = {f"a{i}": {"token_env": f"MORGAN_TEAM_KEY_A{i}"} for i in range(256)}
+    grants = {f"s{i}": ["read"] for i in range(128)}
+    team = {"members": list(names), "grants": grants}
+    return encode(
+        {
+            "version": 1,
+            "data_dir": STORE,
+            "spaces": list(grants),
+            "agents": names,
+            "teams": {f"t{i}": team for i in range(8)},
+        }
+    )
+
+
+def remember(label, raw, outcome):
+    assert label not in CASES
+    CASES[label] = {"bytes": len(raw), "sha256": sha256(raw).hexdigest(), "outcome": outcome}
+
+
+def check(path, label, raw, expected=None, stream=None):
+    path.write_bytes(raw)
+    try:
+        with patch.object(Path, "open", return_value=stream) if stream else nullcontext():
+            cfg = roster.read_config(path)
+    except (ValueError, OSError) as exc:
+        assert expected and roster.reason(exc) == expected, label
+        if isinstance(exc, ValueError):
+            assert str(exc) == expected
+    else:
+        assert expected is None, label
+        assert cfg.data_dir == json.loads(raw)["data_dir"]
+        grants = roster.effective_grants(cfg)
+        if label == "legacy":
+            assert len(grants) == 256 and all(len(g) == 128 for g in grants.values())
+        else:
+            assert grants == {"reader": {"blue": {"read", "write"}}, "peer": {"red": {"read"}}}
+    remember(label, raw, expected or "accepted")
+
+
+class Segments(io.RawIOBase):
+    """Emulate ordinary buffered binary file reads over short raw segments."""
+
+    def __init__(self, raw, fail):
+        self.unread = memoryview(raw)
+        self.fail = fail
+
+    def readable(self):
+        return True
+
+    def readinto(self, buf):
+        n = min(113, len(buf), len(self.unread))
+        if n == 0 and self.fail:
+            raise OSError("synthetic-io-marker")
+        buf[:n] = self.unread[:n]
+        self.unread = self.unread[n:]
+        return n
+
+
+def files(path):
+    assert roster.MAX_BODY == OLD and roster.MAX_CONFIG_BYTES == LIMIT
+    base = encode(ordinary())
+    check(path, "plain", base)
+    for size in (8192, OLD, 262144, 1048576):
+        mark = "\U0001f6f6"
+        data = encode(dict(ordinary(), data_dir=STORE + mark))
+        raw = b" " * (size - 1 - data.index(mark.encode())) + data
+        assert raw[size - 1 : size + 3] == mark.encode()
+        check(path, f"unicode_{size}", raw)
+    check(path, "empty", b"", INVALID)
+    check(path, "truncated", base[:-1], INVALID)
+    check(path, "suffix", base.ljust(OLD) + b"synthetic-input-marker", INVALID)
+    check(path, "broken_utf8", base.ljust(OLD) + b"\xf0\x9f", INVALID)
+    check(path, "duplicate", base[:-1].ljust(OLD) + b',"agents":{}}', INVALID)
+    check(
+        path,
+        "duplicate_grant",
+        base.replace(b'"blue":["read"]', b'"blue":["read"],' + b" " * OLD + b'"blue":["write"]'),
+        INVALID,
+    )
+    check(
+        path,
+        "unknown_grant",
+        base.replace(b'"blue":["read"]', b'"ghost":["read"]'),
+        "Grants must name configured spaces and unique permissions",
+    )
+    legacy = inherited()
+    assert len(legacy) <= OLD
+    check(path, "legacy", legacy.ljust(OLD))
+    check(
+        path,
+        "legacy_plus_one",
+        legacy.ljust(OLD + 1),
+        "Team membership or grant expansion budget exceeded",
+    )
+    check(path, "limit", base.ljust(LIMIT))
+    check(path, "last_byte", base.ljust(LIMIT - 1) + b"x", INVALID)
+    check(path, "limit_plus_one", base.ljust(LIMIT + 1), LARGE)
+    check(path, "size_first", base.ljust(LIMIT) + b"x", LARGE)
+    for label, suffix, fail, expected in (
+        ("segmented", b" ", False, None),
+        ("segmented_tail", b"x", False, INVALID),
+        ("late_io", b" ", True, "OSError"),
+    ):
+        raw = base.ljust(OLD) + suffix
+        stream = io.BufferedReader(Segments(raw, fail))
+        check(path, label, raw, expected, stream)
+        assert stream.closed
+
+
+async def reloads(root):
+    path, deny = root / "team.json", root / "deny.json"
+    data = ordinary()
+    env = {agent["token_env"]: secrets.token_urlsafe(32) for agent in data["agents"].values()}
+
+    def write(raw, revoked):
+        path.write_bytes(raw.replace(encode(STORE), encode(str(root / "data"))))
+        deny.write_bytes(encode({"version": 1, "revoked_agents": revoked}))
+        deny.chmod(0o600)
+
+    write(encode(data), [])
+    app = build_team_app(TeamMemory.from_file(path, env), revocations=deny)
+    data["agents"]["reader"]["grants"] = {"red": ["read"]}
+    data["teams"] = {}
+    changed = encode(data).rjust(OLD + 1)
+    broken = changed + b"synthetic-input-marker"
+    initial = [{"space": "blue", "permissions": ["read", "write"]}]
+    new = [{"space": "red", "permissions": ["read"]}]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://team"
+    ) as api:
+
+        async def visible(agent, expected):
+            key = env[data["agents"][agent]["token_env"]]
+            reply = await api.get("/v1/spaces", headers={"Authorization": "Bearer " + key})
+            if expected is None:
+                assert reply.status_code == 401 and reply.json() == {
+                    "error": "authentication_required"
+                }
+            else:
+                assert reply.status_code == 200 and reply.json() == {
+                    "agent": agent,
+                    "spaces": expected,
+                }
+
+        await visible("reader", initial)
+        await visible("peer", new)
+        for label, raw, revoked, accepted, reader, peer in (
+            ("refused", broken, [], False, initial, new),
+            ("revoke_with_refusal", broken, ["peer"], False, initial, None),
+            ("retracted_tombstone", changed, [], False, None, None),
+            ("changed", changed, ["peer"], True, new, None),
+        ):
+            write(raw, revoked)
+            assert await app.state.reload(path, env) == accepted
+            await visible("reader", reader)
+            await visible("peer", peer)
+            remember(
+                label,
+                raw,
+                {"revoked": revoked, "accepted": accepted, "reader": reader, "peer": peer},
+            )
+    return list(env.values())
+
+
+def run():
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    assert Path(roster.__file__).resolve().is_relative_to(Path.cwd())
+    with TemporaryDirectory() as tmp, capture_logs() as events:
+        root = Path(tmp).resolve()
+        files(root / "read.json")
+        values = asyncio.run(reloads(root))
+    assert [e["reason"] for e in events if e["event"] == "team-memory.reload-refused"] == [
+        INVALID,
+        INVALID,
+    ]
+    assert all(
+        marker not in str(events)
+        for marker in [str(root), "synthetic-input-marker", "synthetic-io-marker", *values]
+    )
+    return {
+        "driver": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "revision": sys.argv[1],
+        "cases": CASES,
+    }
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    print(json.dumps(run(), sort_keys=True, separators=(",", ":")))
