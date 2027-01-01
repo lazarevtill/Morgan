@@ -34,6 +34,7 @@ make those private artifacts available to a fresh clone.
 | [One snapshot for team evidence](2026-12-31-team-evidence/README.md) | The authenticated local route saved 31.94% in the independent repeat on held-out batches of one or four IDs. Includes concurrent commit visibility and host clock limits. |
 | [Preview discovery and response bytes](2027-01-01-preview-cost/README.md) | Portable previews saved 31.80–32.18% on shallow confirmation graphs. Includes the rejected first version, deeper controls and fresh replays. |
 | [Withdrawal admission negative control](2026-12-29-withdrawal-admission-negative-control.jsonl) | Synthetic raw observation receipt for [the admission decision](../decisions/team-withdrawal-admission-negative-control.md); not enforced withdrawal. |
+| [Strict answers and guardian cleanup](2027-01-01-validation/README.md) | Two independent correctness studies cover ambiguous fields before persistence and cancellation during shutdown. Includes the 36-PR combined check. |
 | [Morgan end-to-end scale checks](2026-12-morgan-end-to-end-scale.md) | Team HTTP at 512 Git chunks plus 1,025 notes; core CLI/MCP lifecycle at 10,000 seeded notes. |
 | [Cost of atomic chat writes](2027-01-01-turn-write/README.md) | A two-ID keyword check missed its 25% target. The wave ledger records 24 proposed heads tested together. |
 | [Handbook lexical search cost](2026-12-31-handbook-cost/README.md) | A change to BM25 scoring saved 37.76% on independent short synthetic query blocks. Includes longer public queries and two slower groups. |
