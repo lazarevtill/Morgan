@@ -56,6 +56,23 @@ async def test_long_text_is_cut_visibly_and_evidence_returns_all_of_it(settings_
     assert whole["results"][0]["content"] == LONG
 
 
+async def test_compact_recall_distinguishes_zero_from_unset_confidence(settings_for_tmp):
+    settings = settings_for_tmp.model_copy(update={"embedding_backend": "none"})
+    facts = [
+        _fact(n, "harbor").model_copy(
+            update={"source": MemorySource.USER_STATED, "confidence": value}
+        )
+        for n, value in enumerate((0.0, 0.75))
+    ]
+    await _seed(settings, _memory("note", "harbor"), *facts)
+    found = await build_server(settings).call_tool("recall", {"query": "harbor", "project": "p"})
+    by_id = {item["id"]: item for item in found["results"]}
+    assert "confidence" not in by_id["note"]
+    for fact in facts:
+        confidence = by_id[fact.id]["confidence"]
+        assert isinstance(confidence, float) and confidence == fact.confidence
+
+
 async def test_a_conflict_keeps_its_branches(settings_for_tmp):
     root = _memory("root", "harbor mirror").model_copy(
         update={"source": MemorySource.USER_STATED, "created_at": datetime(2026, 1, 1, tzinfo=UTC)}

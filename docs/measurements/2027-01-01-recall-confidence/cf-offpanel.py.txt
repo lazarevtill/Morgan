@@ -1,0 +1,137 @@
+"""Independent compact confidence checks. Run only with isolated environment."""
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+from datetime import datetime, timedelta, UTC, timezone
+from contextlib import closing
+from mcp.shared.memory import create_connected_server_and_client_session
+from morgan_brain import composition
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.config import Settings
+from morgan_brain.models import Memory, TemporalFact
+from morgan_brain.surfaces.cli.commands import cmd_recall
+from morgan_brain.surfaces.mcp_server import build_server
+from morgan_brain.logging_setup import configure_logging
+
+assert Path(composition.__file__).resolve().is_relative_to(Path.cwd()) and __debug__
+fixed = Path.cwd().name == 'cf-fix'
+data = Path(os.environ['MORGAN_DATA_DIR'])
+cfg = Settings(data_dir=str(data), embedding_backend='none', owner_user_id='cedar')
+start = datetime(2025,2,3,tzinfo=UTC)
+cut = start + timedelta(days=1, microseconds=471111)
+us = timedelta(microseconds=1)
+checkpoints = [cut-us, cut.astimezone(timezone(timedelta(hours=-7))), cut+us]
+known = {'withdrawn':0.,'disputed':0.,'direct':0.,'eighth':.125,'half':.5,'one':1.,
+         'away':0.,'visitor':0.}
+errors = [('recall',{'query':'orchard','top_k':0}),
+          ('facts',{'effective_at':'2025-01-01'}),
+          ('evidence',{'ids':[]}),
+          ('recall',{'query':'orchard','include_personal':True,'all_projects':True})]
+
+async def seed():
+    with closing(open_db(str(data/'morgan.db'))) as db:
+        gate=MemoryGate(composition.build_memory_module(db,embedder=None,dim=4,clock=lambda:cut+us))
+        for key,parents,at in [('base',[],start),('root',[],start),('left',['root'],start),
+                              ('note',[],start),('revision',['base'],cut),('right',['root'],cut)]:
+            await gate.store(Memory(user_id='cedar',project='p',id=key,author_id='observer',
+                             source='tool_observed',content='orchard witness '+key,
+                             created_at=at,revises_event_ids=parents))
+        for key,confidence in known.items():
+            parents={'withdrawn':['base'],'disputed':['left']}.get(key,[])
+            await gate.upsert_fact(TemporalFact(id=key,project='q' if key=='away' else 'p',
+                user_id='ash' if key=='visitor' else 'cedar',subject=key,predicate='sets',
+                object='orchard fruit',author_id='witness',confidence=confidence,
+                support_event_ids=parents,source='agent_inferred' if parents else 'user_stated'),
+                now=start)
+    composition.build_memory_context(cfg).conn.close()
+
+def frozen():
+    return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in data.glob('morgan.db*')}
+
+def dump(x):
+    return json.dumps(x,ensure_ascii=False,separators=(',',':'))
+
+async def run():
+    server=build_server(cfg)
+    report=[]
+    counts=dict(zero=0,positive=0,unset=0)
+    async with create_connected_server_and_client_session(server.mcp) as session:
+        report.append([tool.model_dump(mode='json') for tool in (await session.list_tools()).tools])
+        async def call(name,args):
+            direct=await server.call_tool(name,args)
+            result=await session.call_tool(name,args)
+            assert not result.isError and len(result.content)==1
+            assert dump(direct)==dump(result.structuredContent)==dump(json.loads(result.content[0].text))
+            return direct
+        for instant in checkpoints:
+            early=instant<cut
+            opts=dict(project='p',effective_at=instant.isoformat())
+            expected={'direct','eighth','half','one'}
+            if early: expected.update(['withdrawn','disputed'])
+            facts=await call('facts',opts)
+            assert {r['id'] for r in facts['facts']}==expected
+            proof=await call('evidence',dict(**opts,ids=[*known,'base','left','right','absent']))
+            assert proof['missing_ids']==['away','visitor','absent']
+            by={r['id']:r for r in proof['results']}
+            assert by['withdrawn']['support_state']==('current' if early else 'inactive_support')
+            assert by['disputed']['support_state']==('current' if early else 'conflicted_support')
+            assert by['withdrawn']['support_event_ids']==['base']
+            assert by['disputed']['support_event_ids']==['left']
+            for record in facts['facts']+proof['results']:
+                if record['id'] in known:
+                    assert type(record['confidence']) is float and record['confidence']==known[record['id']]
+            report.extend([facts,proof])
+            for cross in (False,True):
+                args=dict(**opts,query='orchard',all_projects=cross,top_k=20)
+                full=await cmd_recall(argparse.Namespace(**args),cfg,'p')
+                small=await call('recall',args)
+                assert [r['id'] for r in full['results']]==[r['id'] for r in small['results']]
+                episodes={'note','base','left'} if early else {'note','revision','left','right'}
+                goal=expected|episodes|({'away'} if cross else set())
+                assert {r['id'] for r in small['results']}==goal
+                for raw,compact in zip(full['results'],small['results'],strict=True):
+                    key=raw['id']
+                    for field in ('author_id','source','project','effective_at','recorded_at','content'):
+                        assert compact[field]==raw[field]
+                    if key in ('left','right') and not early:
+                        assert compact['revision_state']=='conflicted'
+                        assert compact['eligible_leaf_ids']==['left','right']
+                    if key in episodes:
+                        assert raw['confidence'] is None and 'confidence' not in compact
+                        counts['unset']+=1
+                        continue
+                    assert type(raw['confidence']) is float and raw['confidence']==known[key]
+                    if known[key]:
+                        counts['positive']+=1
+                        assert type(compact['confidence']) is float and compact['confidence']==known[key]
+                    else:
+                        counts['zero']+=1
+                        if fixed:
+                            assert type(compact['confidence']) is float and compact.pop('confidence')==0.
+                        else:
+                            assert 'confidence' not in compact
+                report.extend([full,small])
+        for name,args in errors:
+            wire=await session.call_tool(name,args)
+            assert wire.isError and wire.structuredContent is None
+            try: await server.call_tool(name,args)
+            except ValueError as exc: report.append([str(exc),wire.model_dump_json()])
+            else: raise AssertionError(name)
+    return counts,hashlib.sha256(dump(report).encode()).hexdigest()
+
+async def main():
+    await seed()
+    before=frozen()
+    one=await run()
+    assert frozen()==before
+    assert await run()==one
+    assert frozen()==before
+    print(json.dumps(one))
+
+configure_logging(logging.CRITICAL)
+asyncio.run(main())

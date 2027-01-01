@@ -85,7 +85,6 @@ _COMPACT_WHEN_SET = (
     "support_event_ids",
     "valid_from",
     "valid_to",
-    "confidence",
 )
 _COMPACT_CONFLICT = ("eligible_leaf_ids", "eligible_leaf_count", "revision_truncated")
 
@@ -102,6 +101,8 @@ def compact_record(record: dict[str, Any]) -> dict[str, Any]:
     """One recalled record for an agent's context, from its full ``memory_to_dict`` form."""
     compact = {key: record[key] for key in _COMPACT_ALWAYS}
     compact |= {key: record[key] for key in _COMPACT_WHEN_SET if record[key]}
+    if record["confidence"] is not None:
+        compact["confidence"] = record["confidence"]
     if record["revision_state"] == "conflicted":
         compact |= {key: record[key] for key in _COMPACT_CONFLICT}
     return _cut(compact, "content")
