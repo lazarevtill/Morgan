@@ -164,6 +164,10 @@ which belongs to which.
 `morgan recall QUERY --include-personal` searches the project and `personal`. Each result names
 its project.
 
+The CLI's `--top-k` and the SDK's `MemoryQuery.top_k` default to eight results. Use a
+nonnegative integer. Zero returns no records. A negative limit fails before retrieval.
+The MCP tool has its own range of 1 to 20.
+
 Use a focused retrieval question as `QUERY`, preserving names and exact identifiers. Do not
 use a whole system prompt or unrelated conversation history as the search string. Morgan
 does not automatically discard terms or rewrite the query. Separate unrelated topics into
