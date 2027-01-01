@@ -198,6 +198,7 @@ class Chat:
         reply_author_id = None
         if counter is not None:
             packed = await self._pack_strict(turn, recalled.memories, history, counter)
+            self._require_turn_generation(generation)
             detailed = await self._answer_strict(turn, packed, counter)
             reply = detailed.answer
             evidence_basis = packed.records
@@ -217,15 +218,21 @@ class Chat:
             )
             reply_author_id = _CONFLICT_GUARD_AUTHOR
         else:
-            result = await self._client.agenerate(
-                build_messages(memories=recalled.memories, history=history, text=turn.text),
-                model=self._model,
-            )
+            messages = build_messages(memories=recalled.memories, history=history, text=turn.text)
+            self._require_turn_generation(generation)
+            result = await self._client.agenerate(messages, model=self._model)
             reply = result.text
         await self._persist_turn(
             turn, reply, TurnBasis(input_at, generation, evidence_basis, reply_author_id)
         )
         return reply, detailed, reply_author_id or f"model:{self._model}"
+
+    def _require_turn_generation(self, generation: int) -> None:
+        """Skip an answer we can no longer store. The write still checks under lock."""
+        if self._gate.capture_erasure_generation() != generation:
+            raise StoreInterruptedByForget(
+                "Maintenance interrupted chat. To save the turn, retry explicitly."
+            )
 
     async def _prepare_strict(self, turn: TurnRequest) -> CountedRequest:
         backend = self._strict_backend
