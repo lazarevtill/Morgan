@@ -1,0 +1,25 @@
+from morgan_brain.memory.knowledge import extract as e
+from random import Random
+import hashlib
+rng=Random(1941)
+samples=['','a','ab','abc','abcd','abcde','abcdeef','abcz','a-b_c','ABCd','in','at','The','0','3242','!!!','A\u0301ro',"\u00c1ro","d'Anvers","i\u0307",'Berlin','\u0130zmir','\u043c\u0430\u044f\u043a','\u043c\u0430\u044f\u043a\u0438','\u65e5\u672c\u8a9e\u5b66','\u03a3\u03af\u03b3\u03bc\u03b1','\U00010400\U00010401','\u00df']
+h=hashlib.sha256()
+n=0
+def test(q:set[str], texts:list[str]):
+    global n
+    reusable=e.word_scorer(q) if hasattr(e,'word_scorer') else None
+    for text in texts:
+        words=e.content_words(text)
+        want=len({x for x in q for y in words if x==y or (min(len(x),len(y))>=4 and x[:len(y)]==y[:len(x)])})
+        actual=e.shared_words(q,text)
+        assert type(actual)==int and actual==want
+        if reusable is not None: assert reusable(text)==want
+        h.update(str(want).encode()+b'\n')
+        n+=1
+for s in samples: test({s},samples)
+for i in range(1000):
+    stem=rng.choice(['abcd','qwer','abc','\u043c\u0430\u044f\u043a','\u00e9t\u00e9s','\u5b66\u4e60\u7ec3\u4e60','\U00010400abc'])
+    pool=samples+[stem]+[stem+str(k) for k in range(15)]+[stem+'g'*j for j in range(1,10)]
+    def draw(): return ' '.join(rng.choices(pool,k=rng.randrange(48)))
+    test(e.content_words(draw()), [draw(),draw(),'',stem])
+print(n,h.hexdigest())
