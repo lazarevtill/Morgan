@@ -57,6 +57,8 @@ Report the median paired relative change with a percentile interval
 over 10,000 resamples of whole paired blocks (seed 301). With 24 or 96
 calls per arm, nearest-rank p99 is the maximum. Compare total process
 peak RSS on like-for-like single-preview workers, separate from timing.
+Check both Linux VmHWM for the worker image and ru_maxrss for the whole
+process, since a fork may start with the generator's resident footprint.
 Apply the gates per case, panel and CPU. One failure blocks acceptance.
 
 Use exact-cap and cap-plus-one controls with multibyte input, truncated

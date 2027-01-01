@@ -1,0 +1,107 @@
+"""Run the original preview controls, then vary only descriptor hints and read boundaries."""
+
+import io
+import json
+import os
+import stat
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import guard
+import pytest
+
+BLOCK = guard.BLOCK
+MAX_HINT = 8 * 1024 * 1024
+EMPTY = {
+    **guard.EXPECTED,
+    "projects": {
+        key: dict.fromkeys(counts, 0) for key, counts in guard.EXPECTED["projects"].items()
+    },
+}
+
+
+def check(hint, data, cap, first, *, mode=stat.S_IFREG, widths=(), error=None):
+    """Present a scripted file whose available bytes need not match its reported size."""
+    cuts = iter(widths)
+    requests = []
+
+    class Source(io.BytesIO):
+        seen = 0
+        eof = False
+
+        def fileno(self):
+            return 123456
+
+        def read(self, size=-1):
+            assert not self.eof
+            assert 0 < size <= min(BLOCK if requests else first, cap + 1 - self.seen)
+            requests.append(size)
+            part = super().read(min(size, next(cuts, size)))
+            self.seen += len(part)
+            self.eof = not part
+            return part
+
+    def info(fd):
+        assert fd == source.fileno()
+        if hint is None:
+            raise OSError("descriptor information unavailable")
+        return os.stat_result((mode, 0, 0, 1, 0, 0, hint, 0, 0, 0))
+
+    source = Source(data)
+    path = Mock(spec=Path)
+    path.open.return_value = source
+    with (
+        patch.object(os, "fstat", side_effect=info) as lookup,
+        patch.object(guard.preview, "MAX_PREVIEW_BYTES", cap),
+        patch.object(guard.cli, "settings_for", side_effect=AssertionError),
+        patch("sqlite3.connect", side_effect=AssertionError),
+        patch("socket.socket.connect", side_effect=AssertionError),
+    ):
+        if error is None:
+            assert guard.preview.preview_chatgpt(path) == EMPTY
+        else:
+            with pytest.raises(error) as caught:
+                guard.preview.preview_chatgpt(path)
+            assert type(caught.value) is error
+            if len(data) > cap:
+                assert str(caught.value) == guard.LIMIT
+    lookup.assert_called_once_with(source.fileno())
+    path.open.assert_called_once_with("rb")
+    assert source.closed and source.seen == min(len(data), cap + 1)
+    assert source.eof == (len(data) <= cap)
+    return requests[0]
+
+
+def main():
+    original = io.StringIO()
+    with redirect_stdout(original):
+        guard.main()
+    results = json.loads(original.getvalue())
+    assert results == {"streams": 8, "cli": 11, "passed": True}
+
+    n = BLOCK + 17
+    data = b"[]" + b" " * (n - 2)
+    sizes = {
+        "exact": check(n, data, n, n),
+        "short": check(n, data, n, n, widths=(1, 2, 3)),
+        "shrink": check(MAX_HINT, data, MAX_HINT, MAX_HINT),
+        "truncated": check(n, b"[", n, n, error=json.JSONDecodeError),
+        "growth": check(n, data + b" " * n, 2 * n, n),
+        "overflow": check(n, data + b"  ", n, n, error=ValueError),
+        "invalid": check(n, b"\xff" + data, n, n, error=ValueError),
+        "utf8": check(n, b"\xf0\x9f", n, n, error=UnicodeDecodeError),
+        "unavailable": check(None, data, n, BLOCK),
+        "fifo": check(n, data, n, BLOCK, mode=stat.S_IFIFO),
+        "empty_hint": check(0, data, n, BLOCK),
+        "over_cap": check(n + 1, data, n, BLOCK),
+        "over_hint": check(MAX_HINT + 1, data, 2 * MAX_HINT, BLOCK),
+        "huge": check(2**62, data, guard.preview.MAX_PREVIEW_BYTES, BLOCK),
+    }
+    assert sizes["exact"] > BLOCK
+    report = {**results, "descriptors": len(sizes), "first_requests": sizes}
+    print(json.dumps(report, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
