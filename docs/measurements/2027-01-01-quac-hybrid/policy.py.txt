@@ -73,6 +73,8 @@ def thin(ids, sizes, hybrid, target):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Self-check requires assertions")
     ranks = {name: [3, 4, 0] for name in ENGINES}
     prior = {name: [0] for name in ENGINES} | {"sqlite": [2], "rrf": []}
     result = select(ranks, prior, 5)
