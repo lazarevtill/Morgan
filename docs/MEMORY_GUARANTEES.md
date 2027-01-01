@@ -73,6 +73,12 @@ and `support_event_ids`; fetch those IDs in a subsequent bounded call. No suppor
 expanded automatically. Legacy facts can have no support IDs; missing support remains uncertainty.
 Event `created_at` and `recorded_at` distinguish asserted time from ingestion time.
 
+In plain text, `morgan evidence` shows the requested `effective_at` when supplied. Each fact
+shows its available `valid_from`, `valid_to` and quoted `superseded_by` ID. A successor
+can be scheduled for later. A support warning describes source eligibility at the query
+time, independently of the fact interval. Use `--json` for the full record and source IDs.
+See the [display checks](measurements/2026-12-31-evidence-display/README.md).
+
 ### Closed historical fact imports
 
 A fact asserted with explicit start and end timestamps and an end no later than the
