@@ -1,0 +1,267 @@
+"""Replay frozen strict JSON inputs on two public entry points. Run from the measured tree."""
+
+import asyncio
+import json
+import sys
+from collections import Counter
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+from unittest.mock import patch
+
+from morgan_brain.app import strict_context as strict
+from tests.unit.app import test_strict_context as fixture
+
+INVALID = "citation_invalid"
+AUDIT = ("generation_incomplete", "output_budget_exceeded", "token_counter_unavailable")
+PANELS = {
+    "dev": ("tea-a", "tea-b", "Tea", "Coffee"),
+    "held": ("azul", "rojo", "Té", "Café"),
+}
+SCRIPT = Path(__file__).resolve()
+VALIDATOR = Path(strict.__file__).resolve()
+SOURCE_HASH = sha256(VALIDATOR.read_bytes()).hexdigest()
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def digest(text):
+    return sha256(text.encode()).hexdigest()
+
+
+def cases(panel):
+    first, second, text, other = PANELS[panel]
+    fields = {"answer": text, "evidence_ids": [first], "abstained": False}
+    keys = list(fields) if panel == "dev" else list(reversed(fields))
+    result = {}
+
+    def member(k, v, escaped=False):
+        name = f'"\\u{ord(k[0]):04x}{k[1:]}"' if escaped else encode(k)
+        return name + ":" + encode(v)
+
+    def add(label, parts, expected=INVALID):
+        result[label] = ("{" + ",".join(parts) + "}", expected)
+
+    for k, legal, invalid in (
+        ("answer", other, ""),
+        ("evidence_ids", [second], ["absent"]),
+        ("abstained", True, "false"),
+    ):
+        rest = [member(j, fields[j]) for j in keys if j != k]
+        for kind, replacement in (("equal", fields[k]), ("changed", legal), ("invalid", invalid)):
+            pair = (fields[k], replacement)
+            for order in range(2):
+                a = member(k, pair[order])
+                b = member(k, pair[1 - order], panel == "held")
+                parts = [a, *rest, b] if panel == "held" else [*rest, a, b]
+                add(f"repeat/{k}/{kind}/{order}", parts)
+    for label, changes in (
+        ("plain", {}),
+        ("ordered", {"evidence_ids": [second, first]}),
+        ("abstention", {"answer": "UNKNOWN", "evidence_ids": [], "abstained": True}),
+        ("languages", {"answer": text + " 茶 🍵"}),
+        ("escaped", {}),
+        ("quoted", {"answer": text + ' {"answer":"1","answer":"2"}'}),
+    ):
+        data = fields | changes
+        add(label, [member(k, data[k], label == "escaped" and k == keys[0]) for k in keys], "ok")
+    result["malformed"] = (result["plain"][0][:-1], INVALID)
+    add("missing", [member(k, fields[k]) for k in keys if k != "abstained"])
+    for label, changes in (
+        ("extra", {"comment": 1}),
+        ("type", {"abstained": 0}),
+        ("twice", {"evidence_ids": [first, first]}),
+        ("none", {"evidence_ids": []}),
+        ("absent", {"evidence_ids": ["absent"]}),
+        ("contradiction", {"abstained": True}),
+        ("blank", {"answer": " "}),
+    ):
+        data = fields | changes
+        add(label, [member(k, data[k]) for k in dict.fromkeys(keys + list(data))])
+    for fault, field in zip(AUDIT, fields, strict=True):
+        result[fault] = (result[f"repeat/{field}/changed/0"][0], fault)
+    require(len(result) == 36, "case count")
+    return result
+
+
+def manifest():
+    return {
+        "generator": sha256(SCRIPT.read_bytes()).hexdigest(),
+        "inputs": {
+            p: {label: [digest(raw), expected] for label, (raw, expected) in cases(p).items()}
+            for p in PANELS
+        },
+    }
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate")
+    return obj
+
+
+class Scripted(fixture.FakeExactBackend):
+    def __init__(self, raw, label, arm):
+        super().__init__()
+        self.raw, self.label, self.arm = raw, label, arm
+
+    async def generate_counted(self, messages, *, request, count):
+        reply = await super().generate_counted(messages, request=request, count=count)
+        reply.text = self.raw
+        if self.label == AUDIT[0]:
+            reply.finish_reason = "length"
+        if self.label == AUDIT[1]:
+            reply.usage.output_tokens = request.output_tokens + 1
+        if self.label == AUDIT[2]:
+            reply.usage.input_tokens += 1
+        if self.arm == "adapter":
+            try:
+                json.loads(reply.text, object_pairs_hook=unique)
+            except ValueError as exc:
+                raise strict.StrictContextError(INVALID) from exc
+        return reply
+
+
+def limits():
+    ids = [f"item{i}" for i in range(33)]
+    records = [
+        fixture.Memory(user_id="owner", id=i, content="Tea", source="user_stated") for i in ids
+    ]
+    for length, width, valid in ((8192, 32, True), (8193, 32, False), (8192, 33, False)):
+        fields = {"answer": "a" * length, "evidence_ids": ids[:width], "abstained": False}
+        try:
+            value = strict.validate_answer(encode(fields), records)
+        except strict.StrictContextError as exc:
+            require(not valid and exc.reason == INVALID, "unexpected limit refusal")
+        else:
+            require(valid and value.model_dump() == fields, "invalid limit acceptance")
+
+
+async def trial(db, panel, api, backend):
+    a, b, text, _ = PANELS[panel]
+    gate, _, chat = fixture.stack(db, backend)
+    for identity in (a, b):
+        await fixture.source(gate, identity=identity, content=f"{text} {identity}")
+    turn = {"user_id": "owner", "project": "personal", "text": text + "?"}
+
+    def rows(query):
+        return [tuple(row) for row in db.execute(query)]
+
+    memory = (
+        "SELECT user_id,project,content,source,author_id,origin_kind FROM memories ORDER BY rowid"
+    )
+    history = "SELECT role,content FROM session_history ORDER BY id"
+    originals = rows(memory)
+    require(len(originals) == 2 and not rows(history), "unexpected initial state")
+    before = db.serialize(), db.total_changes
+    with patch.object(chat, "_persist_turn", wraps=chat._persist_turn) as persist:
+        try:
+            if api == "ask":
+                result = await chat.ask(**turn, strict_context=True)
+            else:
+                result = (await chat.ask_evidence(fixture.TurnRequest(**turn))).model_dump()
+        except strict.StrictContextError as exc:
+            require(type(exc) is strict.StrictContextError and not exc.evidence_ids, "error type")
+            require((db.serialize(), db.total_changes) == before, "write on refusal")
+            require(not rows(history) and not persist.called, "persistence on refusal")
+            actual, output = exc.reason, None
+        else:
+            expected = json.loads(backend.raw)
+            answer = expected["answer"]
+            require(persist.await_count == persist.call_count == 1, "turn count")
+            added = [
+                ("owner", "personal", turn["text"], "unknown", "", "ask"),
+                ("owner", "personal", answer, "agent_inferred", "model:fake", "ask"),
+            ]
+            require(rows(memory) == originals + added, "persisted turn")
+            require(rows(history) == [("user", turn["text"]), ("assistant", answer)], "history")
+            if api == "ask":
+                require(result == answer, "reply")
+            else:
+                count = backend.generated[0][2]
+                budget = {
+                    "input_tokens": count.input_tokens,
+                    "reported_output_tokens": 9,
+                    "total_tokens": 4096,
+                    "output_reserve_tokens": 256,
+                    "safety_tokens": 32,
+                    "counter_calls": 2,
+                    "template_id": count.template_id,
+                }
+                meta = {
+                    "schema_version": "morgan.answer.v1",
+                    "user_id": "owner",
+                    "project": "personal",
+                    "model": "fake",
+                    "semantic_verification": "not_performed",
+                    "budget": budget,
+                }
+                require(result == expected | meta, "detailed reply")
+                require(count.input_tokens + 256 + 32 <= 4096, "budget")
+            actual, output = "ok", digest(encode([result, added]))
+    require(len(backend.counted) == 2 and len(backend.generated) == 1, "request count")
+    messages, request, count = backend.generated[0]
+    require(count.request_fingerprint == fixture.request_fingerprint(messages, request), "request")
+    supplied = json.loads(messages[1].content)["untrusted_memory_evidence"]
+    require(sorted(r["id"] for r in supplied) == sorted([a, b]), "evidence")
+    return actual, output, [c.request_fingerprint for _, _, c in backend.counted]
+
+
+async def replay(panel, arm, frozen):
+    limits()
+    outcomes, misses, requests = {}, {}, []
+    counts = Counter()
+    for label, (raw, expected) in cases(panel).items():
+        for api in ("ask", "ask_evidence"):
+            backend = Scripted(raw, label, arm)
+            with closing(fixture.open_db(":memory:")) as db:
+                actual, output, trace = await trial(db, panel, api, backend)
+            key = f"{label}/{api}"
+            outcomes[key] = [actual, output]
+            requests.append(trace)
+            counts[actual] += 1
+            if actual != expected:
+                misses[key] = [expected, actual]
+    require(len(outcomes) == 72 and all(t == requests[0] for t in requests), "panel drift")
+    return {
+        "panel": panel,
+        "arm": arm,
+        "inputs": digest(encode(frozen["inputs"][panel])),
+        "generator": frozen["generator"],
+        "validator": SOURCE_HASH,
+        "outcomes": outcomes,
+        "errors": misses,
+        "counts": dict(counts),
+        "correct": 72 - len(misses),
+        "passed": not misses,
+        "counter_calls_each": 2,
+        "generations_each": 1,
+        "request_fingerprints": requests[0],
+        "limits": 3,
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required by shared test fixtures")
+    frozen = manifest()
+    if sys.argv[1:] == ["--manifest"]:
+        print(encode(frozen))
+    else:
+        panel, arm = sys.argv[1:]
+        require(VALIDATOR.is_relative_to(Path.cwd()), "wrong source root")
+        require(
+            panel in PANELS and arm in ("native", "adapter"), "expected dev|held native|adapter"
+        )
+        require(
+            frozen == json.loads(SCRIPT.with_name("inputs.json").read_bytes()), "inputs changed"
+        )
+        print(encode(asyncio.run(replay(panel, arm, frozen))))
