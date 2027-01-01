@@ -69,8 +69,9 @@ in seconds were as follows. Monotonic and raw call durations stayed positive.
 
 Treat the paired decisions as local. The second run used separate database
 files and an independent operator on the same machine. It cannot establish
-absolute latency on another host. The two database files in each trial
-totalled 11,284,480 bytes. The largest reported worker peak was 70,732 KiB.
+absolute latency on another host. Each screen directory held three databases,
+including the single-project control, totalling 11,284,480 bytes. The largest
+screen child peak was 70,732 KiB, including preparation in the measurement.
 
 ## What the query plans can explain
 
@@ -84,13 +85,16 @@ It cannot count all operations inside FTS5.
 
 | Check | Observation | Decision |
 | --- | --- | --- |
-| B at depths 1, 8, 16, 40 | Ordered IDs and score bits matched A on both rank mappings | Eligible for timing only |
+| B at depths 1, 8, 16, 40 | Ordered IDs matched A under both rank configurations | Eligible for timing only |
 | C specifies BM25 directly | Matched the default, changed scores on all 12 weighted probes despite matching IDs | Reject |
 | S keeps only user and project | 82 excluded positions across 12 lists of depth up to 16 per mapping | Unsafe eligibility control only |
 
-S counts repeated positions. One revision probe had five candidates in scope
-but only one eligible. Dropping the predicate would admit all four excluded
-records. The same 96 plan and result cases ran on both CPUs. See the
+A and B attach the same diagnostic projection of configured rank to the
+ordered IDs. C uses a projection of direct BM25. These projections run
+separately from the ordered queries. S counts repeated positions. One revision
+probe had five candidates in scope but only one eligible. Dropping the predicate
+would admit all four excluded records. The same 96 plan and result cases ran on both
+CPUs. See the
 [matched order trials](order-4.json) and [replication](order-9.json) for every
 timing, query digest and failed gate.
 
