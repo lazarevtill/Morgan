@@ -1,0 +1,205 @@
+"""Reload gates using private, deterministic Git inputs and in-process HTTP with stub vectors."""
+
+import asyncio
+import json
+import logging
+import os
+import sys
+from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import httpx
+import structlog
+
+from morgan_brain.surfaces import team_memory, team_models
+from tests.integration.test_team_handbook import configure, git, headers
+
+
+def pins(root):
+    git(root, "init", "-q", "--object-format=sha1")
+    git(root, "config", "user.name", "Synthetic")
+    git(root, "config", "user.email", "synthetic@example.test")
+    old = "---\ndecision: first\nstatus: accepted\neffective: 2020-01-01\n---\n"
+    new = "---\ndecision: next\nstatus: accepted\neffective: 2021-01-01\nsupersedes: first\n---\n"
+    backward = new.replace("2021", "2019")
+    (root / "Early.md").write_text(backward + "# Harbor\nPause.\n")
+    body = "".join(f"# Harbor {i}\nProceed.\n" for i in range(16))
+    (root / "Guide.md").write_text(old + body)
+    (root / "Next.md").write_text(new + "# Harbor\nPause.\n")
+    (root / "Copy.md").write_text(old + body)
+    (root / "Cycle.md").write_text(
+        old.replace("---\ndecision", "---\nsupersedes: next\ndecision") + body
+    )
+    git(root, "add", ".")
+    result = []
+    for message in ("initial", "unchanged"):
+        git(root, "commit", "-qm", message, "--allow-empty")
+        result.append(git(root, "rev-parse", "HEAD"))
+    return result
+
+
+class Vectors:
+    def __init__(self):
+        self.busy = asyncio.Event()
+        self.release = asyncio.Event()
+        self.batches = []
+
+    async def embed_batch(self, texts):
+        self.batches.append(len(texts))
+        if len(self.batches) == 2:
+            self.busy.set()
+            await self.release.wait()
+        return [[1, 0]] * len(texts)
+
+    async def embed(self, _query):
+        return [1, 0]
+
+
+async def check(tmp, model):
+    root = tmp / "git"
+    root.mkdir()
+    original, changed = pins(root)
+    cfg, env = configure(tmp, (root, original), "http://127.0.0.1:1/v1")
+    body = json.loads(cfg.read_text())
+    source = body["handbooks"]["alpha"][0]
+    source["files"].append("Next.md")
+    body["handbooks"]["beta"] = [deepcopy(source)]
+    cfg.write_text(json.dumps(body))
+    app = team_memory.build_team_app(team_memory.TeamMemory.from_file(cfg, env))
+    routes = app.state.reload.__self__
+    results = {}
+
+    async def reload(label, expected):
+        running = routes._service
+        before = running.handbooks
+        generation = routes._generation
+        cfg.write_text(json.dumps(body))
+        assert await app.state.reload(cfg, env) == (expected is not None)
+        assert routes._generation == generation + int(expected is not None)
+        after = routes._service.handbooks
+        if expected is None:
+            assert running is routes._service
+        else:
+            assert after["alpha"] is not after["beta"]
+            assert [k for k in after if after[k] is before[k]] == expected
+        results[label] = expected
+
+    def books():
+        return routes._service.handbooks
+
+    first, second = books()["alpha"], books()["beta"]
+    assert first is not second and first.chunks == second.chunks
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://team"
+    ) as http:
+
+        async def read(who, year, allow=True):
+            response = await http.post(
+                "/v1/spaces/alpha/recall",
+                json={"query": "harbor", "as_of": f"{year}-01-02T00:00:00Z"},
+                headers=headers(env, who),
+            )
+            if not allow:
+                assert response.status_code == 403 and response.json() == {
+                    "error": "space_access_denied"
+                }
+                return None
+            assert response.status_code == 200
+            book = response.json()["handbook"]
+            rows = book["matches"]
+            assert rows and all(
+                row["commit"] == original
+                and row["decision"] == ("first" if year == 2020 else "next")
+                for row in rows
+            )
+            return book
+
+        job = asyncio.create_task(first._prepare_past_the_deadline())
+        try:
+            await asyncio.wait_for(model.busy.wait(), 5)
+            task = first._preparing
+            assert task is not None and len(first._pending_vectors) == 16
+            previous = await read("R", 2020)
+            body["agents"]["reader"]["grants"] = {"beta": ["read"]}
+            body["agents"]["writer"]["grants"] = {"alpha": ["read", "write"]}
+            await reload("permissions", ["alpha", "beta"])
+            assert first._preparing is task and len(first._pending_vectors) == 16
+            await read("R", 2020, False)
+            assert previous == await read("W", 2020) and previous["mode"] == "lexical_only"
+        finally:
+            model.release.set()
+            await job
+        assert first._vectors and not first._pending_vectors and second._vectors is None
+        assert (await read("W", 2021))["mode"] == "hybrid"
+        assert model.batches == [16, 3]
+        for name, files in (
+            ("duplicate", ["Guide.md", "Copy.md"]),
+            ("cycle", ["Cycle.md", "Next.md"]),
+            ("earlier_replacement", ["Guide.md", "Early.md"]),
+            ("missing", ["Absent.md"]),
+        ):
+            with patch.dict(source, files=files):
+                await reload(name, None)
+            await read("R", 2020, False)
+        with patch.dict(body["agents"]["reader"]["grants"], ghost=["read"]):
+            await reload("unknown_space", None)
+        with patch.dict(body["handbook_embedding"], endpoint="http://127.0.0.1:1/"):
+            await reload("invalid_endpoint", None)
+        with patch.dict(source, checkout=str(tmp / "absent")):
+            await reload("missing_checkout", None)
+        assert (await read("W", 2020))["mode"] == "hybrid"
+
+    source["commit"] = changed
+    await reload("same_text_new_commit", ["beta"])
+    current = books()["alpha"]
+    assert current._vectors is None and second is books()["beta"]
+    assert all(c.commit == changed for c in current.chunks)
+    source["files"].reverse()
+    await reload("file_order", ["beta"])
+    source["files"][1] = "Copy.md"
+    await reload("file_path", ["beta"])
+    source["name"] = "renamed"
+    await reload("source_name", ["beta"])
+    body["handbook_embedding"]["model"] = "different"
+    await reload("embedding_model", [])
+    body["handbook_embedding"]["endpoint"] = "http://127.0.0.1:2/v1"
+    await reload("embedding_endpoint", [])
+    body["handbook_reranker"] = dict(body["handbook_embedding"])
+    await reload("add_reranker", [])
+    body["handbook_reranker"]["model"] = "ranking"
+    await reload("change_reranker", [])
+    with patch.dict(body["handbook_reranker"], endpoint="http://127.0.0.1:1/"):
+        await reload("invalid_reranker", None)
+    await reload("identical", ["alpha", "beta"])
+    assert books()["alpha"].chunks != books()["beta"].chunks
+    for space, pin in (("alpha", changed), ("beta", original)):
+        rows = books()[space].decisions(2)["decisions"]
+        assert [row["decision"] for row in rows] == ["next", "first"]
+        assert all(row["commit"] == pin for row in rows)
+    reopened = team_memory.TeamMemory.from_file(cfg, env)
+    assert all(index is not books()[space] for space, index in reopened.handbooks.items())
+    return {
+        "reuse": results,
+        "batches": model.batches,
+        "pins": [original, changed],
+        "restart": True,
+    }
+
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+assert Path(team_memory.__file__).resolve().is_relative_to(Path.cwd())
+structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+model = Vectors()
+stamp = "2025-01-01T00:00:00+00:00"
+with (
+    TemporaryDirectory() as tmp,
+    patch.dict(os.environ, GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp),
+    patch.object(team_models, "build_embedder", return_value=model),
+):
+    result = asyncio.run(check(Path(tmp), model))
+result.update(driver=sha256(Path(__file__).read_bytes()).hexdigest(), revision=sys.argv[1])
+print(json.dumps(result, sort_keys=True, separators=(",", ":")))
