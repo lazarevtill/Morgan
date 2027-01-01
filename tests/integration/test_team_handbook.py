@@ -12,11 +12,13 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from starlette.testclient import TestClient
 
 from morgan_brain.slack_team import _render_results
+from morgan_brain.surfaces import team_models
 from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app
 from morgan_brain.team_handbook import (
     MAX_CHUNKS,
@@ -125,6 +127,34 @@ def configure(tmp: Path, handbook: tuple[Path, str], endpoint: str) -> tuple[Pat
 
 def headers(env: dict[str, str], agent: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {env[f'MORGAN_TEAM_KEY_{agent}']}"}
+
+
+async def test_reload_reuses_only_the_same_validated_handbook_and_models(
+    tmp_path: Path, handbook: tuple[Path, str]
+) -> None:
+    cfg, env = configure(tmp_path, handbook, "http://127.0.0.1:1/v1")
+    app = build_team_app(TeamMemory.from_file(cfg, env))
+    body = json.loads(cfg.read_text(encoding="utf-8"))
+    with patch.object(team_models, "HandbookIndex", wraps=team_models.HandbookIndex) as build:
+        body["agents"]["reader"]["grants"] = {"beta": ["read"]}
+        cfg.write_text(json.dumps(body), encoding="utf-8")
+        assert await app.state.reload(cfg, env)
+        build.assert_not_called()
+
+        root, _ = handbook
+        git(root, "commit", "--allow-empty", "-qm", "same text, different pin")
+        body["handbooks"]["alpha"][0]["commit"] = git(root, "rev-parse", "HEAD")
+        cfg.write_text(json.dumps(body), encoding="utf-8")
+        assert await app.state.reload(cfg, env)
+        build.assert_called_once()
+
+        body["handbook_reranker"] = {"endpoint": "http://127.0.0.1:2/v1", "model": "rank"}
+        cfg.write_text(json.dumps(body), encoding="utf-8")
+        assert await app.state.reload(cfg, env)
+        assert build.call_count == 2
+
+        root.rename(tmp_path / "offline")
+        assert not await app.state.reload(cfg, env)
 
 
 def test_same_recall_cites_handbook_and_preserves_acl(

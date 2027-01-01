@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import sqlite3
+from collections.abc import Mapping
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
@@ -68,7 +69,13 @@ def require_embedding_mode(path: Path, *, dimension: int | None) -> None:
         raise EmbeddingMode("The space holds vectors of another embedding backend")
 
 
-def handbook_indexes(config: Config, spaces: frozenset[str]) -> dict[str, HandbookIndex]:
+def handbook_indexes(
+    config: Config,
+    spaces: frozenset[str],
+    *,
+    previous: Mapping[str, HandbookIndex] | None = None,
+) -> dict[str, HandbookIndex]:
+    """Read every pin again. Prior indexes must use the same embedding and reranker."""
     if not config.handbooks.keys() <= spaces:
         raise ValueError("Handbooks must be assigned to an existing space")
     if config.handbook_reranker is not None and not config.handbooks:
@@ -92,7 +99,11 @@ def handbook_indexes(config: Config, spaces: frozenset[str]) -> dict[str, Handbo
         total += len(chunks)
         if total > MAX_CHUNKS or not chunks:
             raise ValueError("Handbook snapshot is empty or exceeds the total section limit")
-        indexes[space] = HandbookIndex(chunks, embedder, reranker)
+        old = previous.get(space) if previous is not None else None
+        if old is not None and old.chunks == chunks:
+            indexes[space] = old
+        else:
+            indexes[space] = HandbookIndex(chunks, embedder, reranker)
     return indexes
 
 

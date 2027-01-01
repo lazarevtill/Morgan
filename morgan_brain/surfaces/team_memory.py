@@ -286,11 +286,15 @@ class TeamMemory:
         self.handbook_models = options.handbook_models
 
     @classmethod
-    def from_file(cls, path: Path, env: Mapping[str, str]) -> TeamMemory:
+    def from_file(
+        cls, path: Path, env: Mapping[str, str], *, running: TeamMemory | None = None
+    ) -> TeamMemory:
         config = read_config(path)
         agents = agents_of(config, env)
         spaces = frozenset(config.spaces)
-        handbooks = handbook_indexes(config, spaces)
+        models = (config.handbook_embedding, config.handbook_reranker)
+        previous = running.handbooks if running and running.handbook_models == models else None
+        handbooks = handbook_indexes(config, spaces, previous=previous)
         return cls(
             TeamStorage.prepare(Path(config.data_dir), spaces),
             spaces,
@@ -301,17 +305,9 @@ class TeamMemory:
                 note_embedding=config.note_embedding,
                 note_reranker=reranker_of(config.note_reranker),
                 recall_seconds=config.recall_deadline_seconds,
-                handbook_models=(config.handbook_embedding, config.handbook_reranker),
+                handbook_models=models,
             ),
         )
-
-    def keep_indexes_of(self, running: TeamMemory) -> None:
-        """Reuse the vectors of every handbook that is still the same text and model."""
-        if self.handbook_models != running.handbook_models:
-            return
-        for space, index in running.handbooks.items():
-            if space in self.handbooks and self.handbooks[space].chunks == index.chunks:
-                self.handbooks[space] = index
 
     def _credential_digest(self, token: str) -> bytes:
         return hmac.digest(self._credential_index_key, token.encode("ascii"), "sha256")
@@ -747,7 +743,9 @@ class _TeamRoutes:
             if not await self._reload_revocations():
                 return False
             try:
-                fresh = await asyncio.to_thread(TeamMemory.from_file, path, env)
+                fresh = await asyncio.to_thread(
+                    TeamMemory.from_file, path, env, running=self._service
+                )
             except (ValueError, OSError) as exc:
                 log.warning(
                     "team-memory.reload-refused",
@@ -756,7 +754,6 @@ class _TeamRoutes:
                     reload_attempt=self._reload_attempt,
                 )
                 return False
-            fresh.keep_indexes_of(self._service)
             self._service = fresh
             self._generation += 1
             log.info(
