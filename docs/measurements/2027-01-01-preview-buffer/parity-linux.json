@@ -1,0 +1,1 @@
+{"archive_chunks": 1, "cli_previews": 14, "controlled_reads": 8, "fixture": "5da262be49d7f83972a2e7600a89af6c2b5e5d76ea2487fed92ac417395c7936", "fresh": 3, "holdout_chunks": 2, "memory_unchanged": true, "multibyte_offset": 65535, "passed": true, "python": "3.12.3", "replay": 0, "revision": "420b4a805f8485beebf4e449b648b223a0f9b56f", "source_bytes": 71955}
