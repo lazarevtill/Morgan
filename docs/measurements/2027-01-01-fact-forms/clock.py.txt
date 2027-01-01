@@ -1,0 +1,76 @@
+"""Run both original placement tests, recording the elapsed UTC time since the relevant write."""
+
+import asyncio, json, logging, sys, time
+from contextlib import closing
+from datetime import datetime, UTC
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import structlog
+from morgan_brain.composition import build_memory_module, utcnow
+from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from tests.unit.memory import test_fact_budget as suite
+
+TESTS = [
+    (
+        suite.test_the_facts_that_survive_the_budget_are_the_ones_the_query_asked_about,
+        "SELECT valid_from FROM facts WHERE subject='harbor'",
+    ),
+    (
+        suite.test_an_exactly_matching_memory_survives_a_project_full_of_facts,
+        "SELECT created_at FROM memories WHERE content LIKE '%harbor%'",
+    ),
+]
+
+
+async def trial(test, sql, live):
+    stamps = []
+
+    def clock():
+        marker = time.monotonic_ns()
+        stamp = utcnow() if live else datetime(2025, 12, 31, tzinfo=UTC)
+        stamps.append((marker, stamp))
+        return stamp
+
+    with TemporaryDirectory() as d, closing(open_db(str(Path(d) / "fixture.db"))) as db:
+        gate = MemoryGate(
+            build_memory_module(db, embedder=FakeEmbedder(dim=16), dim=16, clock=clock)
+        )
+        try:
+            await test(gate)
+        except AssertionError:
+            failed = True
+        else:
+            failed = False
+        at = db.execute(sql).fetchone()
+        assert at
+        age = (stamps[-1][1] - datetime.fromisoformat(at[0])).total_seconds()
+        back = max((a - b).total_seconds() for (_, a), (_, b) in zip(stamps, stamps[1:]))
+        return [failed, age, back, len(stamps)]
+
+
+async def measure(n):
+    out = {}
+    for live in [False, True]:
+        for idx, (test, sql) in enumerate(TESTS):
+            rows = [await trial(test, sql, live) for _ in range(n)]
+            out[f"{'live' if live else 'fixed'}-{idx}"] = dict(
+                n=n,
+                fail=sum(r[0] for r in rows),
+                reversal=sum(r[2] > 0 for r in rows),
+                unexplained=sum(r[0] != (r[1] < 0) for r in rows),
+                minimum=min(r[1] for r in rows),
+                anomalies=[r for r in rows if r[0] or r[2] > 0],
+            )
+    return out
+
+
+assert __debug__ and Path(suite.__file__).resolve().is_relative_to(Path.cwd())
+structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+print(
+    json.dumps(
+        {"revision": sys.argv[2], "outcomes": asyncio.run(measure(int(sys.argv[1])))},
+        sort_keys=True,
+    )
+)
