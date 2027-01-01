@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.revisions import instant
@@ -440,10 +440,19 @@ async def pack_context(
     raise StrictContextError("input_budget_exceeded")
 
 
+def _unique_answer_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate answer field")
+    return fields
+
+
 def validate_answer(text: str, supplied: list[Memory]) -> EvidenceAnswer:
     try:
         answer = EvidenceAnswer.model_validate_json(text)
-    except ValidationError as exc:
+        # Pydantic keeps the last value, so check decoded names on the original JSON.
+        json.loads(text, object_pairs_hook=_unique_answer_fields)
+    except (ValueError, RecursionError) as exc:
         raise StrictContextError("citation_invalid") from exc
     if answer.abstained:
         if answer.evidence_ids or answer.answer != "UNKNOWN":

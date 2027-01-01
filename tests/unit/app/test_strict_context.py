@@ -65,7 +65,7 @@ class FakeExactBackend:
         if self.generation_hook:
             await self.generation_hook()
         return ChatResult(
-            text=json.dumps(self.answer),
+            text=self.answer if isinstance(self.answer, str) else json.dumps(self.answer),
             model=request.model,
             usage=Usage(input_tokens=count.input_tokens, output_tokens=9),
         )
@@ -296,6 +296,10 @@ async def test_top_one_fork_abstains_and_exposes_both_references(monkeypatch):
         {"answer": "Coffee", "evidence_ids": ["invented"], "abstained": False},
         {"answer": "Coffee", "evidence_ids": [], "abstained": False},
         {"answer": "UNKNOWN", "evidence_ids": ["source"], "abstained": True},
+        '{"answer":"Tea","answer":"Tea","evidence_ids":["source"],"abstained":false}',
+        r'{"answer":"Tea","evidence_ids":["invented"],"evidence_\u0069ds":["source"],'
+        r'"abstained":false}',
+        '{"answer":"Tea","evidence_ids":["source"],"abstained":true,"abstained":false}',
     ],
 )
 async def test_invalid_citations_commit_no_turn(answer):

@@ -41,7 +41,10 @@ complete group is dropped. Successful partial packing retains the existing
 bounded prefix policy and response shape; the budget reports the actual request, not
 the number of omitted evidence groups.
 
-Structured answers have answer, evidence_ids and abstained. Validate unique supplied IDs,
+Structured answers require exactly one each of `answer`, `evidence_ids` and `abstained`.
+After the generation and usage checks, reject repeated JSON names with `citation_invalid`
+before saving a turn. Compare names after decoding escapes, even when the values agree.
+Validate unique supplied IDs,
 scoped current source availability and complete supplied trusted roots for a cited inference.
 Citation identity checks do not prove semantic entailment. Any unresolved retrieved family
 conservatively abstains under this contract. A valid abstention may persist atomically;
