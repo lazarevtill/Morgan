@@ -1,0 +1,71 @@
+"""Select an observed KEP section from one authorized handbook response."""
+
+import re
+from operator import itemgetter
+from unittest import TestCase
+
+_PATH = re.compile(r"keps/sig-[^/]+/([0-9]+)-[^/]+/README\.md")
+_ATX = re.compile(r" {0,3}#{1,6}([ \t].*)")
+
+
+def choose(matches, source, commit, number, fragment, *, strategy="line"):
+    """Return the original hit. Uniqueness and earliest line apply only to visible matches."""
+    if strategy not in ("line", "heading"):
+        raise ValueError("Expected line or heading")
+    target = fragment.strip().casefold()
+    if not target:
+        return None
+
+    eligible = []
+    for hit in matches:
+        if hit["source"] != source or hit["commit"] != commit:
+            continue
+        path = _PATH.fullmatch(hit["path"])
+        if path and int(path[1]) == number and hit.get("heading", "").strip().casefold() == target:
+            eligible.append(hit)
+
+    if len({hit["path"] for hit in eligible}) != 1:
+        return None
+    if strategy == "line":
+        return min(eligible, key=itemgetter("first_line"))  # Stable on ties.
+
+    for hit in eligible:
+        title = _ATX.fullmatch(hit["text"].partition("\n")[0])
+        if title and re.sub(r"[ \t]+#+[ \t]*$", "", title[1]).strip().casefold() == target:
+            return hit
+    return None
+
+
+if __name__ == "__main__":
+    check = TestCase()
+    key = ("guide", "pin", 7, "goals")
+    opening = {
+        "source": "guide",
+        "commit": "pin",
+        "path": "keps/sig-demo/7-test/README.md",
+        "heading": " Goals ",
+        "text": "  ## GOALS ##\nFirst paragraph",
+        "first_line": 12,
+    }
+    later = opening | {"text": "More details\n## Goals", "first_line": 24}
+    duplicate = opening | {"first_line": 45}
+    hits = [later, duplicate, opening]
+    check.assertIs(choose(hits, *key), opening)
+    check.assertIs(choose(hits, *key, strategy="heading"), duplicate)
+    check.assertIs(choose([opening, opening.copy()], *key), opening)
+    check.assertIs(choose([later], *key), later)
+    check.assertIsNone(choose([later], *key, strategy="heading"))
+    check.assertIsNone(choose([opening | {"text": "# Other"}], *key, strategy="heading"))
+    other = later | {"path": "keps/sig-other/7-second/README.md"}
+    for mode in ("line", "heading"):
+        check.assertIsNone(choose([opening, other], *key, strategy=mode))
+        for change in (
+            {"source": "other"},
+            {"commit": "different"},
+            {"path": "keps/sig-demo/70-test/README.md"},
+            {"heading": "Goals detail"},
+            {"heading": ""},
+        ):
+            wrong = opening | change
+            check.assertIsNone(choose([wrong], *key, strategy=mode))
+            check.assertIs(choose([wrong, opening], *key, strategy=mode), opening)

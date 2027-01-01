@@ -37,6 +37,7 @@ make those private artifacts available to a fresh clone.
 | [Morgan end-to-end scale checks](2026-12-morgan-end-to-end-scale.md) | Team HTTP at 512 Git chunks plus 1,025 notes; core CLI/MCP lifecycle at 10,000 seeded notes. |
 | [Cost of atomic chat writes](2027-01-01-turn-write/README.md) | A two-ID keyword check missed its 25% target. The wave ledger records 24 proposed heads tested together. |
 | [Handbook lexical search cost](2026-12-31-handbook-cost/README.md) | A change to BM25 scoring saved 37.76% on independent short synthetic query blocks. Includes longer public queries and two slower groups. |
+| [Kubernetes proposal citations](2027-01-01-kep-citations/README.md) | Reordering could recover 16 of 52 paragraphs under literal priority. The earliest matching line reached 51 but dropped a correct citation. Both changes stopped on development. |
 | [Handbook retrieval tuning](2026-12-22-handbook-retrieval-tuning.md) | Fusion constant, embedding models and an optional reranker on four public test sets; records deviations and post-hoc runs. |
 | [Short-list fusion and input depth](2026-12-31-shallow-fusion/README.md) | Neither a smaller RRF constant on 1,252 Russian topics nor deeper lists on 960 Indonesian topics beat the strongest matched alternative by the required margin. |
 | [Authenticated handbook requests](2026-12-31-handbook-requests/README.md) | The paired time saving of 18.15% missed the service gate. Morgan and SQLite both recovered 37 of 40 labelled sources at eight slots. |
