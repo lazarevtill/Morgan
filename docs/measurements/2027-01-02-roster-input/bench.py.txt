@@ -1,0 +1,233 @@
+"""Measure one offline roster panel or compare two sets of three fresh processes."""
+
+import asyncio
+import gc
+import hashlib
+import json
+import logging
+import os
+import platform
+import random
+import resource
+import secrets
+import socket
+import subprocess
+import sys
+import tracemalloc
+from importlib.metadata import version
+from pathlib import Path
+from statistics import median
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import httpx
+import structlog
+
+from morgan_brain.surfaces import team_config, team_memory
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+DRIVER = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+PANELS = {"dev": (27191, 24, 960), "confirm": (70429, 40, 1280)}
+CAP = 16 * 1024**2
+PROJECTS = ["platform", "billing", "inventory", "dispatch"]
+DEPS = {
+    "pydantic": "2.14.4",
+    "pydantic-core": "2.50.5",
+    "starlette": "1.11.2",
+    "structlog": "26.1.0",
+    "httpx": "0.29.0",
+    "sqlite-vec": "0.1.9",
+}
+
+
+def key(i):
+    return f"MORGAN_TEAM_KEY_STAFF_{i:04}"
+
+
+def write(path, root, seed, n, rotation, padded):
+    rng = random.Random(seed)
+    agents, members, expected = {}, [], {}
+    for i in range(n):
+        name = f"staff-{i:04}"
+        project = rng.choice(PROJECTS)
+        rights = ["read", "write"] if i % 7 == rotation else ["read"]
+        agents[name] = {"token_env": key(i), "grants": {project: rights}}
+        expected[name] = {project: rights}
+        if i % 3 == rotation:
+            members.append(name)
+            expected[name]["handoff"] = ["read"]
+    roster = {
+        "version": 1,
+        "data_dir": str(root),
+        "spaces": [*PROJECTS, "handoff"],
+        "agents": agents,
+        "teams": {"on-duty": {"members": members, "grants": {"handoff": ["read"]}}},
+    }
+    data = json.dumps(roster, separators=(",", ":")).encode().ljust(padded, b" ")
+    assert (len(data) > 65536) == (n >= 960)
+    if padded:
+        assert len(data) == padded
+    path.write_bytes(data)
+    normalized = data.replace(str(root).encode(), b"@" * 80, 1)
+    return expected, {
+        "agents": n,
+        "rotation": rotation,
+        "bytes": len(data),
+        "sha256": hashlib.sha256(normalized).hexdigest(),
+    }
+
+
+async def verify(app, expected, env):
+    service = app.state.reload.__self__._service
+    assert service.spaces == set(PROJECTS) | {"handoff"} and not service.handbooks
+    assert len(service._agents_by_digest) == len(expected)
+    digest = hashlib.sha256()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", trust_env=False
+    ) as api:
+        for i, (name, grants) in enumerate(expected.items()):
+            bearer = "Bearer " + env[key(i)]
+            agent = service.principal(bearer)
+            assert agent is not None and agent.name == name
+            actual = {space: sorted(rights) for space, rights in agent.grants.items()}
+            assert actual == grants
+            digest.update(json.dumps([name, actual], sort_keys=True).encode())
+            if i < 7 or i == len(expected) - 1:
+                response = await api.get("/v1/spaces", headers={"Authorization": bearer})
+                spaces = [{"space": s, "permissions": actual[s]} for s in sorted(actual)]
+                assert response.status_code == 200 and response.json() == {
+                    "agent": name,
+                    "spaces": spaces,
+                }
+        assert (await api.get("/v1/spaces")).status_code == 401
+    return digest.hexdigest()
+
+
+async def run(tmp, panel):
+    seed, small, large = PANELS[panel]
+    env = {key(i): secrets.token_urlsafe(32) for i in range(large)}
+    path = tmp / "team.json"
+    root = tmp / ("x" * (79 - len(str(tmp))))
+    assert len(str(root).encode()) == 80
+    catalog = root / "spaces.json"
+    steps = [
+        ("startup", small, 0, 0),
+        ("small", small, 1, 0),
+        ("expand", large, 0, 0),
+        ("large", large, 1, 0),
+        ("cap", large, 2, CAP),
+        ("over", large, 0, CAP + 1),
+    ]
+    behavior, peaks = {}, {}
+    previous = None
+    grants = {}
+    for step, (op, n, rotation, padded) in enumerate(steps, 1):
+        target, meta = write(path, root, seed, n, rotation, padded)
+        gc.collect()
+        tracemalloc.start(1)
+        if op == "startup":
+            app = team_memory.build_team_app(team_memory.TeamMemory.from_file(path, env))
+            accepted = True
+        else:
+            accepted = await app.state.reload(path, env)
+        peaks[op] = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert accepted is (op != "over")
+        routes = app.state.reload.__self__
+        if op == "startup":
+            identity = catalog.read_bytes()
+        else:
+            assert (routes._service is previous) != accepted
+        if accepted:
+            grants = target
+        previous = routes._service
+        assert catalog.read_bytes() == identity and routes._generation == min(step, 5)
+        behavior[op] = meta | {
+            "accepted": accepted,
+            "generation": routes._generation,
+            "grants": await verify(app, grants, env),
+        }
+    return behavior, peaks
+
+
+def measure(panel, revision):
+    assert platform.python_version() == "3.12.3" and team_config.MAX_CONFIG_BYTES == CAP
+    assert all(version(name) == v for name, v in DEPS.items())
+    assert os.environ["PYTHONHASHSEED"] == "0" and len(os.sched_getaffinity(0)) == 1
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == revision
+    assert not subprocess.check_output(["git", "status", "--porcelain"])
+    for name, module in sys.modules.items():
+        if name.startswith("morgan_brain"):
+            assert Path(module.__file__).resolve().is_relative_to(Path.cwd())
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+    with (
+        TemporaryDirectory() as tmp,
+        patch.object(socket.socket, "connect", side_effect=AssertionError) as guard,
+    ):
+        behavior, peaks = asyncio.run(run(Path(tmp), panel))
+        guard.assert_not_called()
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    assert rss <= 550 * 1024
+    return {
+        "driver": DRIVER,
+        "revision": revision,
+        "panel": panel,
+        "fixture": PANELS[panel],
+        "deps": DEPS,
+        "behavior": behavior,
+        "peak_bytes": peaks,
+        "rss_kib": rss,
+        "cpu": list(os.sched_getaffinity(0)),
+    }
+
+
+def load(path, revision):
+    rows = [json.loads(line) for line in Path(path).read_text().splitlines()]
+    assert len(rows) == 3 and rows[0]["driver"] == DRIVER
+    peaks = [row.pop("peak_bytes") for row in rows]
+    rss = [row.pop("rss_kib") for row in rows]
+    assert rows[0] == rows[1] == rows[2] and rows[0].pop("revision") == revision
+    return rows[0], peaks, rss
+
+
+def score(panel, a_path, b_path, revision):
+    a, pa, ra = load(a_path, BASE)
+    b, pb, rb = load(b_path, revision)
+    assert a == b and a["panel"] == panel and revision != BASE
+    results = {}
+    for op in a["behavior"]:
+        left = [r[op] for r in pa]
+        right = [r[op] for r in pb]
+        saved = [x - y for x, y in zip(left, right, strict=True)]
+        pct = [100 * z / x for z, x in zip(saved, left, strict=True)]
+        if op in {"small", "large"}:
+            passed = min(pct) >= 50 and min(saved) >= 4 * 1024**2
+        else:
+            passed = median(right) - median(left) <= max(median(left) * 0.10, 1024**2)
+        results[op] = {
+            "a": left,
+            "b": right,
+            "saved": saved,
+            "pct": pct,
+            "median_pct": median(pct),
+            "passed": passed,
+        }
+    return {
+        "base": BASE,
+        "revision": revision,
+        "driver": DRIVER,
+        "panel": panel,
+        "rss_kib": [ra, rb],
+        "behavior": hashlib.sha256(json.dumps(a["behavior"], sort_keys=True).encode()).hexdigest(),
+        "operations": results,
+        "passed": all(r["passed"] for r in results.values()),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    result = score(*sys.argv[2:]) if sys.argv[1] == "score" else measure(*sys.argv[1:])
+    print(json.dumps(result, sort_keys=True))
+    if not result.get("passed", True):
+        raise SystemExit(1)
