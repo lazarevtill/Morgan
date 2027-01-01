@@ -1,0 +1,137 @@
+"""Reuse the previous driver with disjoint rows and four balanced cycles."""
+
+import hashlib
+import io
+import json
+import runpy
+import sys
+from contextlib import redirect_stdout
+from fractions import Fraction
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PRIOR = HERE.parent / "2027-01-01-stage-cost"
+PANEL = {"dev": (39173, 8224), "confirmation": (18913, 8225)}
+CHECK = runpy.run_path(str(HERE / "readiness.py.txt"))
+SCORE = runpy.run_path(str(PRIOR / "score.py.txt"))
+BASE = SCORE["BASE"]
+CELLS = SCORE["CELLS"]
+DRIVER = PRIOR / "bench.py.txt"
+
+
+def digest(file):
+    return hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+def shot(mode, panel, folder, *order):
+    assert digest(DRIVER) == SCORE["DRIVER"]
+    previous = runpy.run_path(str(DRIVER))
+    previous["PANELS"].update(PANEL)
+    stream = io.StringIO()
+    with redirect_stdout(stream):
+        previous["main"](mode, panel, folder, *order)
+    receipt = json.loads(stream.getvalue())
+    receipt["study"] = digest(Path(__file__))
+    return receipt
+
+
+def plan(cpu):
+    for arm in "AC" if cpu == 4 else "CA":
+        yield "steps", arm, CELLS
+    for i, flip in enumerate(CHECK["first"](cpu)):
+        j = i % len(CELLS)
+        for arm in "CA" if flip else "AC":
+            yield "run", arm, CELLS[j:] + CELLS[:j]
+
+
+def verify(panel, cpu, candidate, path):
+    assert cpu in (4, 9) and candidate != BASE and len(candidate) == 40
+    raw = path.read_bytes()
+    data = {"A": [], "C": []}
+    reference = None
+    here = digest(Path(__file__))
+    expected = {"python": "3.12.3", "sqlite": "3.45.1", "sqlite_vec": "0.1.9", "pydantic": "2.14.4"}
+
+    for line, (mode, arm, order) in zip(raw.splitlines(), plan(cpu), strict=True):
+        row = json.loads(line, object_pairs_hook=SCORE["unique"])
+        assert row["study"] == here and row["driver"] == SCORE["DRIVER"]
+        assert row["panel"] == panel and row["cpu"] == cpu and row["versions"] == expected
+        assert row["order"] == order and row["mode"] == mode and 0 < row["rss_kib"] < 262144
+        assert row["head"] == (BASE if arm == "A" else candidate)
+        cells = row["cells"]
+        assert set(cells) == set(CELLS)
+        reference = reference or cells
+        for name, entry in cells.items():
+            SCORE["verify"](name, PANEL[panel][1], entry)
+            for key in ("input", "outcome"):
+                assert entry[key] == reference[name][key]
+            if mode == "steps":
+                vm = entry["vm"]
+                assert vm["locked_selects"] == 1 and 0 < vm["selection"] < vm["total"]
+                assert vm["selects"] >= entry["outcome"]["calls"]
+                if name == "noop":
+                    assert vm == reference[name]["vm"]
+            else:
+                core, total = entry["core_ns"], entry["total_ns"]
+                assert len(core) == len(total) == 2 and all(type(t) is int for t in core + total)
+                assert all(0 < x <= y for x, y in zip(core, total, strict=True))
+        assert cells["all"]["input"] == cells["noop"]["input"]
+        assert (
+            len({cells[k]["outcome"]["vectors"] for k in ("all", "backfill", "sparse", "noop")})
+            == 1
+        )
+        data[arm].append(cells)
+    return data
+
+
+def score(panel, cpu, candidate, path):
+    rows = verify(panel, cpu, candidate, path)
+    draws = CHECK["intervals"]()
+    bad = []
+    cells = {}
+    for k in CELLS:
+        primary = k in ("all", "backfill")
+        vm = {a: rows[a][0][k]["vm"] for a in "AC"}
+        if primary and vm["C"]["selection"] * 2 > vm["A"]["selection"]:
+            bad.append([k, "steps"])
+        cells[k] = {"vm": vm}
+        for key in ("total_ns", "core_ns"):
+            cells[k][key] = {}
+            for idx, clock in enumerate(("wall", "cpu")):
+                a, c = ([r[k][key][idx] for r in rows[arm][1:]] for arm in "AC")
+                r = SCORE["compare"](a, c, draws)
+                r["C"] = r.pop("B")
+                for label, seq in (("A", a), ("C", c)):
+                    r[label]["p95"] = sorted(seq)[22]
+                cells[k][key][clock] = r
+                if key != "total_ns":
+                    continue
+                veto = r["saving"] < Fraction(-1, 10) and r["delta_ns"] > 5_000_000
+                if primary:
+                    veto = r["saving"] < Fraction(1, 5) or r["wins"] < 21 or r["ci95"][0] <= 0
+                if veto:
+                    bad.append([k, clock])
+    return {
+        "panel": panel,
+        "cpu": cpu,
+        "head": candidate,
+        "input": digest(path),
+        "cells": cells,
+        "failures": bad,
+        "passed": not bad,
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run with assertions")
+    if sys.argv[1] == "plan":
+        for op, name, order in plan(int(sys.argv[2])):
+            print(op, name, *order)
+    else:
+        if sys.argv[1] == "score":
+            _, _, p, c, sha, file = sys.argv
+            result = score(p, int(c), sha, Path(file))
+        else:
+            result = shot(*sys.argv[1:])
+        print(json.dumps(result, sort_keys=True, separators=(",", ":"), default=float))
