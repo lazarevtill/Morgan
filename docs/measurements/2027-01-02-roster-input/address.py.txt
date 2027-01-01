@@ -1,0 +1,93 @@
+"""Measure ability to load synthetic development rosters in isolated Linux processes."""
+
+import gc
+import json
+import os
+import resource
+import runpy
+import secrets
+import subprocess
+import sys
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+BENCH = Path(__file__).with_name("bench.py.txt")
+assert sha256(BENCH.read_bytes()).hexdigest() == (
+    "1696f3becd2d8bb4471fcda3db495d3a2cfbb8a1054898ae3e3b9e6229fc013f"
+)
+bench = runpy.run_path(str(BENCH))
+team = bench["team_memory"]
+assert Path(team.__file__).resolve().is_relative_to(Path.cwd())
+assert len(os.sched_getaffinity(0)) == 1 and os.environ["PYTHONHASHSEED"] == "0"
+
+
+def read(path, count, mib):
+    keys = {bench["key"](i): secrets.token_urlsafe(32) for i in range(count)}
+    before = resource.getrlimit(resource.RLIMIT_AS)
+    gc.collect()
+    pages = int(Path("/proc/self/statm").read_text().split()[0])
+    limit = pages * os.sysconf("SC_PAGE_SIZE") + mib * 1024**2
+    assert before[0] == resource.RLIM_INFINITY or limit < before[0]
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (limit, before[1]))
+        service = team.TeamMemory.from_file(path, keys)
+    except MemoryError:
+        return "memory"
+    except ValueError as error:
+        assert str(error) == "Team configuration is too large"
+        return "refused"
+    finally:
+        resource.setrlimit(resource.RLIMIT_AS, before)
+    assert len(service._agents_by_digest) == count
+    result = {}
+    for i, secret in enumerate(keys.values()):
+        agent = service.principal("Bearer " + secret)
+        assert agent.name == f"staff-{i:04}"
+        result[agent.name] = {s: sorted(g) for s, g in agent.grants.items()}
+    return digest(result)
+
+
+def digest(value):
+    return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def panel(rev):
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == rev
+    assert not subprocess.check_output(["git", "status", "--porcelain"])
+    seed, small, large = bench["PANELS"]["dev"]
+    cap = bench["CAP"]
+    rows = {}
+    for name, n, padding in [
+        ("small", small, 0),
+        ("large", large, 0),
+        ("cap", large, cap),
+        ("over", large, cap + 1),
+    ]:
+        with TemporaryDirectory() as work:
+            path = Path(work) / "team.json"
+            root = path.parent / ("r" * (79 - len(work)))
+            assert len(str(root).encode()) == 80
+            grants, meta = bench["write"](path, root, seed, n, 1, padding)
+            expected = "refused" if padding > cap else digest(grants)
+            outcomes = {}
+            for size in (8, 12, 24, 40, 64):
+                cmd = [sys.executable, "-B", "-P", __file__, str(path), str(n), str(size)]
+                outcome = subprocess.check_output(cmd, timeout=15, text=True).strip()
+                assert outcome == expected or (outcome == "memory" and size < 64)
+                outcomes[size] = outcome if outcome == "memory" else "pass"
+            rows[name] = {"file": meta, "expected": expected, "mib": outcomes}
+    return {
+        "revision": rev,
+        "python": sys.version.split()[0],
+        "driver": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "cases": rows,
+    }
+
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+if len(sys.argv) == 2:
+    print(json.dumps(panel(sys.argv[1]), sort_keys=True))
+else:
+    print(read(Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])))
