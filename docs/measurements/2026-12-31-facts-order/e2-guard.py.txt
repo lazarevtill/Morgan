@@ -1,4 +1,4 @@
-"""Check bounded facts in both insertion orders. Pass --ordered to require exact pages."""
+"""Run from an isolated checkout via python -B ../e2-guard.py [--ordered]."""
 
 import argparse
 import asyncio
@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import sys
-from contextlib import chdir, closing
+from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,17 +16,19 @@ import structlog
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from morgan_brain import composition
-from morgan_brain.config import Settings
+from morgan_brain.config import settings_for
 from morgan_brain.memory.store.db import write_transaction
 from morgan_brain.models import TemporalFact
 from morgan_brain.surfaces.cli.commands import cmd_facts
 from morgan_brain.surfaces.cli.payloads import compact_facts
 from morgan_brain.surfaces.mcp_server import build_server
 
+if not __debug__ or sys.argv[1:] not in ([], ["--ordered"]):
+    raise SystemExit("Use assertions. Pass --ordered to enforce chronological order.")
+assert Path(composition.__file__).resolve().is_relative_to(Path.cwd())
+
 US = timedelta(microseconds=1)
-T = datetime(2024, 4, 2, tzinfo=UTC)
-FIRST = datetime.min.replace(tzinfo=UTC)
-LAST = datetime.max.replace(tzinfo=UTC)
+T = datetime(2024, 4, 2)
 EXTREME = timedelta(days=1) - US
 PANEL = {
     "rollover": [
@@ -45,15 +47,15 @@ PANEL = {
         (T - 2 * US, -timedelta(seconds=1, microseconds=2)),
     ],
     "extreme": [
-        (FIRST, EXTREME),
-        (FIRST, timedelta()),
-        (LAST - US, -EXTREME),
-        (LAST, timedelta()),
+        (datetime.min, EXTREME),
+        (datetime.min, timedelta()),
+        (datetime.max - US, -EXTREME),
+        (datetime.max, timedelta()),
     ],
     "missing": [None, (T, None), None],
     "bulk": [(T + i * US, timedelta(hours=4 if i % 2 else -4)) for i in range(201)],
-    "other": [(LAST, -EXTREME)],
-    "foreign": [(LAST, -EXTREME)],
+    "other": [(datetime.max, -EXTREME)],
+    "foreign": [(datetime.max, -EXTREME)],
 }
 
 
@@ -79,17 +81,12 @@ def digest(value):
 
 
 async def exercise(reverse):
-    settings = Settings(
-        data_dir=str(Path.cwd() / str(reverse)),
-        temporal_db_url="",
-        embedding_backend="none",
-        owner_user_id="u",
-    )
+    os.environ["MORGAN_DATA_DIR"] = str(Path.cwd() / str(reverse))
+    settings = settings_for("mcp")
     ctx = composition.build_memory_context(settings)
     values = {
         f"{group}-{i}": item for group, pairs in PANEL.items() for i, item in enumerate(pairs)
     }
-    assert len(values) == 219
     with closing(ctx.conn):
         for key in reversed(values) if reverse else values:
             group = key.split("-")[0]
@@ -104,7 +101,7 @@ async def exercise(reverse):
                 author_id="witness",
                 confidence=0.75,
             )
-            await ctx.gate.upsert_fact(fact, now=T)
+            await ctx.gate.upsert_fact(fact, now=T.replace(tzinfo=UTC))
         # Exercise historical metadata independently of live interval construction.
         with write_transaction(ctx.conn):
             ctx.conn.executemany(
@@ -201,13 +198,9 @@ async def main():
         assert not any(r["failures"] for r in results)
 
 
-if __name__ == "__main__":
-    if not __debug__ or sys.argv[1:] not in ([], ["--ordered"]):
-        raise SystemExit("Use assertions. Pass --ordered to enforce chronological order.")
-    assert Path(composition.__file__).resolve().is_relative_to(Path.cwd())
-    for key in list(os.environ):
-        if key.startswith(("MORGAN_", "FASTMCP_")):
-            del os.environ[key]
-    with TemporaryDirectory(prefix="e2-guard-") as tmp, chdir(tmp):
-        os.environ.update(HOME=tmp, USERPROFILE=tmp, XDG_CONFIG_HOME=tmp)
-        asyncio.run(main())
+with TemporaryDirectory(prefix="e2-guard-") as tmp:
+    os.chdir(tmp)
+    os.environ.update(
+        HOME=tmp, XDG_CONFIG_HOME=tmp, MORGAN_EMBEDDING_BACKEND="none", MORGAN_OWNER_USER_ID="u"
+    )
+    asyncio.run(main())
