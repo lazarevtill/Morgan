@@ -42,6 +42,7 @@ make those private artifacts available to a fresh clone.
 | [Why handbook postings stayed experimental](2026-12-31-handbook-postings/README.md) | The fastest index doubled retained memory on distinct terms. A compact alternative saved 14.39% and 15.64% against a 20% target. |
 | [Loading pinned handbooks](2027-01-01-handbook-load/README.md) | Grouping Git listings cut startup and reload times by 45.59–46.38% with 256 synthetic files. Includes the rejected first attempt and both control sizes. |
 | [Recency preference](2026-12-23-recency-preference.md) | Two bounded recency rules on the frozen probes and 72 conversations with two local models; not adopted. |
+| [Cost of revision annotations](2027-01-01-annotation-cost/README.md) | Two independent timings reject skipping annotations past the recall limit. Full record checks stay in place. |
 | [Team notes on LongMemEval-S](2026-12-22-team-notes-longmemeval.md) | 470 English questions through the note store: keywords alone against three local embedding models, and which survive a restart. |
 | [Keyword evidence on LongMemEval-S](2026-12-24-longmemeval-retrieval.md) | All 500 English questions through the handbook's keyword ranker, and 60 through the note store; finds evidence, does not judge answers. |
 | [Preceding turns on LUFY](2027-01-01-conversation-turns/README.md) | On 230 development questions, equal weighting beat the proposed quarter weight by 4.84 points of participant-averaged Hit@8. Nine participants remained unranked. |
