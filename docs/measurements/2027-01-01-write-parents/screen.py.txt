@@ -1,0 +1,267 @@
+"""Development-only write attribution. Run from the pinned checkout with PYTHONPATH=."""
+
+import argparse
+import asyncio
+import json
+import os
+import platform
+import random
+import runpy
+import sqlite3
+import subprocess
+import sys
+from contextlib import nullcontext
+from fractions import Fraction
+from functools import partial
+from hashlib import sha256
+from importlib.metadata import version
+from pathlib import Path
+from statistics import median
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from morgan_brain.memory import module, revisions
+from tests.benchmarks import scoped_recall as sr
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+ORDER = ["APS", "SPA", "PSA", "ASP", "SAP", "PAS", "APS", "SPA"]
+SCRIPT = Path(__file__).resolve()
+WORK = SCRIPT.with_name("workload.py.txt")
+w = SimpleNamespace(**runpy.run_path(str(WORK)))
+CELLS = {f"{mode}/{kind}": count for mode in w.MODES for kind, count in w.SIZES.items()}
+
+
+class ParentOnly:
+    # No family, ranked or other read methods. Preserve the original validation verbatim.
+    validate_parents = revisions.RevisionResolver.validate_parents
+    register = False
+
+    def __init__(self, episodics, *, conn, at):
+        self._episodics = episodics
+        self._conn = conn
+        self.at = revisions.instant(at)
+        self._cache = {}
+        if self.register:
+            conn.create_function(
+                "morgan_effective_us", 1, revisions._effective_us, deterministic=True
+            )
+
+
+class Registered(ParentOnly):
+    register = True
+
+
+RESOLVERS = {"A": revisions.RevisionResolver, "P": Registered, "S": ParentOnly}
+
+
+class Observed(sqlite3.Connection):
+    schema = registrations = 0
+
+    def execute(self, sql, *args):
+        if sql == "PRAGMA table_info(memories)":
+            self.schema += 1
+        return super().execute(sql, *args)
+
+    def create_function(self, name, *args, **kwargs):
+        if name == "morgan_effective_us":
+            self.registrations += 1
+        return super().create_function(name, *args, **kwargs)
+
+
+async def run(folder, arm, check=False):
+    cells, outputs, initial, setup = {}, {}, {}, {}
+    resolver = RESOLVERS[arm]
+
+    async def observe(conn, kind, basis, call, arg, kwargs):
+        count = 0
+
+        def constructor(*a, **kw):
+            nonlocal count
+            count += 1
+            return resolver(*a, **kw)
+
+        r, s = conn.registrations, conn.schema
+        with patch.object(module, "RevisionResolver", constructor):
+            result = await call(arg, **kwargs)
+        assert count == {"replay": 1, "turn": 4, "fresh": 2, "correction": 2}[kind]
+        # A four-record evidence check has its own unmodified resolver.
+        registrations = conn.registrations - r - int(basis)
+        schema = conn.schema - s - int(basis)
+        assert registrations == count * (arm != "S") and schema == count * (arm == "A")
+        setup.setdefault(key, []).append([count, registrations, schema, int(basis)])
+        return result
+
+    factory = partial(sqlite3.connect, factory=Observed)
+    with (
+        patch.object(sqlite3, "connect", factory) if check else nullcontext(),
+        patch.object(module, "RevisionResolver", resolver),
+    ):
+        for key in CELLS:
+            mode, kind = key.split("/")
+            state, outputs[key], cells[key] = await w.block(
+                folder / mode, mode, kind, observe if check else None
+            )
+            assert state == initial.setdefault(mode, state)
+    return {"arm": arm, "initial": initial, "outputs": outputs, "setup": setup, "cells": cells}
+
+
+def compare(a, b):
+    assert len(a) == len(b) == 8
+    savings = [1 - Fraction(sum(y), sum(x)) for x, y in zip(a, b, strict=True)]
+    absolute = [Fraction(sum(x) - sum(y), len(x)) for x, y in zip(a, b, strict=True)]
+    rng = random.Random(301)
+    samples = sorted(median(rng.choices(savings, k=8)) for _ in range(10000))
+    delta = median(savings)
+    abs_ns = median(absolute)
+    wins = sum(x > 0 for x in savings)
+    strong = wins >= 7 and samples[249] > 0
+    total_ok = sr.median_total_within(a, b)
+    tail_ok = sr.median_p95_within(a, b)
+    return {
+        "saving": float(delta),
+        "ns_per_call_saved": float(abs_ns),
+        "wins": wins,
+        "ci95": [float(samples[249]), float(samples[9749])],
+        "total_ok": total_ok,
+        "p95_ok": tail_ok,
+    }, (
+        total_ok and tail_ok,
+        strong and delta >= Fraction(1, 4),
+        strong and delta >= Fraction(3, 10) and abs_ns >= 20000,
+    )
+
+
+def digest(value):
+    return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def score(raw):
+    assert raw["manifest"] == manifest() and [r["arm"] for r in raw["runs"]] == list("".join(ORDER))
+    assert len(raw["checks"]) == 3
+    for check, arm in zip(raw["checks"], "APS", strict=True):
+        assert check["arm"] == arm and check["outputs"] == raw["checks"][0]["outputs"]
+        assert check["initial"] == raw["seeded"] and check["setup"].keys() == CELLS.keys()
+        for key, rows in check["setup"].items():
+            k = key.split("/")[1]
+            n = {"replay": 1, "fresh": 2, "correction": 2, "turn": 4}[k]
+            assert rows == [
+                [n, n * (arm != "S"), n * (arm == "A"), int(i == 1 and k == "turn")]
+                for i in range(2)
+            ]
+    assert raw["outcomes"].keys() == CELLS.keys()
+    for block in raw["runs"]:
+        assert block["initial"] == digest(raw["seeded"]) and block["outputs"] == digest(
+            raw["outcomes"]
+        )
+        assert block["cells"].keys() == CELLS.keys()
+    details, gates = {}, {}
+    for cell, n in CELLS.items():
+        for timer in ("cpu", "wall"):
+            times = {
+                arm: [b["cells"][cell][timer] for b in raw["runs"] if b["arm"] == arm]
+                for arm in "APS"
+            }
+            percentiles = {}
+            for arm, blocks in times.items():
+                assert all(
+                    len(xs) == n
+                    and all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in xs)
+                    for xs in blocks
+                )
+                calls = [t for block in blocks for t in block]
+                percentiles[arm] = [sr.percentile(calls, p) for p in (0.5, 0.95, 0.99)]
+            p, _ = compare(times["A"], times["P"])
+            s, gate = compare(times["A"], times["S"])
+            details[cell + "/" + timer] = {"p50_p95_p99_ns": percentiles, "P": p, "S": s}
+            if timer == "cpu":
+                gates[cell] = gate
+    vetoes = [key for key, g in gates.items() if not g[0]]
+    writes = gates["keyword/fresh"][1] and gates["keyword/turn"][1]
+    replay = gates["keyword/replay"][2]
+    return {
+        "cells": details,
+        "vetoes": vetoes,
+        "writes": writes,
+        "replay": replay,
+        "advance": (writes or replay) and not vetoes,
+    }
+
+
+def manifest():
+    return {
+        "base": BASE,
+        "order": ORDER,
+        "workload": w.manifest(),
+        "sha256": {p.name: sha256(p.read_bytes()).hexdigest() for p in (SCRIPT, WORK)},
+    }
+
+
+def require_engine():
+    assert sys.platform == "linux" and platform.python_version() == "3.12.3"
+    assert sqlite3.sqlite_version == "3.45.1" and os.sched_getaffinity(0) == {4}
+    assert os.getenv("PYTHONHASHSEED") == "0" and sys.dont_write_bytecode
+    assert sr.revision(Path.cwd()) == BASE
+    assert Path(sr.__file__).resolve() == Path.cwd() / "tests/benchmarks/scoped_recall.py"
+    for name, m in list(sys.modules.items()):
+        if name == "morgan_brain" or name.startswith("morgan_brain."):
+            assert Path(m.__file__).resolve().is_relative_to(Path.cwd() / "morgan_brain")
+
+
+def study(folder):
+    raw = {
+        "manifest": manifest(),
+        "python": platform.python_version(),
+        "cpu": 4,
+        "sqlite": sqlite3.sqlite_version,
+        "vec": version("sqlite-vec"),
+        "seeded": {m: asyncio.run(w.prepare(folder / m, m)) for m in w.MODES},
+        "checks": [],
+        "runs": [],
+    }
+    for arm in "APS":
+        check = asyncio.run(run(folder, arm, True))
+        assert check["initial"] == raw["seeded"]
+        assert not raw["checks"] or check["outputs"] == raw["checks"][0]["outputs"]
+        raw["checks"].append(check)
+    for arm in "".join(ORDER):
+        cmd = [sys.executable, "-B", "-P", str(SCRIPT), "--worker", arm, str(folder)]
+        block = json.loads(subprocess.check_output(cmd))
+        assert block["arm"] == arm and block["initial"] == raw["seeded"]
+        # Retain one copy of each matching state and each worker's own digest.
+        assert block["outputs"] == raw.setdefault("outcomes", block["outputs"])
+        block["initial"] = digest(block["initial"])
+        block["outputs"] = digest(block["outputs"])
+        raw["runs"].append(block)
+    return {"raw": raw, "score": score(raw)}
+
+
+def main():
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--manifest", action="store_true")
+    mode.add_argument("--rescore", type=Path)
+    mode.add_argument("--run", action="store_true")
+    mode.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.manifest:
+        result = manifest()
+    elif args.rescore:
+        saved = json.loads(args.rescore.read_bytes())
+        result = score(saved["raw"])
+        assert result == saved["score"]
+    else:
+        require_engine()
+        if args.worker:
+            arm, path = args.worker
+            result = asyncio.run(run(Path(path), arm))
+        else:
+            with TemporaryDirectory() as temp:
+                result = study(Path(temp))
+    print(json.dumps(result, sort_keys=True, allow_nan=False, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()
