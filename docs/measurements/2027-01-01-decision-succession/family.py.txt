@@ -25,7 +25,10 @@ def witness():
     case = N["build"](DEV[0], ("ORCHID", "CEDAR", "BEECH"), False, False, True)
     index, (meta, docs), records, root, opening, queries = case
     meta["files"].append("e.md")
-    text = "---\ndecision: A\nstatus: accepted\neffective: 2025-01-04\n---\n# A\nOther notes\n"
+    text = (
+        "---\ndecision: A\nstatus: accepted\neffective: 2025-01-04\n"
+        "supersedes: []\n---\n# A\nOther notes\n"
+    )
     docs.append(("e.md", text))
     chunks = h._chunks(h.HandbookSource(**meta), "e.md", text)
     decision = h.read_decision(text)
