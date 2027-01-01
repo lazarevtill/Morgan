@@ -407,6 +407,9 @@ async def pack_context(
     if not groups:
         raise StrictContextError("evidence_incomplete")
     kept_history = list(history)
+    # JSON escaping and the request envelope can only add to the UTF-8 content size.
+    if sum(len(item.content.encode("utf-8")) for item in kept_history) > config.max_input_bytes:
+        kept_history = []
     calls = 1
     # If budget pressure removes every previously eligible evidence group, it is a
     # budget refusal, not absence of evidence. Never count or generate a bare request
