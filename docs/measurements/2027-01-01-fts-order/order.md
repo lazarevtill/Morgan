@@ -53,3 +53,17 @@ owner events, seed 80273, on both CPUs. Apply the same thresholds. Require the
 remaining integrity controls in the [original protocol](protocol.md) before any
 recommendation to integrate. Keep one worker, 12 minutes and 512 MiB RAM per run,
 160 MiB of new temporary storage, no GPU, provider or private data.
+
+## Clock cross-check before product timing
+
+Reproducers should retain both clocks. On the independent screen, the Linux wall,
+monotonic and raw clocks advanced by 34.93, 39.91 and 36.84 seconds around the
+same process. The original six paired blocks on each CPU justify measuring B only.
+The optimistic replay omits too much to warrant a time-saving claim.
+
+Before measuring B, bracket each timed call with `CLOCK_MONOTONIC_RAW` outside
+the original `perf_counter_ns` interval. Preserve the original timer and all
+samples. Apply the same acceptance thresholds to both clocks. If the clocks disagree
+on any acceptance requirement, defer the claim unless both already reject the
+candidate on a common gate. Include process time and wall and monotonic boundaries
+per worker as diagnostics. Do not correct or exclude individual samples.
