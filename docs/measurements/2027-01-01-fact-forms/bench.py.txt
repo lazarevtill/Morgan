@@ -171,7 +171,8 @@ def metrics(rows, form):
         result[arm] = {
             "hits1": ranks.count(1),
             "hits8": sum(bool(x) for x in ranks),
-            "empty": ranks.count(0),
+            "misses": ranks.count(0),
+            "empty": sum(not ids for ids in orders),
             "mrr": sum(1 / x for x in ranks if x) / len(rows),
             "ndcg": sum(1 / math.log2(1 + x) for x in ranks if x) / len(rows),
         }

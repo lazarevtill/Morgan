@@ -68,6 +68,10 @@ apply the same rules independently to confirmation. Freeze candidate SHA before 
    of the targeted top-hit gain. Report losses as well as wins at rank one,
    including DD. Report counts and ranking metrics for all eligible names too.
 
+Before implementing B, the reporting code separated an empty result from a miss at
+rank eight. A miss includes every empty result as well as nonempty incorrect lists.
+The input format, retrieval method, primary scores and decision rules stay fixed.
+
 Performance reviewers should reject added models, indexes, writes or dependencies.
 Budget one NFC operation per query or fact text, same eight slots and zero inference.
 This study does not test speed. A timing decision would require a separately registered
