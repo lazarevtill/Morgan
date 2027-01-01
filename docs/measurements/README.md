@@ -60,6 +60,7 @@ make those private artifacts available to a fresh clone.
 | [Equal-budget evaluation](equal-budget-2026-10-01.md) | Frozen reader comparison; no broad answer-quality superiority established. Raw run material was retained locally. |
 | [Context inspection](2026-10-context-inspection.md) | Deterministic source/lifecycle inspection; invalid instruments and corrections are retained. |
 | [Memory scale](2026-10-memory-scale.md) | One bounded synthetic scale/restart/forget run; not autonomous-agent quality. |
+| [Cost of atomic chat writes](2027-01-01-turn-write/README.md) | A two-ID keyword check missed its 25% target. The wave ledger records 24 proposed heads tested together. |
 | [Native caller](2026-10-native-caller-memory.md) | A bounded synthetic owner-assistant panel passed its frozen gate; not general readiness. |
 | [Reader controls](2026-10-reader-controls.md) | Five simple constrained controls passed once; broader product admission remains separate. |
 

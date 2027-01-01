@@ -1,0 +1,155 @@
+{
+  "base": "9226100f5596468749b3f58f12690eca59c704ae",
+  "tree": "8da8c256fe8753d39581e726ce8ef868d1684bdd",
+  "commit": "393607d9b565a455e12a075fa36fdb01625be829",
+  "run": "https://github.com/lazarevtill/Morgan/actions/runs/53096612802",
+  "refs": [
+    {
+      "pr": 188,
+      "head": "d20609952362d4f6381caf9f9e9d8c36b77e60cd"
+    },
+    {
+      "pr": 190,
+      "head": "75af3667a96250454da9ed9df0e8df2dad0a16c1"
+    },
+    {
+      "pr": 191,
+      "head": "e8fdc6f1acbb15900c124ee44a5297dbbd7344ef"
+    },
+    {
+      "pr": 192,
+      "head": "75c19575ef756b612d548264e1c7e30adeabc7b5"
+    },
+    {
+      "pr": 193,
+      "head": "ab7a10b319ca3e6760e5cc8fec8109b8c01dcf99"
+    },
+    {
+      "pr": 194,
+      "head": "31cb249907024814818a23f56186993ece357ed2"
+    },
+    {
+      "pr": 196,
+      "head": "1808345aacebf48a6428b0efd5b1d42ab2372d0b"
+    },
+    {
+      "pr": 197,
+      "head": "5299636ae4a5a99a9b6a6f5ce3d58de453a3102f"
+    },
+    {
+      "pr": 198,
+      "head": "b5709419f027e7b9d1703b4859bd98c8b1a13af0"
+    },
+    {
+      "pr": 199,
+      "head": "390e9433e51ba6a6560798ba5ea96c6507b37950"
+    },
+    {
+      "pr": 200,
+      "head": "6c6059b4882a2d75368649a388926e8d18b083d4"
+    },
+    {
+      "pr": 201,
+      "head": "80b09773a27d060b5637a1ebc0d616c6e3991ede"
+    },
+    {
+      "pr": 202,
+      "head": "8b867cdcc733e386f52f1ce27e914e1a5bf7dfc6"
+    },
+    {
+      "pr": 203,
+      "head": "742eedb2b13a5c6316038af71a78d87a8b8169f0"
+    },
+    {
+      "pr": 204,
+      "head": "c5cdd3850df3f4162fde5ee8e72e8f918b9aaed5"
+    },
+    {
+      "pr": 205,
+      "head": "d250757bcf18f99222b8125575a87731c17353f0"
+    },
+    {
+      "pr": 206,
+      "head": "40798caf789d2d86f295e7757392aaa3053d313e"
+    },
+    {
+      "pr": 207,
+      "head": "41825138951d5e40529f36f9dd9bab97ee176fbd"
+    },
+    {
+      "pr": 208,
+      "head": "cdfc4a73f4a7f1d213d389f94a960692a60ce61f"
+    },
+    {
+      "pr": 209,
+      "head": "8d782dd2e679ebc0b42da8c38c516456c38e1053"
+    },
+    {
+      "pr": 210,
+      "head": "e79bf78e0f9a78577ffb4a5cb51dd79fd8d21ced"
+    },
+    {
+      "pr": 211,
+      "head": "b36086dc18627fd826346d3433afd7b2a2c63ae4"
+    },
+    {
+      "pr": 212,
+      "head": "2241f01704cf9f04e4c357c4d459ed3e0ee1ee23"
+    },
+    {
+      "pr": 213,
+      "head": "96e4429fe5a0cbf8ee42ff7ec59e77ad4cfb2834"
+    }
+  ],
+  "local": {
+    "checks": [
+      "ruff check .",
+      "ruff format --check .",
+      "mypy morgan_brain",
+      "bandit -c pyproject.toml -r morgan_brain"
+    ],
+    "selection": [
+      "tests/unit/test_handbook_load.py",
+      "tests/unit/test_handbook_snapshot_paths.py",
+      "tests/unit/test_han_*.py",
+      "tests/unit/test_handbook_decisions.py",
+      "tests/unit/test_effective_cost.py",
+      "tests/unit/test_family_cost.py",
+      "tests/unit/test_bounded_eligibility.py",
+      "tests/unit/test_eligibility_reuse.py",
+      "tests/unit/test_conversation_turns.py",
+      "tests/unit/test_shallow_preview.py",
+      "tests/unit/test_preview_cost.py",
+      "tests/unit/memory/store/test_effective_fact_clock.py",
+      "tests/unit/memory/test_historical_backfill.py",
+      "tests/unit/memory/test_durable_evidence.py",
+      "tests/unit/memory/test_event_revisions.py",
+      "tests/unit/test_team_artifacts.py",
+      "tests/integration/test_team_artifact_portability.py",
+      "tests/integration/test_team_context_preview.py",
+      "tests/integration/test_team_context_revalidation.py",
+      "tests/integration/test_team_context_cli.py",
+      "tests/unit/test_fact_words.py",
+      "tests/unit/test_fact_word_collisions.py",
+      "tests/unit/memory/knowledge/test_shared_words.py"
+    ],
+    "first": {
+      "passed": 256,
+      "failed": 1,
+      "seconds": 27.71,
+      "failed_test": "tests/integration/test_team_context_revalidation.py::test_revalidation_checks_current_revocation_and_independent_anchors",
+      "line": 223,
+      "reason": "ValueError: Context preview no longer matches current evidence"
+    },
+    "repeat": {
+      "passed": 257,
+      "failed": 0,
+      "seconds": 30
+    }
+  },
+  "passed": 3139,
+  "skipped": 7,
+  "warnings": 2,
+  "subtests": 10,
+  "seconds": 670.65
+}
