@@ -45,6 +45,7 @@ make those private artifacts available to a fresh clone.
 | [Keyword evidence on LongMemEval-S](2026-12-24-longmemeval-retrieval.md) | All 500 English questions through the handbook's keyword ranker, and 60 through the note store; finds evidence, does not judge answers. |
 | [Preceding turns on LUFY](2027-01-01-conversation-turns/README.md) | On 230 development questions, equal weighting beat the proposed quarter weight by 4.84 points of participant-averaged Hit@8. Nine participants remained unranked. |
 | [Hindsight-inspired bounded retrieval](2026-12-29-hindsight-style-retrieval.md) | Frozen 32-case public ablation with equal allocated candidate slots and strict serialized context budget; graph proxy loses to hybrid; temporal parser inactive. |
+| [When lexical readers should abstain](2027-01-01-quac/README.md) | IDF coverage tied a simple score cutoff on 2,204 positive hits and correctly withheld one fewer result on QuAC development. |
 | [ReLay-inspired HotpotQA evidence](2026-12-30-relay-hotpot-retrieval.md) | Actual Morgan keyword/hybrid vs two fixed local retrieval baselines on 253 held-out queries; no ReLay reader or default change. |
 | [MuSiQue title-link preflight](2026-12-31-title-links/README.md) | Source separation retained 1,685 of 2,417 questions. Substantial loss of longer chains stopped the comparison before ranking. |
 | [Explicit entity expansion](2026-12-29-explicit-entity-expansion.md) | Same-budget 60-case public LongMemEval comparison: no evidence gain, higher cost; research archive, not adopted. |
