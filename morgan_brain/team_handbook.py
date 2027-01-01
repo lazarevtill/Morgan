@@ -136,7 +136,10 @@ def _git(root: Path, *args: str) -> bytes:
 
 def _tree_entries(root: Path, source: HandbookSource) -> Iterator[tuple[str, bytes]]:
     """List at most 32 literal paths per Git command, yielding them in configuration order."""
-    for batch in batched(source.files, 32):
+    # When a .md directory and a descendant are both requested, ls-tree can return
+    # unlisted siblings. Read these sources one path at a time to preserve error order.
+    width = 1 if any(".md/" in path for path in source.files) else 32
+    for batch in batched(source.files, width):
         entries: dict[str, bytes | None] = {}
         for path in batch:
             if len(path) > 240 or not DOC_NAME.fullmatch(path):

@@ -15,6 +15,9 @@ def source(tmp_path_factory: pytest.TempPathFactory) -> handbook.HandbookSource:
     for i, path in enumerate(files):
         (root / path).write_text(f"Section {i % 32}\n", encoding="utf-8")
     (root / "invalid.md").write_bytes(b"\0")
+    (root / "bad.md").write_bytes(b"x" * (handbook.CHUNK_CHARS + 1))
+    (root / "archive.md").mkdir()
+    (root / "archive.md/index.md").write_bytes(b"Index\n")
     fixture_git(root, "add", "--", ".")
     fixture_git(root, "commit", "-qm", "pin")
     return handbook.HandbookSource(
@@ -80,3 +83,23 @@ def test_first_invalid_file_wins(source, monkeypatch, later):
     invalid = source.model_copy(update={"files": ["invalid.md", later]})
     with pytest.raises(ValueError, match="Only inline UTF-8"):
         handbook.load_handbooks([invalid])
+
+
+@pytest.mark.parametrize(
+    ("files", "reason"),
+    [
+        (["bad.md", "archive.md", "archive.md/missing.md"], "overlong line"),
+        (["archive.md", "bad.md", "archive.md/missing.md"], "Only regular Git blobs"),
+        (["archive.md/missing.md", "archive.md", "bad.md"], "absent from the pinned commit"),
+    ],
+)
+def test_markdown_directory_preserves_first_failure(source, files, reason):
+    with pytest.raises(ValueError, match=reason):
+        handbook.load_handbooks([source.model_copy(update={"files": files})])
+
+
+def test_markdown_directory_accepts_nested_files(source):
+    files = ["note-0.md", "archive.md/index.md"]
+    chunks = handbook.load_handbooks([source.model_copy(update={"files": files})])
+    assert [c.path for c in chunks] == files
+    assert chunks[1].text == "Index"
