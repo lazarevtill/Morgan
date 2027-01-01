@@ -5,6 +5,12 @@ import pytest
 from tests.benchmarks import decision_public as pub
 
 
+def test_pinned_source_inventory():
+    assert len(pub.REQUESTED) == len(set(pub.REQUESTED)) == 60
+    assert len(pub.IDS) == len(set(pub.IDS)) == 57
+    assert set(pub.REQUESTED) - set(pub.IDS) == {184, 185, 190}
+
+
 @pytest.mark.asyncio
 async def test_fixture_and_omissions(tmp_path, monkeypatch):
     monkeypatch.setattr(pub, "IDS", (12, 34))

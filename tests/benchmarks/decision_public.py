@@ -13,7 +13,7 @@ else:
 
 h, digest = bench.h, bench.digest
 SOURCE = "dd07c58c295a41c22ac63acef9545298f8d56768"
-IDS = tuple(
+REQUESTED = tuple(
     map(
         int,
         """
@@ -24,6 +24,8 @@ IDS = tuple(
 """.split(),  # noqa: SIM905 - match frozen protocol
     )
 )
+# Only these three requested files are absent from aip/general at SOURCE.
+IDS = tuple(n for n in REQUESTED if n not in (184, 185, 190))
 
 
 def adapt(raw, n):
