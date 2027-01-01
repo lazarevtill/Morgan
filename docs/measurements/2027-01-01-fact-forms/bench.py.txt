@@ -1,0 +1,264 @@
+"""Frozen label lookup. Run with a clean checkout on PYTHONPATH, use -I for score."""
+
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import random
+import re
+import sqlite3
+import sys
+from collections import defaultdict
+from contextlib import closing
+from datetime import UTC, datetime
+from importlib.metadata import version
+from pathlib import Path
+from unicodedata import normalize, unidata_version
+
+PINS = {
+    "cs.json": "f0273a12952a3680bc1cc86b6f0e6852b4cb3f482823084e76d54b5614a1f39d",
+    "de.json": "7a588516781c3d235e7e0d4557f20c65e8c81bd1887f301283c616e1e26734ac",
+    "es.json": "3fc689e846a0d691972bcd8b94116423da420a1587a9984eefec8f626a44c26f",
+    "fr.json": "1d3958a3bc424d7793956edb9cd4cc0ab59555b058798494e85e4be17ade454a",
+    "hu.json": "2315359c90f44c5de51d5466bf70b4b4914924cb4bdbef80d8650f9da071184c",
+    "it.json": "aa8d5a077c25f2fab1c6fbb21c14db8686d18a3480cd203c3dc56ed7c315d652",
+    "pl.json": "8a845b068d2545cddfd5b50fa1e982cd1d64a6ae41aabd6b48b704cf784089bb",
+    "pt.json": "00ed17b43b0e82c3fa8e241fff0a0e961d7d625160f635a6bf7d58a7e52ca549",
+    "ro.json": "0e5097ea4041b629bd78d8ee82f399dc64ce038cbc40b5cf6de0f409996536de",
+    "sk.json": "01fc7d0e1babed06f58c55a128605596dde5e4a11d714079324b75bd1d6fdc4d",
+    "tr.json": "0f3d474d0d1b94d956b4a2d6dd749358317383ef462e39c1ee0c084f47909d0d",
+    "vi.json": "26444cc1ce7ea0d8a088a5017172ff17b8e0d241b8701cf228d142a1c1a3c8d0",
+    "LICENSE": "220ba0e1c43b99530d2d5bdb892a99dca0989414f51ab695ecd90163eaa1ec3b",
+}
+PANELS = {"dev": ["de", "hu", "it"], "confirm": ["pl", "ro", "sk"]}
+FORMS = ("CC", "CD", "DC", "DD")
+NOW = datetime(2026, 6, 15, tzinfo=UTC)
+SCOPE = {"user_id": "fixture", "project": "atlas"}
+DRIVER = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def canonical(text):
+    return normalize("NFC", text.casefold())
+
+
+def labels(path, locale):
+    data = json.loads((path / (locale + ".json")).read_bytes())
+    items = data["main"][locale]["localeDisplayNames"]["territories"]
+    return {k: items[k] for k in sorted(items) if re.fullmatch("[A-Z]{2}", k)}
+
+
+def lexical(conn, text):
+    doc = conn.execute("INSERT INTO queries VALUES (?)", (text,)).lastrowid
+    expr = " OR ".join(
+        '"' + r[0].replace('"', '""') + '"'
+        for r in conn.execute("SELECT term FROM vocab WHERE doc=? ORDER BY offset", (doc,))
+    )
+    sql = "SELECT id FROM atlas WHERE atlas MATCH ? ORDER BY rank,rowid LIMIT 8"
+    return [r[0] for r in conn.execute(sql, (expr,))] if expr else []
+
+
+async def measure(names, rows, form):
+    from morgan_brain.composition import build_memory_module
+    from morgan_brain.memory.gate import MemoryGate
+    from morgan_brain.memory.store.db import open_db
+    from morgan_brain.models import MemoryQuery, TemporalFact
+
+    with closing(open_db(":memory:")) as db, closing(sqlite3.connect(":memory:")) as lex:
+        gate = MemoryGate(build_memory_module(db, embedder=None, dim=16, clock=lambda: NOW))
+        lex.executescript("""
+            CREATE VIRTUAL TABLE atlas USING fts5(
+                id UNINDEXED, body, tokenize='unicode61 remove_diacritics 2'
+            );
+            CREATE VIRTUAL TABLE queries USING fts5(body, tokenize='unicode61 remove_diacritics 2');
+            CREATE VIRTUAL TABLE vocab USING fts5vocab(queries, instance);
+        """)
+        expected = {}
+        for code, title in names.items():
+            value = normalize("NF" + form, title)
+            fact = TemporalFact(
+                **SCOPE,
+                id=code,
+                subject="ref" + code,
+                predicate="cldr",
+                object=value,
+                source="user_stated",
+                author_id="fixture",
+                created_at=NOW,
+                valid_from=NOW,
+            )
+            assert await gate.upsert_fact(fact, now=NOW) == code
+            expected[code] = f"ref{code} cldr {value}"
+            lex.execute("INSERT INTO atlas VALUES (?,?)", (code, expected[code]))
+        for code, row in rows.items():
+            for query in "CD":
+                text = normalize("NF" + query, names[code])
+                result = await gate.recall(
+                    MemoryQuery(**SCOPE, text=text, keyword_only=True, top_k=8, effective_at=NOW)
+                )
+                ids = [hit.id for hit in result.memories]
+                assert len(set(ids)) == len(ids) <= 8 and result.abstained == (not ids)
+                for hit in result.memories:
+                    assert hit.user_id == hit.author_id == "fixture" and hit.project == "atlas"
+                    assert hit.source == "user_stated" and hit.content == expected[hit.id]
+                    assert hit.valid_from == hit.recorded_at == NOW
+                row[form + query] = ids
+                row["fts" + form + query] = lexical(lex, text)
+
+
+def run(panel, folder, revision):
+    import structlog
+
+    from morgan_brain.memory.knowledge import extract
+
+    source = Path("morgan_brain/memory/knowledge/extract.py").resolve()
+    assert Path(extract.__file__).resolve() == source and re.fullmatch("[a-f0-9]{40}", revision)
+    assert unidata_version == "15.0.0"
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+    for filename, digest in PINS.items():
+        assert hashlib.sha256((folder / filename).read_bytes()).hexdigest() == digest, filename
+    previous = ["fr", "pt", "cs", "vi", "es", "tr"]
+    if panel == "confirm":
+        previous.extend(PANELS["dev"])
+    exclude = {canonical(v) for loc in previous for v in labels(folder, loc).values()}
+    data, excluded = {}, {}
+    for locale in PANELS[panel]:
+        names = labels(folder, locale)
+        groups = defaultdict(list)
+        for k, v in names.items():
+            groups[canonical(v)].append(k)
+        rows = {
+            k: {"gold": groups[canonical(v)], "primary": normalize("NFC", v) != normalize("NFD", v)}
+            for k, v in names.items()
+            if canonical(v) not in exclude
+        }
+        assert rows and all(1 <= len(row["gold"]) <= 8 for row in rows.values())
+        for form in "CD":
+            asyncio.run(measure(names, rows, form))
+        data[locale] = rows
+        excluded[locale] = sorted(names.keys() - rows.keys())
+    return {
+        "driver": DRIVER,
+        "revision": revision,
+        "extract": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "panel": panel,
+        "excluded": excluded,
+        "data": data,
+        "sqlite": sqlite3.sqlite_version,
+        "python": sys.version.split()[0],
+        "ucd": unidata_version,
+        "vec": version("sqlite-vec"),
+        "pydantic": version("pydantic"),
+    }
+
+
+def rank(row, ids):
+    return next((i for i, code in enumerate(ids, 1) if code in row["gold"]), 0)
+
+
+def metrics(rows, form):
+    methods = {
+        "A": [a[form] for _, a, _ in rows],
+        "client": [a[form[0] + "C"] for _, a, _ in rows],
+        "B": [b[form] for _, _, b in rows],
+        "fts": [a["fts" + form] for _, a, _ in rows],
+        "exact": [a["gold"] for _, a, _ in rows],
+        "empty": [[] for _ in rows],
+    }
+    result = {}
+    for arm, orders in methods.items():
+        ranks = [rank(a, ids) for (_, a, _), ids in zip(rows, orders, strict=True)]
+        result[arm] = {
+            "hits1": ranks.count(1),
+            "hits8": sum(bool(x) for x in ranks),
+            "empty": ranks.count(0),
+            "mrr": sum(1 / x for x in ranks if x) / len(rows),
+            "ndcg": sum(1 / math.log2(1 + x) for x in ranks if x) / len(rows),
+        }
+        if arm == "A":
+            before = ranks
+        if arm == "B":
+            result[arm]["gains"] = sum(
+                x != 1 and y == 1 for x, y in zip(before, ranks, strict=True)
+            )
+            result[arm]["losses"] = sum(
+                x == 1 and y != 1 for x, y in zip(before, ranks, strict=True)
+            )
+    return result
+
+
+def interval(rows, forms):
+    groups = defaultdict(list)
+    for code, a, b in rows:
+        for form in forms:
+            groups[code].append((rank(a, b[form]) == 1) - (rank(a, a[form]) == 1))
+    samples = [(sum(g), len(g)) for g in groups.values()]
+
+    def ratio(batch):
+        return sum(x for x, _ in batch) / sum(n for _, n in batch)
+
+    rng = random.Random(1647)
+    draws = sorted(ratio(rng.choices(samples, k=len(samples))) for _ in range(10000))
+    return {
+        "codes": len(groups),
+        "delta": ratio(samples),
+        "lower": draws[249],
+        "upper": draws[9749],
+    }
+
+
+def score(a, b):
+    assert a["driver"] == b["driver"] == DRIVER
+    ignore = {"revision", "data", "extract"}
+    assert {k: v for k, v in a.items() if k not in ignore} == {
+        k: v for k, v in b.items() if k not in ignore
+    }
+    assert a["data"].keys() == b["data"].keys() == set(PANELS[a["panel"]])
+    report, failures, affected, full = {}, [], [], []
+    for loc, base in a["data"].items():
+        assert base.keys() == b["data"][loc].keys()
+        local = []
+        for code, old in base.items():
+            new = b["data"][loc][code]
+            assert old.keys() == new.keys()
+            assert all(old[k] == new[k] for k in old if k not in FORMS)
+            if any(new[f] != old["CC"] for f in FORMS):
+                failures.append([loc, code, "order"])
+            full.append((code, old, new))
+            if old["primary"]:
+                local.append((code, old, new))
+        if not local:
+            failures.append([loc, "no primary"])
+            continue
+        affected.extend(local)
+        report[loc] = {"n": len(local), "eligible": len(base), "excluded": len(a["excluded"][loc])}
+        for form in FORMS:
+            m = metrics(local, form)
+            report[loc][form] = m
+            if (m["A"]["hits8"] - m["B"]["hits8"]) * 100 > len(local):
+                failures.append([loc, form, "hits8"])
+    for label, rows in (("all", full), ("primary", affected)):
+        report[label] = {"n": len(rows), **{f: metrics(rows, f) for f in FORMS}}
+    cross = interval(affected, ("CD", "DC"))
+    client = interval(affected, ("DC",))
+    if cross["codes"] < 50 or cross["delta"] < 0.05 or min(cross["lower"], client["lower"]) <= 0:
+        failures.append("paired gates")
+    return {
+        "A": a["revision"],
+        "B": b["revision"],
+        "panel": a["panel"],
+        "cross": cross,
+        "vs_client_on_D": client,
+        "failed": failures,
+        "metrics": report,
+    }
+
+
+if not __debug__:
+    raise SystemExit("Run without -O")
+mode, left, right = sys.argv[1:]
+if mode == "score":
+    receipt = score(json.loads(Path(left).read_bytes()), json.loads(Path(right).read_bytes()))
+else:
+    receipt = run(mode, Path(left), right)
+print(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
