@@ -1,0 +1,84 @@
+"""Run release_timing.py A_ROOT C_ROOT E_ROOT SEED on one Linux CPU."""
+
+import json
+import os
+import sys
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import hint_timing as timing
+from release_inputs import fixtures
+
+# Reuse the matched worker and bootstrap with E as the third arm.
+timing.ARMS = "ACE"
+timing.PAIRS = ("AC", "AE", "CE")
+ORDERS = ("ACE", "ECA", "AEC", "CEA", "EAC", "CAE") * 8
+
+
+def score(rows):
+    assert rows.keys() == timing.FLOOR_MS.keys()
+    results = {}
+    for name, floor in timing.FLOOR_MS.items():
+        assert len(rows[name]) == len(ORDERS)
+        for trio in rows[name]:
+            assert len(trio) == 3
+            for samples in trio:
+                assert len(samples) == (3 if name == "reduced" else 12)
+                assert all(type(t) is int and t > 0 for t in samples)
+        results[name] = timing.compare_case(rows[name], floor)
+    tail = timing.tail(rows["reduced"])
+    veto = any(case[pair]["veto"] for case in results.values() for pair in ("AE", "CE"))
+    reject = veto or tail["CE"]["ci"][1] < 0
+    return {
+        "results": results,
+        "reduced_p95": tail,
+        "decision": "reject" if reject else "pass",
+    }
+
+
+def measure(roots, seed, directory):
+    def revisions():
+        return {label: timing.revision(path) for label, path in roots.items()}
+
+    heads = revisions()
+    assert heads["A"] == timing.BASE and heads["C"] == timing.BOUNDED
+    assert len(set(heads.values())) == 3
+    hashes, reports = {}, {}
+    for name, data, report in fixtures(seed):
+        (directory / name).write_bytes(data)
+        hashes[name] = sha256(data).hexdigest()
+        reports[name] = report
+    assert list(reports) == list(timing.FLOOR_MS) and len(data) == 8 * 1024**2
+    (directory / "reports").write_text(json.dumps(reports))
+    samples = {name: [] for name in reports}
+    workers = []
+    for order in ORDERS:
+        times, diagnostic = {}, {}
+        for arm in order:
+            times[arm], diagnostic[arm] = timing.run_worker(roots[arm], directory)
+        workers.append(diagnostic)
+        for name in reports:
+            samples[name].append([times[arm][name] for arm in timing.ARMS])
+    assert heads == revisions()
+    return {
+        "heads": heads,
+        "seed": seed,
+        "sha256": hashes,
+        "cpu": sorted(os.sched_getaffinity(0)),
+        "orders": ORDERS,
+        "workers": workers,
+        "triplets_ns_A_C_E": samples,
+        **score(samples),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(os.sched_getaffinity(0)) != 1:
+        raise RuntimeError("Enable assertions and pin to one CPU")
+    _, a, c, e, panel = sys.argv
+    assert panel in ("44221", "73513")
+    paths = {k: Path(v).resolve() for k, v in zip(timing.ARMS, (a, c, e), strict=True)}
+    with TemporaryDirectory() as tmp:
+        result = measure(paths, int(panel), Path(tmp))
+    print(json.dumps(result, default=float, allow_nan=False, separators=(",", ":")))
