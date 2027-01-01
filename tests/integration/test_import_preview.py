@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import stat
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -137,6 +138,42 @@ def test_preview_bounds_each_request_and_continues_after_short_reads():
     archive.open.return_value = ShortReads(b"[" + b" " * 1022 + b"]")
     assert chatgpt_import.preview_chatgpt(archive)["preview_only"]
     archive.open.assert_called_once_with("rb")
+
+
+@pytest.mark.parametrize(
+    ("mode", "hint", "first"),
+    [
+        (stat.S_IFREG, 70_000, 70_000),  # Grew after the size check.
+        (stat.S_IFREG, 80_000, 80_000),  # Truncated after the size check.
+        (stat.S_IFREG, 8 * 1024 * 1024, 8 * 1024 * 1024),
+        (stat.S_IFREG, 8 * 1024 * 1024 + 1, 64 * 1024),
+        (stat.S_IFIFO, 70_000, 64 * 1024),
+    ],
+)
+def test_preview_size_hint_only_changes_the_first_request(mode, hint, first):
+    archive = Mock(spec=Path)
+    source = BytesIO(b"[" + b" " * 74_998 + b"]")
+    archive.open.return_value = source
+    with (
+        patch.object(source, "fileno", return_value=42),
+        patch("os.fstat", return_value=Mock(st_mode=mode, st_size=hint)) as inspect,
+        patch.object(source, "read", wraps=source.read) as read,
+    ):
+        assert chatgpt_import.preview_chatgpt(archive)["preview_only"]
+    sizes = [call.args[0] for call in read.call_args_list]
+    assert sizes == [first] + [64 * 1024] * (2 if first < 75_000 else 1)
+    inspect.assert_called_once_with(42)
+
+
+def test_preview_checks_for_growth_at_the_hinted_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(chatgpt_import, "MAX_PREVIEW_BYTES", 70_000)
+    archive = tmp_path / "fixture.json"
+    archive.write_bytes(b"[]" + b" " * 69_998 + b"\xff")
+    with (
+        patch("os.fstat", return_value=Mock(st_mode=stat.S_IFREG, st_size=70_000)),
+        pytest.raises(ValueError, match="preview size limit"),
+    ):
+        chatgpt_import.preview_chatgpt(archive)
 
 
 def test_preview_enforces_file_bound_without_large_fixture(tmp_path, monkeypatch):

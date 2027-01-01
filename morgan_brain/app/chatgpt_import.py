@@ -21,10 +21,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import stat
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from morgan_brain.config import DEFAULT_IMPORT_CANARY_EVERY
 from morgan_brain.memory.credentials import CredentialRefused, refuse_credentials
@@ -83,6 +85,7 @@ class ImportReport:
 
 #: Preview reads a bounded file in memory; the write path retains its existing behavior.
 MAX_PREVIEW_BYTES = 256 * 1024 * 1024
+_PREVIEW_BLOCK = 64 * 1024
 
 
 @dataclass
@@ -308,15 +311,34 @@ def _preview_conversation(conversation: dict[str, Any], counts: _PreviewCounts) 
         counts.candidate_chunks += len(split_for_embedding(text))
 
 
+def _first_preview_read(source: BinaryIO) -> int:
+    """Use a bounded size hint for regular files. Only the reads establish EOF."""
+    try:
+        info = os.fstat(source.fileno())
+    except (AttributeError, OSError):
+        return _PREVIEW_BLOCK
+    if stat.S_ISREG(info.st_mode) and _PREVIEW_BLOCK < info.st_size <= min(
+        8 * 1024 * 1024, MAX_PREVIEW_BYTES
+    ):
+        return info.st_size
+    return _PREVIEW_BLOCK
+
+
 def preview_chatgpt(path: Path) -> dict[str, Any]:
     """Count potential fresh imports without consulting any database or model."""
-    # A single read can reserve the full preview limit even for a tiny export.
-    raw = bytearray()
+    raw: bytes | bytearray = b""
     with path.open("rb") as source:
-        while block := source.read(min(64 * 1024, MAX_PREVIEW_BYTES + 1 - len(raw))):
-            raw.extend(block)
-            if len(raw) > MAX_PREVIEW_BYTES:
+        request = _first_preview_read(source)
+        while block := source.read(min(request, MAX_PREVIEW_BYTES + 1 - len(raw))):
+            if len(raw) + len(block) > MAX_PREVIEW_BYTES:
                 raise ValueError("Export exceeds the preview size limit")
+            if not raw:
+                raw = block
+                request = _PREVIEW_BLOCK
+                continue
+            if isinstance(raw, bytes):
+                raw = bytearray(raw)
+            raw.extend(block)
     counts = {ARCHIVE_PROJECT: _PreviewCounts(), HOLDOUT_PROJECT: _PreviewCounts()}
     for conversation in _read_export(raw.decode("utf-8")):
         identity = str(conversation.get("conversation_id") or conversation.get("id"))
