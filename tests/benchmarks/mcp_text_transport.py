@@ -15,6 +15,7 @@ from mcp_text import AT, FOREIGN, Fixture, check, compact, unique, verify_enviro
 from pydantic_core import to_json
 from starlette.testclient import TestClient
 
+from morgan_brain.logging_setup import configure_logging
 from morgan_brain.surfaces.mcp_server import _BearerAuthMiddleware, build_server
 
 VERSION = "2025-11-25"
@@ -117,7 +118,7 @@ def check_replies(f, requests, replies, expect_compact):
 
 
 async def main(head, expect_compact):
-    logging.disable(logging.INFO)
+    configure_logging(logging.CRITICAL)
     verify_environment(head)
     for key in list(os.environ):
         if key.startswith(("MORGAN_", "FASTMCP_")):
