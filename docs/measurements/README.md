@@ -8,6 +8,7 @@ Synthetic storage checks, live-model quality and deployed-user acceptance are se
 
 | Record | What it establishes | Important limit |
 | --- | --- | --- |
+| [Recording times, canonical spellings and a 53-PR replay](2027-01-02-recording-and-spelling/README.md) | Historical timestamp coverage, Unicode name lookup and two integration orders. | Effective time differs from knowledge time. SQLite ranked more names first. The replay resolves one import conflict. |
 | [November reliability recheck](2026-11-reliability-recheck.md) | Reproduced defects, regression fixes, full CI and synthetic/live-provider checks for PR #129. | No independent consumer acceptance, physical delivery or production deployment. |
 | [November dependency audit](2026-11-dependency-audit.md) | Compatible dependency/tool updates, tested graphs and scan applicability. | Residual OS/tooling findings remain; results are dated. |
 | [Codacy backlog audit](2026-12-codacy-backlog-audit.md) | Every issue open on `main` after #134, what was fixed and which findings are kept on purpose. | A local scan; an issue count is not a demonstrated vulnerability. |

@@ -1,0 +1,87 @@
+"""Rebuild both PR orders without moving a Git ref or touching a working index."""
+
+import json
+import os
+import re
+import subprocess
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parent
+FILE = "morgan_brain/memory/knowledge/extract.py"
+
+
+def git(*args, data=None, env=None):
+    return subprocess.check_output(["git", *args], input=data, env=env).decode().strip()
+
+
+def with_imports(tree, index):
+    lines = git("show", f"{tree}:{FILE}").splitlines(keepends=True)
+    (i,) = [i for i, line in enumerate(lines) if line.startswith("<<<<<<< ")]
+    assert lines[i - 1] == "import re\n" and lines[i + 2] == "=======\n"
+    assert lines[i + 4].startswith(">>>>>>> ")
+    imports = ["import unicodedata\n", "from collections.abc import Callable\n"]
+    assert {lines[i + 1], lines[i + 3]} == set(imports)
+    lines[i : i + 5] = imports
+    blob = git("hash-object", "-w", "--stdin", data=("".join(lines) + "\n").encode())
+    assert blob == "5505b859c1ccd09b0df6486a89e4646608dfc484"
+    env = dict(os.environ, GIT_INDEX_FILE=str(index))
+    git("read-tree", tree, env=env)
+    git("update-index", "--cacheinfo", f"100644,{blob},{FILE}", env=env)
+    return git("write-tree", env=env)
+
+
+def combine(m, index, reverse):
+    parent = m["base"]
+    fixed = []
+    for pr in sorted(m["heads"], key=int, reverse=reverse):
+        head = m["heads"][pr]
+        result = subprocess.run(
+            ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", parent, head],
+            stdout=subprocess.PIPE,
+            check=False,
+        )
+        tree, *conflicts = result.stdout.decode().splitlines()
+        if result.returncode:
+            assert result.returncode == 1 and conflicts == [FILE]
+            fixed.append(pr)
+            tree = with_imports(tree, index)
+        parent = git(
+            "-c",
+            "user.name=Check",
+            "-c",
+            "user.email=review@example.test",
+            "commit-tree",
+            tree,
+            "-p",
+            parent,
+            "-p",
+            head,
+            "-m",
+            "Verification only",
+        )
+    assert fixed == (["204"] if reverse else ["243"])
+    assert tree == m["tree"]
+    for folder, key in (("morgan_brain", "package"), ("tests", "tests")):
+        assert git("rev-parse", parent + ":" + folder) == m[key]
+    print("descending" if reverse else "ascending", tree)
+
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+records = json.loads((ROOT / "manifest.json").read_bytes())
+assert len(records) == len({row["name"] for row in records}) == 10
+for row in records:
+    assert re.fullmatch(r"[a-z-]+\.json", row["name"])
+    raw = (ROOT / row["name"]).read_bytes()
+    assert len(raw) == row["bytes"] and sha256(raw).hexdigest() == row["sha256"]
+    json.loads(raw)
+print("Ten receipts match")
+report = json.loads((ROOT / "combined.json").read_bytes())
+assert len(report["heads"]) == 53
+for commit in [report["base"], *report["heads"].values()]:
+    assert re.fullmatch("[a-f0-9]{40}", commit)
+with TemporaryDirectory() as scratch:
+    for descending in (False, True):
+        combine(report, Path(scratch) / "index", descending)
