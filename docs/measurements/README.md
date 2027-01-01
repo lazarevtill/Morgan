@@ -22,6 +22,7 @@ make those private artifacts available to a fresh clone.
 | Record | Scope and result |
 | --- | --- |
 | [Recall cost and explicit revision controls](2026-12-31-recall-cost/README.md) | Independent replication and rejection decisions for scoped eligibility. Explicit edges tied simple parent exclusion on a synthetic control. |
+| [Which recall work can be reused?](2027-01-01-recall-attribution/README.md) | Three synthetic comparisons. Bounded reuse saved over 20% overall but slowed misses by over 11% on both CPUs. Includes the [decision log](2027-01-01-recall-attribution/wave.md). |
 | [Git handbook retrieval comparison](2026-12-team-handbook-retrieval.md) | Synthetic BM25 and hybrid comparison with two pinned local models; includes per-query misses and false returns. |
 | [Public ArguAna handbook ranking](2026-12-team-handbook-public-arguana.md) | Controlled comparison on 96 real labelled queries and 496 candidates; not a leaderboard or production holdout. |
 | [Full public handbook retrieval corpora](2026-12-team-handbook-full-corpora.md) | Full public ArguAna and FiQA corpora; offline ranking, not a service-cap expansion. |
