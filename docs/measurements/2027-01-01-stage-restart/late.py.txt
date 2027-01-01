@@ -1,0 +1,210 @@
+"""Late writer schedules and idle SQL parity for re-embedding. Synthetic inputs only."""
+
+import asyncio
+import json
+import os
+import runpy
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from structlog.testing import capture_logs
+
+import morgan_brain
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory import snapshot
+from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.reembed import reembed
+from morgan_brain.memory.store import erasure
+from morgan_brain.memory.store.db import open_db
+
+HELPER = Path(__file__).resolve().parents[1] / "2027-01-01-stage-cost" / "sequence.py.txt"
+if sha256(HELPER.read_bytes()).hexdigest() != (
+    "795dc28dbb414b06c65161ce1fbaeadbee97f4ed59cf0bc2dc285ea74ed2b532"
+):
+    raise ValueError("unexpected sequence helper")
+seq = runpy.run_path(str(HELPER))
+clock, inspect, event = (seq[k] for k in ("clock", "inspect", "event"))
+DIM, SETTINGS, MARKERS = (seq[k] for k in ("DIM", "SETTINGS", "MARKERS"))
+OLD = [f"a{i:02}" for i in range(65)]
+NEW = [f"b{i:02}" for i in range(49)]
+
+
+def batches(ids):
+    return [ids[i : i + 16] for i in range(0, len(ids), 16)]
+
+
+def expected(kind, batch):
+    if kind == "noop":
+        return ["F", "F"], []
+    if kind == "append":
+        return ["F", *batches(OLD + NEW[:16]), "F", NEW[16:17], "F"], [16, 32, 48, 64, 80, 81, 1]
+    calls = ["F", *batches(OLD)[:batch]]
+    progress = [16 * (i + 1) for i in range(batch)]
+    if kind in ("error", "cancel"):
+        return [*calls, NEW[:16]], progress
+    return [*calls, *batches(NEW), "F", *batches(NEW), "F"], [
+        *progress,
+        *(batch * 16 + i for i in (16, 32, 48, 49)),
+        16,
+        32,
+        48,
+        49,
+    ]
+
+
+class IdleTrace:
+    def __init__(self, conn):
+        self.sql = []
+        self.steps = 0
+        conn.set_trace_callback(self.sql.append)
+        conn.set_progress_handler(self.step, 1)
+
+    def step(self):
+        self.steps += 1
+        return 0
+
+    def finish(self, conn):
+        conn.set_progress_handler(None, 0)
+        conn.set_trace_callback(None)
+        select = (
+            "SELECT id, content FROM memories WHERE id NOT IN "
+            "(SELECT id FROM temp.staged_vectors) ORDER BY rowid LIMIT "
+        )
+        scans = [s for s in self.sql if s.startswith("SELECT") and "staged_vectors" in s]
+        assert scans == [select + "16", select + "1"]
+        assert (
+            self.sql.index(scans[0]) < self.sql.index("BEGIN IMMEDIATE") < self.sql.index(scans[1])
+        )
+        assert self.steps > 0
+        return {
+            "sql_count": len(self.sql),
+            "sql_sha256": sha256(json.dumps(self.sql, separators=(",", ":")).encode()).hexdigest(),
+            "vm_steps": self.steps,
+        }
+
+
+async def exercise(path, kind, batch, same):
+    live, calls = {}, []
+    idle = kind == "noop"
+    reset = kind not in ("noop", "append")
+
+    def backup(reason):
+        copy = snapshot.take(str(path), into=path.parent / "copies", reason=reason, clock=clock)
+        assert copy.counts["memories"] == len(live)
+
+    with closing(open_db(str(path))) as first, closing(open_db(str(path))) as other:
+        db = first if same else other
+        gate = MemoryGate(build_memory_module(db, embedder=None, dim=DIM, clock=clock))
+
+        async def add(keys, project):
+            for key in keys:
+                item = event(key, project)
+                assert await gate.store(item) == key
+                live[key] = item
+
+        await add(OLD, "drop")
+        backup("seed")
+        with capture_logs():
+            await reembed(first, FakeEmbedder(DIM), SETTINGS, everything=True, clock=clock)
+        initial = erasure.read_generation(first)
+        await inspect(first, live, OLD, initial)
+
+        async def interrupt():
+            prev = first.total_changes
+            if reset:
+                version = gate.data_version()
+                backup("forget")
+                await gate.forget(user_id="u", project="drop", unchanged_since=version)
+                live.clear()
+                await add(NEW, "stay")
+                ids = db.execute("SELECT rowid,id FROM memories ORDER BY rowid")
+                assert list(map(tuple, ids)) == list(enumerate(NEW, 1))
+            else:
+                await add(NEW[:16], "stay")
+            assert (first.total_changes != prev) == same
+            assert other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+
+        class Meter(FakeEmbedder):
+            async def embed_batch(self, texts):
+                assert not first.in_transaction and not other.in_transaction and len(calls) < 16
+                assert other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+                if texts == MARKERS:
+                    calls.append("F")
+                    if kind == "append" and calls.count("F") == 2:
+                        await add(NEW[16:17], "stay")
+                else:
+                    by_text = {v.content: k for k, v in live.items()}
+                    calls.append([by_text[text] for text in texts])
+                    if len(calls) == batch + 1:
+                        await interrupt()
+                    elif len(calls) == batch + 2:
+                        if kind == "error":
+                            raise ValueError("after reset")
+                        if kind == "cancel":
+                            raise asyncio.CancelledError
+                return await super().embed_batch(texts)
+
+        backup("reembed")
+        outcome = "ok"
+        with capture_logs() as logs:
+            trace = IdleTrace(first) if idle else None
+            try:
+                result = await reembed(
+                    first, Meter(DIM), SETTINGS, everything=not idle, clock=clock
+                )
+            except RuntimeError as exc:
+                outcome = str(exc)
+                assert kind == "error" and outcome == (
+                    "stopped at memories b00 to b15; nothing was changed: after reset"
+                )
+            except asyncio.CancelledError:
+                assert kind == "cancel"
+                outcome = "cancel"
+            else:
+                assert kind not in ("error", "cancel") and result.space.model == "fixed"
+                assert (result.embedded, result.kept) == ((0, 65) if idle else (len(live), 0))
+            audit = trace.finish(first) if trace else {}
+        progress = [r["embedded"] for r in logs if r["event"] == "reembed.progress"]
+        assert (calls, progress) == expected(kind, batch)
+        generation = initial + int(reset) + int(outcome == "ok")
+        indexed = list(live) if outcome == "ok" else []
+        state = await inspect(first, live, indexed, generation)
+    with closing(open_db(str(path))) as conn:
+        assert await inspect(conn, live, indexed, generation) == state
+    return {
+        "calls": calls,
+        "progress": progress,
+        "state": state,
+        "outcome": outcome,
+        "indexed": len(indexed),
+        **audit,
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+    assert len(os.sched_getaffinity(0)) == 1
+    report = {}
+    for kind, batch in (
+        ("noop", 0),
+        ("reset", 2),
+        ("reset", 3),
+        ("append", 3),
+        ("error", 2),
+        ("cancel", 3),
+    ):
+        for writer in ("other", "same"):
+            with TemporaryDirectory() as folder:
+                data = asyncio.run(
+                    exercise(Path(folder) / "fixture.db", kind, batch, writer == "same")
+                )
+            report[f"{kind}_{batch}_{writer}"] = data
+            if kind == "noop":
+                break
+            assert data == report[f"{kind}_{batch}_other"]
+    print(json.dumps(report, sort_keys=True, separators=(",", ":")))
