@@ -142,15 +142,19 @@ def log_progress(logger, method, event):
 
 def diagnostic(conn):
     stats = {"total": 0, "selection": 0, "selects": 0, "locked_selects": 0}
-    selecting = False
+    selecting = writing = False
 
     def trace(sql):
-        nonlocal selecting
+        nonlocal selecting, writing
         q = " ".join(sql.upper().split())
+        if q.startswith("BEGIN"):
+            writing = q.startswith("BEGIN IMMEDIATE")
+        elif q in ("COMMIT", "ROLLBACK"):
+            writing = False
         selecting = q.startswith("SELECT ") and "FROM MEMORIES " in q and "STAGED_VECTORS" in q
         if selecting:
             stats["selects"] += 1
-            stats["locked_selects"] += int(conn.in_transaction)
+            stats["locked_selects"] += int(writing and conn.in_transaction)
 
     def step():
         stats["total"] += 1
@@ -232,10 +236,14 @@ def measure(source, entry, rows, settings, cell, steps):
         assert file_hash(path) == entry["db"]
         stats, copy, before, calls, result = asyncio.run(timed(path, settings, force, steps))
         assert copy.counts["memories"] == len(rows)
-        assert calls == expected and [
-            *range(16, len(wanted), 16),
-            *([len(wanted)] if wanted else []),
-        ] == PROGRESS
+        assert (
+            calls == expected
+            and [
+                *range(16, len(wanted), 16),
+                *([len(wanted)] if wanted else []),
+            ]
+            == PROGRESS
+        )
         assert (result.embedded, result.kept) == (len(wanted), len(rows) - len(wanted))
         if steps:
             assert stats["vm"]["selects"] >= len(calls) and stats["vm"]["locked_selects"] == 1
