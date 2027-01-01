@@ -1,0 +1,199 @@
+diff --git a/morgan_brain/team_artifacts.py b/morgan_brain/team_artifacts.py
+index 5e8b56f87c9a2e41b457bf83159f678085d793a6..742aefe463ff657b0fac9049ffc7a98709cd8ad6 100644
+--- a/morgan_brain/team_artifacts.py
++++ b/morgan_brain/team_artifacts.py
+@@ -24,6 +24,7 @@ if TYPE_CHECKING:
+ _ID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]
+ _TEXT = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+ PREFIX = "morgan-artifact-v1\n"
++_MAX_REPEATED_ROOT_BYTES = 3072
+
+
+ class Handoff(BaseModel):
+@@ -132,9 +133,16 @@ class _Lineage(NamedTuple):
+     invalid: list[str]
+
+
+-def _lineage(client: TeamMemoryClient, space: str, root_id: str, root: TeamArtifact) -> _Lineage:
+-    # Discover at most 32 IDs from immutable envelopes. A final single evidence
+-    # request below obtains their current revision states together.
++def _lineage(
++    client: TeamMemoryClient,
++    space: str,
++    root_id: str,
++    root: TeamArtifact,
++    *,
++    direct: dict[str, dict[str, object]] | None = None,
++) -> _Lineage:
++    # Discover at most 32 IDs from immutable envelopes. Only the first frontier
++    # can already be present in the portable read of the root and direct sources.
+     ordered = [root_id]
+     edges = {root_id: root.source_ids}
+     pending = list(root.source_ids)
+@@ -148,8 +156,11 @@ def _lineage(client: TeamMemoryClient, space: str, root_id: str, root: TeamArtif
+             truncated = True
+         if not batch:
+             break
++        if len(ordered) == 1 and direct is not None:
++            records = direct
++        else:
++            records = _records(client.evidence(space, batch))
+         ordered.extend(batch)
+-        records = _records(client.evidence(space, batch))
+         for identity in batch:
+             text = records.get(identity, {}).get("text")
+             if isinstance(text, str) and text.startswith(PREFIX):
+@@ -226,6 +237,29 @@ def _observation_digest(observation: dict[str, object]) -> str:
+     return sha256(_observation_bytes(observation)).hexdigest()
+
+
++def _portable_lineage(
++    client: TeamMemoryClient, space: str, memory_id: str, artifact: TeamArtifact, text: str
++) -> tuple[_Lineage, dict[str, object]]:
++    # Include a short root in direct discovery so a closed graph needs only that
++    # portable snapshot. Bound the cost of repeating the root for deeper graphs.
++    initial = None
++    if artifact.source_ids and len(text.encode("utf-8")) <= _MAX_REPEATED_ROOT_BYTES:
++        direct_ids = list(dict.fromkeys([memory_id, *artifact.source_ids]))
++        initial = client.evidence(space, direct_ids, portable_namespace=True)
++        direct = _records(initial)
++        if direct.get(memory_id, {}).get("text") != text:
++            raise ValueError("Artifact is no longer available.")
++        lineage = _lineage(client, space, memory_id, artifact, direct=direct)
++        if lineage.identities == direct_ids:
++            return lineage, initial
++    else:
++        lineage = _lineage(client, space, memory_id, artifact)
++    evidence = client.evidence(space, lineage.identities, portable_namespace=True)
++    if initial is not None and evidence.get("namespace") != initial.get("namespace"):
++        raise ValueError("Portable source namespace changed")
++    return lineage, evidence
++
++
+ def _resolve(
+     client: TeamMemoryClient, space: str, memory_id: str, *, portable: bool = False
+ ) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
+@@ -234,12 +268,11 @@ def _resolve(
+     if note is None or not isinstance(text := note.get("text"), str):
+         raise ValueError("Artifact not available in this space.")
+     artifact = TeamArtifact.decode(text)
+-    lineage = _lineage(client, space, memory_id, artifact)
+-    evidence = (
+-        client.evidence(space, lineage.identities, portable_namespace=True)
+-        if portable
+-        else client.evidence(space, lineage.identities)
+-    )
++    if portable:
++        lineage, evidence = _portable_lineage(client, space, memory_id, artifact, text)
++    else:
++        lineage = _lineage(client, space, memory_id, artifact)
++        evidence = client.evidence(space, lineage.identities)
+     rows = _records(evidence)
+     current = rows.get(memory_id)
+     if current is None or current.get("text") != text:
+diff --git a/tests/unit/test_team_artifacts.py b/tests/unit/test_team_artifacts.py
+index c91c41ec94605f19bb2b423861dcb19e3164fdd4..fff67a9d16ef22df8ce69a94a65d2e300fd56a06 100644
+--- a/tests/unit/test_team_artifacts.py
++++ b/tests/unit/test_team_artifacts.py
+@@ -1,9 +1,13 @@
+ from __future__ import annotations
+
++from hashlib import sha256
++from unittest.mock import Mock, call
++
+ import pytest
+ from pydantic import ValidationError
+
+-from morgan_brain.team_artifacts import Handoff, TeamArtifact
++from morgan_brain.team_artifacts import Handoff, TeamArtifact, export_full_artifact_observation
++from morgan_brain.team_client import TeamMemoryClient
+
+
+ def test_original_text_round_trips_verbatim() -> None:
+@@ -31,7 +35,6 @@ def test_lineage_is_bounded_and_cycles_are_not_current() -> None:
+     from typing import cast
+
+     from morgan_brain.team_artifacts import export_artifact_bundle, resolve_artifact
+-    from morgan_brain.team_client import TeamMemoryClient
+
+     class EvidenceFixture:
+         def __init__(self) -> None:
+@@ -90,3 +93,78 @@ def test_publication_refuses_synthetic_credential_shaped_text() -> None:
+     artifact = TeamArtifact(kind="capture", title="Note", text=fixture, origin="fixture")
+     with pytest.raises(CredentialRefused):
+         artifact.encode()
++
++
++def _summary(*sources: str, text: str = "summary") -> str:
++    return TeamArtifact(
++        kind="distill", title="Note", text=text, origin="fixture", source_ids=list(sources)
++    ).encode()
++
++
++def _snapshot(**notes: str) -> dict:
++    return {
++        "namespace": "a" * 64,
++        "observed_at": "2026-01-01T00:00:00Z",
++        "records": [
++            {
++                "memory_id": identity,
++                "text": text,
++                "revision_state": "active",
++                "content_sha256": sha256(text.encode()).hexdigest(),
++            }
++            for identity, text in notes.items()
++        ],
++    }
++
++
++@pytest.mark.parametrize("extra", [0, 1])
++def test_portable_direct_read_uses_encoded_root_byte_limit(extra: int) -> None:
++    padding = 3072 - len(_summary("a", text="é").encode()) + extra
++    root = _summary("a", text="é" + "x" * padding)
++    client = Mock(spec=TeamMemoryClient)
++    final = _snapshot(root=root, a="original")
++    final["records"][0]["revision_state"] = "inactive"
++    replies = [_snapshot(root=root)]
++    calls = [call("space", ["root"])]
++    if extra:
++        replies.append(_snapshot(a="original"))
++        calls.append(call("space", ["a"]))
++    client.evidence.side_effect = [*replies, final]
++    bundle = export_full_artifact_observation(client, "space", "root")
++    assert bundle["current_at_export"] is False
++    assert client.evidence.call_args_list == [
++        *calls,
++        call("space", ["root", "a"], portable_namespace=True),
++    ]
++
++
++def test_deeper_graph_requires_one_complete_snapshot_in_the_same_namespace() -> None:
++    client = Mock(spec=TeamMemoryClient)
++    root = _summary("a", "b")
++    direct = {"root": root, "a": _summary("c"), "b": _summary("c")}
++    discovery = [_snapshot(root=root), _snapshot(**direct), _snapshot(c="source")]
++    final = _snapshot(**direct, c="source")
++    final["records"][1]["revision_state"] = "conflicted"
++    client.evidence.side_effect = [*discovery, final]
++    bundle = export_full_artifact_observation(client, "space", "root")
++    assert bundle["observation"]["records"] == final["records"]
++    assert client.evidence.call_args_list == [
++        call("space", ["root"]),
++        call("space", ["root", "a", "b"], portable_namespace=True),
++        call("space", ["c"]),
++        call("space", ["root", "a", "b", "c"], portable_namespace=True),
++    ]
++    client.evidence.side_effect = [*discovery, final | {"namespace": "b" * 64}]
++    with pytest.raises(ValueError, match="namespace"):
++        export_full_artifact_observation(client, "space", "root")
++
++
++@pytest.mark.parametrize("changed", [False, True])
++def test_portable_discovery_refuses_a_changed_or_missing_root(changed: bool) -> None:
++    client = Mock(spec=TeamMemoryClient)
++    root = _summary("a")
++    updated = {"root": _summary("a", text="changed")} if changed else {}
++    client.evidence.side_effect = [_snapshot(root=root), _snapshot(**updated, a=_summary("b"))]
++    with pytest.raises(ValueError, match="no longer available"):
++        export_full_artifact_observation(client, "space", "root")
++    assert client.evidence.call_count == 2
