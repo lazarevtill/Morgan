@@ -91,8 +91,9 @@ They do not enter the 52-case panels.
   keeps all five vectors. The wider rebuild causes five extra submissions to the old
   embedder before the refusal. Earlier requests cannot be recalled.
 - A second connection makes only a [first registration](registration.py.txt) in a
-  database with no active model. The generation stays at zero. The
-  [forced rebuild](registration.json) then installs its requested model and five vectors. Reopening preserves the result.
+  database with no active model. The generation stays at zero.
+  The [forced rebuild](registration.json) then installs its requested model and five vectors.
+  Reopening preserves the result.
   This case does not test concurrent writes by the newly registered model.
 
 ## Replay the comparisons
