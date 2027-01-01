@@ -1,6 +1,7 @@
 """Off-panel transcripts and constructed measurements only."""
 
 import json
+from hashlib import sha256
 
 import pytest
 
@@ -47,6 +48,7 @@ def fake(arm):
         "answers": "fixed",
         "fixture": "fixed",
         "eligible": mask,
+        "envelope_record_bytes": [[900, 1600] if x else [1000, 3841] for x in mask],
     }
 
 
@@ -57,7 +59,7 @@ def test_driver_balanced_thresholds_and_bytes():
         visits.append((arm, pair))
         result = fake(arm)
         if arm == "B" and pair == 0:
-            result["samples"][bench.GROUPS.index("32")][3] += 5000
+            result["samples"][bench.GROUPS.index("32")][3] += 4096
             result["samples"][bench.GROUPS.index("large32")][3] += 4096
         return result
 
@@ -69,6 +71,7 @@ def test_driver_balanced_thresholds_and_bytes():
     blocks = receipt["blocks"]
     deep = bench.GROUPS.index("32")
     blocks[0]["B"][deep][3] += 1
+    assert 10 * blocks[0]["B"][deep][3] < 11 * blocks[0]["A"][deep][3]
     for b in blocks:
         b["B"][bench.GROUPS.index("5")][0] = 111
         for row, g in zip(b["B"], bench.GROUPS, strict=True):
@@ -105,3 +108,38 @@ def test_confirmation_requires_both_validated_receipts(tmp_path, monkeypatch):
     paths[-1].write_text(json.dumps(receipt))
     with pytest.raises(ValueError):
         bench.require_pass(paths, {})
+
+
+def test_first_read_uses_utf8_and_escaped_record():
+    record = {"text": '東京"\\\n', "revision_state": "active", "metadata": "é"}
+    raw = json.dumps({"records": [record]}, indent=2).encode()
+    compact = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
+    assert bench.first_sizes(raw) == [9, len(compact)]
+    record["revision_state"] = "inactive"
+    with pytest.raises(AssertionError):
+        bench.first_sizes(json.dumps({"records": [record]}))
+
+
+def test_both_size_limits_are_inclusive():
+    assert bench.qualifies("5", 3072, 3840)
+    assert not bench.qualifies("17", 3073, 3840)
+    assert not bench.qualifies("32", 3072, 3841)
+    assert not bench.qualifies("1", 500, 1000)
+
+
+def test_off_panel_language_selection_is_local(monkeypatch):
+    class Writer:
+        def remember(self, space, *, request_id, **kwargs):
+            key = f"{space}\0editor\0{request_id}"
+            return {"space": space, "memory_id": "team-" + sha256(key.encode()).hexdigest()}
+
+    original = bench.pc.HELD
+    monkeypatch.setattr(bench, "HELD", 903)
+    for seed in (902, 903):
+        rows, cases = bench.build(Writer(), seed)
+        assert original == bench.pc.HELD
+        assert len(cases) == 72
+        assert all(
+            rows[space][levels[0][0]]["text"].isascii() == (seed == 902)
+            for space, levels, _ in cases
+        )

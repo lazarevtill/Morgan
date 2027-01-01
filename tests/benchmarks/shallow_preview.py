@@ -1,4 +1,4 @@
-"""Compare full SDK previews on --dev or --holdout DEV4 DEV9 with --candidate-sha SHA A B."""
+"""Compare A and C with --candidate-sha SHA A C. The second timing slot remains named B."""
 
 # ruff: noqa: S311 -- seeded ordering and resampling
 import argparse
@@ -28,7 +28,7 @@ else:
 te = pc.te
 BASE = "9226100f5596468749b3f58f12690eca59c704ae"
 SCRIPT = Path(__file__).resolve()
-DEV, HELD, SMOKE = 12919, pc.HELD, pc.SMOKE
+DEV, HELD, SMOKE = 21187, 34123, pc.SMOKE
 PAIRS = 12
 GROUPS = [str(n) for n in pc.layout(4)] + ["large17"] * 8 + ["large32"] * 8
 PRIMARY = ("5", "17")
@@ -43,7 +43,9 @@ def build(client, seed):
     extra = {"large17": [], "large32": []}
     phrase = "Данные — 東京 café. " if seed == HELD else "Large root. "
     for space in te.SPACES:
-        table, regular = pc.populate(client, space, seed, 4)
+        # The frozen builder selects multilingual bodies by its own confirmation seed.
+        with patch.object(pc, "HELD", HELD):
+            table, regular = pc.populate(client, space, seed, 4)
         rows[space] = table
         cases.extend(regular)
         for label, batch in extra.items():
@@ -165,14 +167,22 @@ def order(seed, pair):
     return random.Random(seed + pair).sample(range(72), 72)
 
 
+def first_sizes(body):
+    """Measure the encoded artifact and the complete compact JSON record independently."""
+    (record,) = json.loads(body)["records"]
+    assert record["revision_state"] == "active"
+    compact = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return [len(record["text"].encode()), len(compact.encode())]
+
+
+def qualifies(group, envelope, record):
+    return group != "1" and envelope <= 3072 and record <= 3840
+
+
 def measure(client, wire, rows, cases, namespaces, seed, arm, pair, clock):
     from morgan_brain.team_context import preview_artifact_context
 
-    eligible = [
-        len(levels) > 1 and len(rows[s][levels[0][0]]["text"].encode()) <= 3072
-        for s, levels, _ in cases
-    ]
-    assert len(cases) == len(GROUPS) and not any(eligible[56:])
+    assert len(cases) == len(GROUPS)
     warm = [i for w in pc.WIDTHS for i in [i for i, g in enumerate(GROUPS) if g == str(w)][:4]]
     now = itertools.count().__next__ if seed == SMOKE else monotonic_ns
     completed = []
@@ -184,13 +194,15 @@ def measure(client, wire, rows, cases, namespaces, seed, arm, pair, clock):
         result = preview_artifact_context(client, space, levels[0][0], selected_ids=selected)
         elapsed = now() - start
         completed.append((i, elapsed, result, wire.calls, before, clock.now(UTC)))
-    answers, samples = {}, {}
+    answers, samples, sizes = {}, {}, {}
     for i, elapsed, result, calls, before, after in completed:
         space = cases[i][0]
+        first = first_sizes(calls[0][2])
+        assert sizes.setdefault(i, first) == first
         checked = validate(
             cases[i],
             calls,
-            arm == "B" and eligible[i],
+            arm == "B" and qualifies(GROUPS[i], *first),
             result,
             rows[space],
             namespaces[space],
@@ -206,7 +218,8 @@ def measure(client, wire, rows, cases, namespaces, seed, arm, pair, clock):
         ]
     return {
         "answers": te.digest([answers[i] for i in range(72)]),
-        "eligible": eligible,
+        "eligible": [qualifies(group, *sizes[i]) for i, group in enumerate(GROUPS)],
+        "envelope_record_bytes": [sizes[i] for i in range(72)],
         "samples": [samples[i] for i in range(72)],
     }
 
@@ -312,7 +325,7 @@ def score(seed, blocks, eligible):
                 )
             assert a[1] == (2 if g == "1" else 4 if g.endswith("32") else 3)
             assert c[1] == a[1] - int(g in PRIMARY and eligible[i])
-            if g.endswith("32") and c[3] - a[3] > 4096 and 10 * c[3] > 11 * a[3]:
+            if g.endswith("32") and c[3] - a[3] > 4096:
                 veto.append([j, i])
     results = {}
     for group in dict.fromkeys(GROUPS):
@@ -345,6 +358,7 @@ def identity(roots, heads):
     files = [SCRIPT, Path(pc.__file__), Path(te.__file__), Path(te.sr.__file__)]
     return {
         "heads": heads,
+        "candidate_in_slot_B": "C",
         "trees": trees,
         "code": {p.name: sha256(p.read_bytes()).hexdigest() for p in files},
         "python": platform.python_version(),
@@ -359,6 +373,10 @@ def require_pass(paths, source):
         doc = json.loads(path.read_bytes())
         assert doc["cpu"] == cpu and doc["source"] == source and doc["seed"] == DEV
         assert doc["groups"] == GROUPS and doc["fields"] == FIELDS
+        assert doc["eligible"] == [
+            qualifies(group, *sizes)
+            for group, sizes in zip(GROUPS, doc["envelope_record_bytes"], strict=True)
+        ]
         identity = (doc["fixture"], doc["eligible"])
         assert common is None or common == identity
         common = identity
@@ -433,7 +451,7 @@ def main():
     assert all(p.is_absolute() for p in args.roots)
     arms = "A" if args.smoke else "AB"
     if len(args.roots) != len(arms):
-        parser.error("Supply only root A for smoke, both A and B for comparisons")
+        parser.error("Supply only root A for smoke, both A and C for comparisons")
     roots = dict(zip(arms, [p.resolve() for p in args.roots], strict=True))
     heads = {"A": BASE} if args.smoke else {"A": BASE, "B": args.candidate_sha}
     (cpu,) = os.sched_getaffinity(0)
