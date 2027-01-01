@@ -80,6 +80,12 @@ resampled fixtures and timing comparisons resampled block pairs. CPU 9 independe
 repeated CPU 4's work on one Ryzen AI Max+ 395. These synthetic runs provide no client
 telemetry, end-to-end latency, provider prices or evidence about generated answers.
 
+Reviewers can [rescore the recovered captures](replay.md#verify-the-original-sdk-captures)
+without rerunning Morgan. The [archive](captures.zip) contains all seven original input
+and SDK response files and four per-call score files. The earlier receipts pin nine of
+the eleven [file hashes](captures.sha256). We first recorded the two CP2 score-file
+hashes during recovery. Rescoring the original inputs reproduced both files exactly.
+
 ## Compatibility and limits
 
 Reviewers should repeat the checks on SDK upgrades. FastMCP may change its
