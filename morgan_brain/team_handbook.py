@@ -470,16 +470,28 @@ class HandbookIndex:
         A question that names the old decision, or an incident key it holds, is about that one.
         """
         best: dict[Decision, int] = {}
+        successors: dict[Decision, list[Decision]] = {}
         for i in hits:
-            if (decision := self.chunks[i].decision) is not None:
-                best.setdefault(decision, i)
+            decision = self.chunks[i].decision
+            if decision is None:
+                continue
+            best.setdefault(decision, i)
+            if not exact[i] and decision not in successors and not _names(query, decision.id):
+                successors[decision] = self.log.newer(decision, today)
+
+        # Choose openings before ordering: another matched branch may need its own
+        # replacement ahead of a shared ancestor. A matching passage always wins.
+        for newer in successors.values():
+            if newer and newer[0] not in best:
+                best[newer[0]] = self._opening(newer[0])
+
         ordered: dict[int, None] = {}
         for i in hits:
             decision = self.chunks[i].decision
-            if decision is not None and not exact[i] and not _names(query, decision.id):
-                for step, new in enumerate(self.log.newer(decision, today)):
-                    if new in best or step == 0:
-                        ordered.setdefault(best.get(new, self._opening(new)))
+            if decision is not None and not exact[i]:
+                for new in successors.get(decision, ()):
+                    if new in best:
+                        ordered.setdefault(best[new])
             ordered.setdefault(i)
         return list(ordered)
 
