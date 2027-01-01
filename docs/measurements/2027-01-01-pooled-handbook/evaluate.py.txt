@@ -1,0 +1,285 @@
+"""Score frozen pooled handbook rankings. No requests or per-reply results leave this module."""
+
+import json
+import math
+from collections import Counter, defaultdict
+from fractions import Fraction
+from hashlib import sha256
+from time import perf_counter_ns
+
+import numpy as np
+
+CHEAP = {
+    "empty",
+    "source",
+    "lex",
+    "lex_h",
+    "sql",
+    "sql_h",
+    "page",
+    "sql_page",
+    "chunk",
+    "page_c",
+    "page_h",
+}
+FULL = CHEAP | {"hybrid", "hybrid_h", "dense", "dense_h", "rrf", "rrf_h"}
+DISCOUNT = [1 / math.log2(i + 2) for i in range(3)]
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def pack(payloads, order):
+    delivered = []
+    size = 2
+    for i in order:
+        extra = len(payloads[i]) + bool(delivered)
+        if size + extra <= 3600:
+            delivered.append(i)
+            size += extra
+            if len(delivered) == 3:
+                break
+    wire = b"[" + b",".join(payloads[i] for i in delivered) + b"]"
+    if len(wire) != size or size > 3600:
+        raise ValueError("incorrect byte count")
+    return delivered, wire
+
+
+def check(orders, methods, n):
+    if set(orders) != methods:
+        raise ValueError("inconsistent method coverage")
+    for indices in orders.values():
+        if (
+            not isinstance(indices, list)
+            or len(indices) > 20
+            or any(type(i) is not int or not 0 <= i < n for i in indices)
+            or len(indices) != len(set(indices))
+        ):
+            raise ValueError("invalid or duplicated index")
+    if orders["empty"] or orders["source"] != list(range(min(20, n))):
+        raise ValueError("invalid reference control")
+    for arm, base in (
+        ("page", "lex"),
+        ("page_c", "lex"),
+        ("chunk", "lex"),
+        ("page_h", "lex_h"),
+    ):
+        if set(orders[arm]) != set(orders[base]):
+            raise ValueError("reordering changed the candidate pool")
+    # Bare identifier filtering can remove nonexact matches from the raw FTS5 pool.
+    if not set(orders["sql_page"]).issubset(orders["sql"]):
+        raise ValueError("page scoring introduced a new SQLite result")
+
+
+def measure(picks, chunks, path, required):
+    ranks = [j for j, i in enumerate(picks) if i in required]
+    return {
+        "complete": int(len(ranks) == len(required)),
+        "page_hits": int(any(chunks[i].path == path for i in picks)),
+        "chunk_recall": len(ranks) / len(required),
+        "mrr": 1 / (1 + ranks[0]) if ranks else 0.0,
+        "ndcg_at_3": sum(DISCOUNT[j] for j in ranks) / sum(DISCOUNT[: len(required)]),
+    }
+
+
+class Population:
+    """Retain only aggregate sums plus paired component counts and token volumes."""
+
+    def __init__(self):
+        self.totals = defaultdict(Counter)
+        self.groups = defaultdict(Counter)
+
+    def add(self, group, scores, possible):
+        row = self.groups[group]
+        row["replies"] += 1
+        row["possible"] += possible
+        target = scores["page"]["complete"]
+        for name, values in scores.items():
+            row[name] += values["complete"]
+            row[name + "_tokens"] += values["delivered_tokens"]
+            s = self.totals[name]
+            s.update(values)
+            s["candidate_gains"] += target > values["complete"]
+            s["candidate_losses"] += target < values["complete"]
+
+    def mean(self, name):
+        return sum(Fraction(g[name], g["replies"]) for g in self.groups.values()) / len(self.groups)
+
+    def rival(self, controls):
+        return min(controls, key=lambda a: (-self.mean(a), self.totals[a]["delivered_tokens"], a))
+
+    def gain(self, controls):
+        return self.mean("page") - self.mean(self.rival(controls))
+
+    def summary(self, controls):
+        if not self.groups:
+            return {"replies": 0, "groups": 0, "methods": {}, "rival": None, "gain": None}
+        n = sum(g["replies"] for g in self.groups.values())
+        methods = {}
+        for arm, values in self.totals.items():
+            result = dict(values)
+            result["group_mean_complete"] = float(self.mean(arm))
+            for key in ("chunk_recall", "mrr", "ndcg_at_3"):
+                result[key] /= n
+            for key in ("delivered_tokens", "delivered_bytes"):
+                result["mean_" + key] = values[key] / n
+            methods[arm] = result
+        return {
+            "replies": n,
+            "groups": len(self.groups),
+            "methods": methods,
+            "rival": self.rival(controls),
+            "gain": float(self.gain(controls)),
+        }
+
+
+def bootstrap(groups, controls):
+    """Draw components in sorted group order. Integer weights preserve exact ties."""
+    data = [groups[key] for key in sorted(groups)]
+    n = len(data)
+    scale = math.lcm(*(row["replies"] for row in data))
+    names = [*sorted(controls), "page"]
+    quality = np.array(
+        [[row[a] * (scale // row["replies"]) for a in names] for row in data], dtype=object
+    )
+    costs = np.array([[row[a + "_tokens"] for a in names] for row in data], dtype=np.int64)
+    rng = np.random.Generator(np.random.PCG64(71322))
+    deltas = []
+    winners = Counter()
+    for _ in range(100):
+        samples = rng.integers(n, size=(100, n))
+        counts = np.stack([np.bincount(draw, minlength=n) for draw in samples])
+        scores = counts @ quality
+        bills = counts @ costs
+        for row, tokens in zip(scores, bills, strict=True):
+            # Total tokens and mean tokens have the same order within a paired draw.
+            best = min(range(len(controls)), key=lambda i: (-row[i], tokens[i], i))
+            winners[names[best]] += 1
+            deltas.append((row[-1] - row[best]) / (n * scale))
+    lo, hi = np.percentile(deltas, [2.5, 97.5], method="linear").tolist()
+    return {"draws": len(deltas), "seed": 71322, "lower": lo, "upper": hi, "rivals": dict(winners)}
+
+
+def evaluate(chunks, labels, ranked, tokens, timers):
+    """Take complete ranks for either stage. Report rates and gains as fractions."""
+    if not labels or len(labels) != len(ranked) or set(ranked[0]) not in (CHEAP, FULL):
+        raise ValueError("missing results or unknown stage")
+    methods = set(ranked[0])
+    controls = sorted(methods - {"page"})
+    payloads = [encode(c.payload()) for c in chunks]
+    cohorts = {
+        k: Population() for k in ("all", "no_repeat_query", "no_repeat_history", "multi_chunk")
+    }
+    # Hash the compact JSON array of ordered index lists and the corresponding wire arrays.
+    hashes = {
+        k: {kind: sha256(b"[") for kind in ("raw", "delivered", "wire")} for k in sorted(methods)
+    }
+    for pos, (label, orders) in enumerate(zip(labels, ranked, strict=True)):
+        check(orders, methods, len(chunks))
+        needs = label["needs"]
+        required = set().union(*needs)
+        if (
+            not required
+            or not all(needs)
+            or any(not 0 <= i < len(chunks) or chunks[i].path != label["path"] for i in required)
+        ):
+            raise ValueError("bad span map")
+        possible = int(required.issubset(orders["lex"]))
+        scores = {}
+        for arm, traces in hashes.items():
+            order = orders[arm]
+            start = perf_counter_ns()
+            picks, wire = pack(payloads, order)
+            elapsed = perf_counter_ns() - start
+            timers["pack_" + arm].append(elapsed)
+            if pos:
+                for trace in traces.values():
+                    trace.update(b",")
+            traces["raw"].update(encode(order))
+            traces["delivered"].update(encode(picks))
+            traces["wire"].update(wire)
+            values = measure(picks, chunks, label["path"], required)
+            values.update(delivered_tokens=tokens(wire.decode()), delivered_bytes=len(wire))
+            scores[arm] = values
+        for name, active in (
+            ("all", True),
+            ("no_repeat_query", not label["repeat_query"]),
+            ("no_repeat_history", not label["repeat_history"]),
+            ("multi_chunk", len(required) > 1),
+        ):
+            if active:
+                cohorts[name].add(label["group"], scores, possible)
+
+    for traces in hashes.values():
+        for trace in traces.values():
+            trace.update(b"]")
+    digests = {
+        k: {kind: h.hexdigest() for kind, h in traces.items()} for k, traces in hashes.items()
+    }
+    results = {name: cohort.summary(controls) for name, cohort in cohorts.items()}
+    primary = cohorts["all"]
+    interval = bootstrap(primary.groups, controls)
+    rival = primary.rival(controls)
+    ceiling = primary.mean("possible")
+    checks = {
+        "full": methods == FULL,
+        "five_points": primary.gain(controls) >= Fraction(1, 20),
+        "positive_lower": interval["lower"] > 0,
+        "tokens": 10 * primary.totals["page"]["delivered_tokens"]
+        <= 11 * primary.totals[rival]["delivered_tokens"],
+    }
+    for name in ("no_repeat_query", "no_repeat_history"):
+        checks[name] = bool(cohorts[name].groups) and cohorts[name].gain(controls) > 0
+    return {
+        **results,
+        "digests": digests,
+        "bootstrap": interval,
+        "ceiling": {
+            "possible": sum(row["possible"] for row in primary.groups.values()),
+            "group_mean_complete": float(ceiling),
+        },
+        "ceiling_allows_dense": ceiling - primary.mean(rival) >= Fraction(1, 20),
+        "checks": checks,
+        "passed": all(checks.values()),
+    }
+
+
+def self_test():
+    """Exercise byte accounting, multi-span credit, weighting and control reselection."""
+    from types import SimpleNamespace
+
+    picks, wire = pack([b"x" * 3595, b"skip", b"{}"], [0, 1, 2])
+    if picks != [0, 2] or len(wire) != 3600:
+        raise RuntimeError("packing mismatch")
+    chunks = [SimpleNamespace(path=p) for p in ("a", "b", "b")]
+    values = measure([0, 2], chunks, "b", {1, 2})
+    if values != {
+        "complete": 0,
+        "page_hits": 1,
+        "chunk_recall": 0.5,
+        "mrr": 0.5,
+        "ndcg_at_3": DISCOUNT[1] / sum(DISCOUNT[:2]),
+    }:
+        raise RuntimeError("partial credit mismatch")
+    sample = Population()
+    for group, winner in (("x", "a"), ("x", "a"), ("y", "b")):
+        scores = {
+            key: {"complete": int(key in (winner, "page")), "delivered_tokens": cost}
+            for key, cost in (("a", 2), ("b", 1), ("page", 1))
+        }
+        sample.add(group, scores, 1)
+    controls = ["a", "b"]
+    interval = bootstrap(sample.groups, controls)
+    if (
+        sample.rival(controls) != "b"
+        or sample.gain(controls) != Fraction(1, 2)
+        or interval["lower"] != 0
+        or interval["upper"] != 0.5
+        or set(interval["rivals"]) != set(controls)
+    ):
+        raise RuntimeError("resampling mismatch")
+
+
+if __name__ == "__main__":
+    self_test()
