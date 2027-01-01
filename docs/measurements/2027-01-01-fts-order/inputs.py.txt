@@ -1,0 +1,162 @@
+"""Inputs and set-only oracle. Import from a replay directory with PYTHONPATH at Morgan."""
+
+import json
+from collections import Counter
+from datetime import timedelta
+from hashlib import sha256
+from pathlib import Path
+from random import Random
+
+from tests.benchmarks import scoped_recall as sr
+
+SIZES = {35771: 4096, 80273: 8192}
+
+
+def _project(projects):
+    if projects not in (1, 4, 16):
+        raise ValueError("Unexpected project count")
+    return sr.project(0 if projects == 1 else 1)
+
+
+def rows(seed, projects):
+    """Keep the original group IDs and edges, including the extra owner's last group."""
+    count = SIZES[seed]
+    wanted = _project(projects)
+    data = list(sr.corpus(count + 32, projects, seed))
+    for i, r in enumerate(data):
+        r["user_id"] = r["author_id"] = "owner" if i < count else "other"
+        if i >= count:
+            r["project"] = wanted
+        # Four contiguous terms modulo eight. Rotate frequencies without changing length.
+        cycle = i // (32 * projects)
+        for j in range(8):
+            if (i + j) % 8 < 4:
+                copies = 1 + (j + i // 8 + cycle) % 4
+                r["content"] += f" common{seed}x{j}" * copies
+    return data
+
+
+def queries(seed, projects, all_projects):
+    """Keep the unique probes on active singleton records of the requested project."""
+    project = _project(projects)
+    group = 0 if projects == 1 else 32
+    first = list(sr.corpus(64, projects, seed))
+    probes = [(f"common{seed}x{j}", j % 4 - 2) for j in range(8)]
+    probes.extend(
+        [
+            (f"anchor{seed}x0", 0),  # both branches
+            (f"anchor{seed}x1", 1),  # merged
+            (f"target{seed}x0", -1),  # before correction
+            (f"target{seed}x1", 1),  # after correction
+        ]
+    )
+    probes.extend((first[group + i]["content"].split()[-1], 0) for i in (2, 18))
+    probes.extend((f"missing{seed}x{i}", 0) for i in range(2))
+    Random(seed).shuffle(probes)  # noqa: S311 - frozen query schedule
+    return [
+        {
+            "user_id": "owner",
+            "project": project,
+            "include_personal": False,
+            "all_projects": all_projects,
+            "text": text,
+            "top_k": 8,
+            "keyword_only": True,
+            "effective_at": sr.NOW + timedelta(microseconds=offset),
+        }
+        for text, offset in probes
+    ]
+
+
+def kind(q):
+    word = q["text"]
+    for prefix, label in (
+        ("common", "common"),
+        (("anchor", "target"), "revision"),
+        ("item", "unique"),
+        ("missing", "miss"),
+    ):
+        if word.startswith(prefix):
+            return label
+    raise ValueError("Unknown probe")
+
+
+def _counts(data, q):
+    label, word = kind(q), q["text"]
+    scope = [
+        r
+        for r in data
+        if r["user_id"] == q["user_id"] and (q["all_projects"] or r["project"] == q["project"])
+    ]
+    active = [r for r in scope if r["status"] == "stored" and r["created_at"] <= q["effective_at"]]
+    suppressed = {p for r in active for p in r["revises_event_ids"]}
+    matches = {r["id"] for r in data if word in r["content"].split()}
+    scoped = [r for r in scope if r["id"] in matches]
+    valid = matches - suppressed
+    eligible = [
+        r["id"] for r in active if r["id"] in valid and r["origin_kind"] != "ask_conflict_guard"
+    ]
+    sr.check(data, [q], [eligible[: q["top_k"]]], False)
+    if label == "common":
+        freq = Counter(r["content"].split().count(word) for r in data[:-32])
+        n = len(data) - 32
+        assert freq == {0: n // 2, **dict.fromkeys(range(1, 5), n // 8)}
+        assert len(matches) == n // 2 + 16
+        assert len(scoped) * 2 == len(scope) and len(eligible) > 40
+    elif label == "unique":
+        assert len(matches) == len(eligible) == 1
+    elif label == "revision":
+        assert 0 < len(eligible) < len(scoped)
+    else:
+        assert not matches
+    return {
+        "kind": label,
+        "text": word,
+        "global": len(matches),
+        "scope": len(scoped),
+        "eligible": len(eligible),
+    }
+
+
+def manifest():
+    if not __debug__:
+        raise ValueError("Assertions required")
+    result = {
+        "generator_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "scoped_recall_sha256": sha256(Path(sr.__file__).read_bytes()).hexdigest(),
+    }
+    for seed, n in SIZES.items():
+        panel = result[str(seed)] = {}
+        for projects in (16, 4, 1):
+            data = rows(seed, projects)
+            seen = {}
+            for r in data:
+                scope = (r["user_id"], r["project"])
+                assert r["id"] not in seen and r["author_id"] == scope[0]
+                assert all(seen[p] == scope for p in r["revises_event_ids"])
+                seen[r["id"]] = scope
+            assert len(seen) == n + 32
+            assert Counter(seen.values()) == {
+                **{("owner", sr.project(i)): n // projects for i in range(projects)},
+                ("other", _project(projects)): 32,
+            }
+            corpus = sr.digest(data)
+            for wide in [False, True] if projects == 16 else [False]:
+                qs = queries(seed, projects, wide)
+                assert len({q["text"] for q in qs}) == 16
+                assert Counter(map(kind, qs)) == {
+                    "common": 8,
+                    "revision": 4,
+                    "unique": 2,
+                    "miss": 2,
+                }
+                panel["all" if wide else str(projects)] = {
+                    "corpus_sha256": corpus,
+                    "queries_sha256": sr.digest(qs),
+                    "counts": [_counts(data, q) for q in qs],
+                }
+    return result
+
+
+if __name__ == "__main__":
+    print(json.dumps(manifest(), sort_keys=True, separators=(",", ":")))
