@@ -80,7 +80,10 @@ reject. Interpret canonicalization as an offline diagnostic only.
 Require all valid artifacts to retain full typed inspection, exact text
 and source order, preview and bundle identities for the same observation.
 Reject every ambiguous root on typed reads. For an ambiguous parent,
-require rejection or explicit incomplete lineage with no current claim.
+require rejection or mark the lineage incomplete and noncurrent. Report
+that parent in `invalid_artifacts`. Keep the edge to the parent and infer no
+edges beyond it. Report `direct_evidence_current` separately. It concerns
+the activity of directly named IDs, including an active unreadable parent.
 No successful new full export, full verification of an ambiguous retained
 bundle or derived preview from such a bundle is acceptable. A standalone
 previously delivered preview verifies its own bytes and selection only.
