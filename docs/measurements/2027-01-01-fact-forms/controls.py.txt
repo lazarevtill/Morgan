@@ -1,0 +1,201 @@
+"""Synthetic gate checks. Run against clean A (baseline) or B (NFC candidate)."""
+
+import asyncio
+import json
+import logging
+import sqlite3
+import sys
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unicodedata import unidata_version
+
+import structlog
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.knowledge import extract
+from morgan_brain.memory.revisions import RevisionError
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import Memory, MemoryQuery, TemporalFact
+
+START = datetime(2026, 6, 1, tzinfo=UTC)
+CHANGE, FORK, END = [START + timedelta(days=i) for i in (1, 2, 3)]
+C, D = "L\u00f3pez", "Lo\u0301pez"
+KEY, OTHER = "Zo\u00eb", "Zoe\u0308"
+CITY, PARTS = "M\u00fcnchen", "Mu\u0308nchen"
+
+
+SCOPES = (("own", "u", "mix"), ("foreign", "v", "mix"), ("else", "u", "red"))
+
+
+async def seed(gate):
+    async def note(id_, text, *parents, at=START, user="u", project="mix", author="u"):
+        row = Memory(
+            id=id_,
+            user_id=user,
+            project=project,
+            source="user_stated",
+            author_id=author,
+            created_at=at,
+            content=text,
+            origin_kind="remember",
+            revises_event_ids=list(parents),
+        )
+        assert await gate.store(row) == id_
+
+    async def fact(id_, text, project="mix", *, user="u", key=None, at=START, link=None):
+        row = TemporalFact(
+            id=id_,
+            user_id=user,
+            project=project,
+            source="user_stated",
+            subject=key or id_,
+            predicate="label",
+            object=text,
+            author_id=user,
+            created_at=at,
+            valid_from=at,
+            support_event_ids=[link] if link else [],
+        )
+        assert await gate.upsert_fact(row, now=at) == id_
+
+    for prefix, user, project in SCOPES:
+        await note(prefix + "note", C, user=user, project=project, author=user)
+        await fact(prefix + "fact", C, project, user=user)
+
+    for i, value in enumerate(
+        (C, "pez", "Cafe\u0301_Paris", "\uac00", "\uff21\uff22\uff23", "\u0130stanbul")
+    ):
+        await fact("t" + str(i), value, "terms")
+    await fact("first", "old", "keys", key=KEY)
+    await fact("second", "other", "keys", key=OTHER)
+    await fact("third", "new", "keys", key=KEY, at=CHANGE)
+
+    await note("root", "initial")
+    try:
+        await note("wrong", "preview", "root", at=CHANGE, author="v")
+    except RevisionError as exc:
+        assert exc.reason == "revision_actor_boundary"
+    else:
+        raise AssertionError("wrong actor")
+    await fact("old", CITY, link="root")
+    await note("left", "primary", "root", at=CHANGE)
+    await fact("next", CITY, at=CHANGE, link="left")
+    await note("right", "rival", "root", at=FORK)
+    await note("merged", "settled", "left", "right", at=END)
+    await fact("latest", CITY, at=END, link="merged")
+
+
+async def examine(gate, b):
+    observations = {}
+
+    async def probe(label, text, expected, *, at=END, k=8, project="mix", user="u", tied=False):
+        query = MemoryQuery(
+            user_id=user, project=project, text=text, effective_at=at, keyword_only=True, top_k=k
+        )
+        result = await gate.recall(query)
+        rows = result.memories
+        ids = [r.id for r in rows]
+        assert (sorted(ids) if tied else ids) == expected, (label, ids, expected)
+        assert result.abstained == (not ids)
+        for row in rows:
+            assert row.user_id == row.author_id == user and row.project == project
+            assert row.scope == "private" and row.source == "user_stated"
+        observations[label] = ids
+        return rows
+
+    for prefix, user, project in SCOPES:
+        for form, query in (("c", C), ("d", D)):
+            ids = ([prefix + "fact"] if b or form == "c" else []) + [prefix + "note"]
+            for k in (1, 2):
+                rows = await probe(
+                    prefix + form + str(k), query, ids[:k], k=k, user=user, project=project
+                )
+                assert all(row.content.endswith(C) for row in rows)
+    hidden = ["foreignnote", "foreignfact", "elsenote", "elsefact", "wrong"]
+    evidence = await gate.evidence(user_id="u", project="mix", evidence_ids=hidden)
+    assert not evidence.records and evidence.missing_ids == hidden
+
+    cases = {
+        "fragment": (D, ["t0"] if b else ["t1"]),
+        "case": (C.upper(), ["t0"]),
+        "no_fold": ("Lopez", []),
+        "compound": ("Caf\u00e9_Paris", ["t2"] if b else []),
+        "component": ("Paris", [] if b else ["t2"]),
+        "hangul": ("\u1100\u1161", ["t3"] if b else []),
+        "no_compat": ("abc", []),
+        "dotted_i": ("stanbul", ["t5"]),
+    }
+    for label, (query, expected) in cases.items():
+        await probe(label, query, expected, project="terms")
+
+    for at, primary in ((START, "first"), (CHANGE, "third")):
+        for form, query in (("c", KEY), ("d", OTHER)):
+            ids = sorted([primary, "second"]) if b else [primary if form == "c" else "second"]
+            await probe(primary + form, query, ids, at=at, project="keys", tied=True)
+    keys = await gate.evidence(
+        user_id="u", project="keys", evidence_ids=["first", "second", "third"]
+    )
+    first, second, third = keys.records
+    assert first.superseded_by == "third" and first.valid_to == third.valid_from == CHANGE
+    assert second.valid_to is None and second.superseded_by is None
+    assert [r.content for r in keys.records] == [
+        KEY + " label old",
+        OTHER + " label other",
+        KEY + " label new",
+    ]
+
+    for at, active in ((START, ["old"]), (CHANGE, ["next"]), (FORK, []), (END, ["latest"])):
+        for form, query in (("c", CITY), ("d", PARTS)):
+            ids = active if b or form == "c" else []
+            rows = await probe("support" + str(at.day) + form, query, ids, at=at)
+            assert all(row.support_state == "current" for row in rows)
+    for at, state in ((FORK, "conflicted_support"), (END, "inactive_support")):
+        exact = await gate.evidence(
+            user_id="u", project="mix", evidence_ids=["old", "next"], effective_at=at
+        )
+        old, nxt = exact.records
+        assert old.support_state == "inactive_support" and nxt.support_state == state
+        assert old.support_event_ids == ["root"] and nxt.support_event_ids == ["left"]
+    return observations
+
+
+def main(arm, revision):
+    assert arm in ("A", "B") and len(revision) == 40
+    source = Path("morgan_brain/memory/knowledge/extract.py").resolve()
+    assert source == Path(extract.__file__).resolve()
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+    runs = []
+    with TemporaryDirectory() as folder:
+        for restart in (False, True):
+            with closing(open_db(str(Path(folder) / "fixture.db"))) as conn:
+                gate = MemoryGate(
+                    build_memory_module(conn, embedder=None, dim=16, clock=lambda: END)
+                )
+                if not restart:
+                    asyncio.run(seed(gate))
+                before = conn.total_changes
+                runs.append(asyncio.run(examine(gate, arm == "B")))
+                assert before == conn.total_changes
+                assert [r[0] for r in conn.execute("PRAGMA integrity_check")] == ["ok"]
+    assert runs[0] == runs[1]
+    receipt = {
+        "arm": arm,
+        "revision": revision,
+        "driver": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "extract": sha256(source.read_bytes()).hexdigest(),
+        "python": sys.version.split()[0],
+        "sqlite": sqlite3.sqlite_version,
+        "ucd": unidata_version,
+        "reopen": True,
+        "recall": runs[0],
+    }
+    print(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
+
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+main(*sys.argv[1:])
