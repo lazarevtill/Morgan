@@ -1,0 +1,233 @@
+"""Ordered, synthetic SQLite controls for the re-embedding batch selector."""
+
+import asyncio
+import json
+import os
+from contextlib import closing
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from structlog.testing import capture_logs
+
+import morgan_brain
+from morgan_brain.composition import bind_evidence_gate, build_memory_module
+from morgan_brain.config import Settings
+from morgan_brain.memory import fingerprint, snapshot
+from morgan_brain.memory.embedder import FakeEmbedder, hash_vector
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.reembed import reembed
+from morgan_brain.memory.store import erasure, spaces, vectors
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import Memory
+
+DIM = 16
+SETTINGS = Settings.model_construct(embedding_model="fixed", embedding_dim=DIM)
+MARKERS = list(fingerprint.STRINGS)
+
+
+def clock():
+    return datetime(2026, 10, 1, tzinfo=UTC)
+
+
+def event(key, project):
+    return Memory(
+        id=key,
+        project=project,
+        user_id="u",
+        content=f"rain 雨 {key}",
+        source="user_stated",
+        author_id="person",
+        origin_kind="import",
+        session_id="source",
+        created_at=clock(),
+    )
+
+
+def layout(name):
+    old = [f"a{i:02}" for i in range(16)]
+    new = [f"b{i:02}" for i in range(17)]
+    reset = ["F", old, new[:16], new[16:], "F", new[:16], new[16:], "F"]
+    if name == "sparse":
+        pending = [f"a{i:02}" for i in range(67) if i % 5]
+        rest = [key for key in pending if int(key[1:]) % 4 != 3]
+        tail = [key for key in rest if key not in pending[:16]]
+        return [
+            "F",
+            pending[:16],
+            tail[:16],
+            tail[16:],
+            "F",
+            rest[:16],
+            rest[16:32],
+            rest[32:],
+            "F",
+        ], [16, 32, 44, 16, 32, 40]
+    if name == "append":
+        return ["F", old, ["b00"], "F", ["b01"], "F"], [16, 17, 1]
+    if name == "error":
+        return reset[:3], [16]
+    if name == "cancel":
+        return reset[:6], [16, 32, 33]
+    return reset, [16, 32, 33, 16, 17]
+
+
+async def inspect(conn, live, indexed, generation):
+    assert not conn.in_transaction and erasure.read_generation(conn) == generation
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    space = spaces.active(conn)
+    assert (space.model, space.dims, space.table_name) == ("fixed", DIM, "vec_items")
+    assert space.fingerprint == fingerprint.pack([hash_vector(t, DIM) for t in MARKERS])
+    ids = [r[0] for r in conn.execute("SELECT id FROM memories ORDER BY rowid")]
+    assert ids == list(live)
+    reader = bind_evidence_gate(conn)
+    records = []
+    for project in ("drop", "stay"):
+        keys = [k for k, m in live.items() if m.project == project]
+        for start in range(0, len(keys), 32):
+            group = keys[start : start + 32]
+            got = await reader.evidence(
+                user_id="u", project=project, evidence_ids=group, effective_at=clock()
+            )
+            assert not got.missing_ids and [m.id for m in got.records] == group
+            for row in got.records:
+                assert row.content == live[row.id].content and row.project == project
+                assert row.author_id == "person" and row.recorded_at == clock()
+                records.append(row.model_dump(mode="json"))
+
+    rows = conn.execute(
+        "SELECT m.id,m.user_id,m.project,m.payload,v.user_id,v.project,v.status,v.scope,"
+        "v.author_id,v.embedding FROM vec_meta m LEFT JOIN vec_items v ON v.rowid=m.rowid "
+        "ORDER BY m.id"
+    ).fetchall()
+    assert [r[0] for r in rows] == sorted(indexed)
+    assert conn.execute("SELECT COUNT(*) FROM vec_items").fetchone()[0] == len(indexed)
+    for row in rows:
+        item = live[row[0]]
+        assert tuple(row[1:3]) == ("u", item.project)
+        assert json.loads(row[3]) == {"content": item.content, "user_id": "u"}
+        assert tuple(row[4:9]) == ("u", item.project, "stored", "private", "person")
+        assert row[9] == vectors.pack(hash_vector(item.content, DIM))
+    state = [records, [list(r) for r in rows], vars(space), generation]
+    return sha256(json.dumps(state, sort_keys=True, default=bytes.hex).encode()).hexdigest()
+
+
+async def exercise(path, name):
+    sparse = name == "sparse"
+    append = name == "append"
+    replace = not sparse and not append
+    calls = []
+    live = {}
+
+    def backup(reason):
+        copy = snapshot.take(str(path), into=path.parent / "copies", reason=reason, clock=clock)
+        assert copy.counts["memories"] == len(live)
+
+    with closing(open_db(str(path))) as first, closing(open_db(str(path))) as other:
+
+        def gate(model):
+            return MemoryGate(build_memory_module(other, embedder=model, dim=DIM, clock=clock))
+
+        writer, ready = gate(None), gate(FakeEmbedder(DIM))
+
+        async def add(key, project, indexed=False):
+            item = event(key, project)
+            assert await (ready if indexed else writer).store(item) == key
+            live[key] = item
+
+        await add("a00", "drop" if replace else "stay")
+        backup("seed")
+        with capture_logs():
+            await reembed(first, FakeEmbedder(DIM), SETTINGS, everything=True, clock=clock)
+        for i in range(1, 67 if sparse else 16):
+            drop = replace or (sparse and i % 4 == 3)
+            await add(f"a{i:02}", "drop" if drop else "stay", sparse and i % 5 == 0)
+
+        async def change():
+            if append:
+                await add("b00", "stay")
+                return
+            version = writer.data_version()
+            backup("forget")
+            await writer.forget(user_id="u", project="drop", unchanged_since=version)
+            for key in list(live):
+                if live[key].project == "drop":
+                    del live[key]
+            if replace:
+                for j in range(17):
+                    await add(f"b{j:02}", "stay")
+            rowids = [r[0] for r in other.execute("SELECT rowid FROM memories ORDER BY rowid")]
+            if replace:
+                assert rowids == list(range(1, 18))
+            else:
+                assert len(rowids) == 51 and rowids[-1] > len(rowids)
+
+        class Meter(FakeEmbedder):
+            async def embed_batch(self, texts):
+                assert not first.in_transaction and not other.in_transaction and len(calls) < 12
+                assert other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+                if texts == MARKERS:
+                    calls.append("F")
+                else:
+                    by_text = {m.content: key for key, m in live.items()}
+                    calls.append([by_text[t] for t in texts])
+                if len(calls) == 2:
+                    await change()
+                    assert other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+                elif append and len(calls) == 4:
+                    await add("b01", "stay")
+                elif name == "error" and len(calls) == 3:
+                    raise ValueError("fixture failure")
+                elif name == "cancel" and len(calls) == 6:
+                    raise asyncio.CancelledError
+                return await super().embed_batch(texts)
+
+        backup("reembed")
+        initial = erasure.read_generation(first)
+        outcome = "ok"
+        with capture_logs() as logs:
+            try:
+                result = await reembed(
+                    first, Meter(DIM), SETTINGS, everything=not sparse, clock=clock
+                )
+            except RuntimeError as exc:
+                assert name == "error"
+                outcome = str(exc)
+                assert (
+                    outcome
+                    == "stopped at memories b00 to b15; nothing was changed: fixture failure"
+                )
+            except asyncio.CancelledError:
+                assert name == "cancel"
+                outcome = "cancel"
+            else:
+                assert name not in ("error", "cancel") and result.space.model == "fixed"
+                kept = 11 if sparse else 0
+                assert (result.embedded, result.kept) == (len(live) - kept, kept)
+        progress = [r["embedded"] for r in logs if r["event"] == "reembed.progress"]
+        assert (calls, progress) == layout(name), (name, calls, progress)
+        generation = initial + int(not append) + int(outcome == "ok")
+        indexed = list(live) if outcome == "ok" else []
+        state = await inspect(first, live, indexed, generation)
+    with closing(open_db(str(path))) as reopened:
+        assert await inspect(reopened, live, indexed, generation) == state
+    return {
+        "calls": calls,
+        "progress": progress,
+        "state": state,
+        "outcome": outcome,
+        "indexed": len(indexed),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+    assert len(os.sched_getaffinity(0)) == 1
+    receipt = {}
+    for label in ("reset", "sparse", "append", "error", "cancel"):
+        with TemporaryDirectory() as folder:
+            receipt[label] = asyncio.run(exercise(Path(folder) / "memory.db", label))
+    print(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
