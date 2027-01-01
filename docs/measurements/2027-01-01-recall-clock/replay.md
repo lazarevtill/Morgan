@@ -42,10 +42,12 @@ sort and take one-based ranks 128, 244 and 254. Divide by one million for ms.
 Use trusted commits in two detached worktrees to avoid importing a different Morgan
 installation. The driver checks its package tree and file hashes and refuses disabled
 assertions. Preserve the measured commit and the fixture in a clone before cleanup
-or squashing. The commands write fresh files under a private directory printed below.
+or squashing. First inspect the squash option if the commits are absent.
 
 ```bash
+set -euo pipefail
 umask 077
+export ARCHIVE="$PWD/docs/measurements/2027-01-01-recall-clock"
 scratch=$(mktemp -d)
 printf '%s\n' "$scratch"
 runner=6efe2f0fb419435fc370b29ffd0dc6c84e792979
@@ -75,12 +77,18 @@ done
 ```
 
 If these commits were squashed, recreate the driver from the report checkout
-instead of the two worktree commands. Use the same package and source pins above.
+instead of the original setup down to the package check. Use the same package and source pins above.
 A rebuilt local commit gives a different `source.head`. If the fixture has changed
 in a later checkout, use the pinned [original file][fixture] and check its hash
 before use. It imports the scoped oracle from the driver checkout.
 
 ```bash
+set -euo pipefail
+umask 077
+export ARCHIVE="$PWD/docs/measurements/2027-01-01-recall-clock"
+scratch=$(mktemp -d)
+printf '%s\n' "$scratch"
+prior=8b867cdcc733e386f52f1ce27e914e1a5bf7dfc6
 report=$(git rev-parse HEAD)
 git worktree add --detach "$scratch/driver" 9226100f5596468749b3f58f12690eca59c704ae
 git -C "$scratch/driver" restore --source="$report" --staged --worktree \
@@ -92,7 +100,9 @@ mkdir "$fixture"
 if git cat-file -e "$report:tests/benchmarks/family_cost.py" 2>/dev/null; then
     git show "$report:tests/benchmarks/family_cost.py" > "$fixture/family_cost.py"
 else
-    git fetch --no-tags origin refs/pull/202/head
+    if ! git cat-file -e "$prior^{commit}" 2>/dev/null; then
+        git fetch --no-tags origin refs/pull/202/head
+    fi
     git show "$prior:tests/benchmarks/family_cost.py" > "$fixture/family_cost.py"
 fi
 cd "$scratch/driver"
@@ -140,7 +150,7 @@ for line in Path(sys.argv[1]).read_text().splitlines():
     first=record["cell"]["block"]
     assert first["answer_sha256"]==seen["answer_sha256"]["64_keyword"]
     peak=max(first["ns"])
-    print(record["arm"],first["ns"].index(peak),peak,record["overlap"])
+    print(record["arm"],first["ns"].index(peak) + 1,peak,record["overlap"])
 PY
 echo "$db/trace.jsonl"
 ```
