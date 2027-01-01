@@ -1,0 +1,115 @@
+"""Freeze the offline file list, passage labels and service admission before ranking."""
+
+import json
+import re
+import runpy
+import sys
+from hashlib import sha256
+from pathlib import Path
+
+from morgan_brain import team_handbook as h
+
+PIN = "fd4dc6c74202fecb24a11a4121566b2b0e2123f9"
+TREE = "555a7633692be9e68c03fa39eab28771e18f9626"
+LABEL = Path(__file__).with_name("label.py.txt")
+PATTERN = re.compile(r"keps/sig-(apps|scheduling|storage|cli)/([0-9]+)-[^/]+/README.md")
+
+
+def digest(raw):
+    return sha256(raw).hexdigest()
+
+
+def inventory(root):
+    if h._git(root, "rev-parse", PIN + "^{tree}").decode().strip() != TREE:
+        raise ValueError("Wrong source tree")
+    files = {}
+    for entry in h._git(root, "ls-tree", "-rz", PIN).split(b"\0"):
+        if entry.startswith((b"100644 blob ", b"100755 blob ")):
+            metadata, path = entry.decode().split("\t", 1)
+            files[path] = metadata.split()[2]
+    dev, held = [], []
+    for path in sorted(files, key=lambda p: digest(p.encode())):
+        if match := PATTERN.fullmatch(path):
+            target = held if match[1] in ("storage", "cli") else dev
+            target.append(
+                {
+                    "path": path,
+                    "id": int(match[2]),
+                    "readme": files[path],
+                    "yaml": files[path.removesuffix("README.md") + "kep.yaml"],
+                }
+            )
+    if (len(dev), len(held)) != (55, 87):
+        raise ValueError("Unexpected proposal inventory")
+    for key in ("readme", "id"):
+        seen = {row[key] for row in dev}
+        if len(seen) != len(dev):
+            raise ValueError("Duplicate proposal or body")
+        for row in held:
+            if row[key] in seen:
+                row["overlap"] = True
+            seen.add(row[key])
+    return dev, held
+
+
+def prepare(root):
+    label = runpy.run_path(str(LABEL))["label"]
+    root = root.resolve()
+    dev, held = inventory(root)
+    files = []
+    for row in dev:
+        path = row["path"]
+        if row["id"] == 3022:
+            row["status"] = "examined example"
+            continue
+        raw = h._git(root, "cat-file", "blob", row["readme"])
+        meta = h._git(root, "cat-file", "blob", row["yaml"])
+        row.update(size=len(raw), sha256=digest(raw), yaml_sha256=digest(meta))
+        numbers = re.findall(rb"^kep-number:[ \t]*([0-9]+)[ \t]*\r?$", meta, re.MULTILINE)
+        if len(numbers) != 1 or int(numbers[0]) != row["id"]:
+            row["status"] = "missing or inconsistent numeric declaration"
+            continue
+        source = h.HandbookSource(name="keps", checkout=str(root), commit=PIN, files=[path])
+        try:
+            text = h._git_markdown(root, PIN, path)
+            row["chunks"] = len(h._chunks(source, path, text))
+        except ValueError as exc:
+            if str(exc) not in {
+                "Handbook file exceeds the supported size or is empty",
+                "Handbook Markdown contains an overlong line",
+                "Handbook content requires a credential review",
+                "Handbook Markdown must be UTF-8",
+                "Only inline UTF-8 Markdown can be indexed",
+            }:
+                raise
+            row["status"] = str(exc)
+            continue
+        if text.encode() != raw:
+            raise ValueError("Source bytes changed")
+        row.update(status="indexed", label=label(text))
+        files.append(path)
+    book = h.HandbookSource(name="keps", checkout=str(root), commit=PIN, files=files)
+    chunks = h.load_handbooks([book])
+    if len(chunks) != sum(row.get("chunks", 0) for row in dev) or any(c.decision for c in chunks):
+        raise ValueError("Unexpected section count or declaration")
+    labels = sum("fragment" in row.get("label", {}) for row in dev)
+    manifest = {
+        "commit": PIN,
+        "tree": TREE,
+        "label_sha256": digest(LABEL.read_bytes()),
+        "chunks": len(chunks),
+        "indexed": len(files),
+        "labels": labels,
+        "files": dev,
+        "reserved": held,
+    }
+    return manifest, h.HandbookIndex(chunks, object())
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 2:
+        raise SystemExit("Use python -B prepare.py.txt PATH_TO_PINNED_CHECKOUT")
+    data, _ = prepare(Path(sys.argv[1]))
+    print(json.dumps(data, separators=(",", ":"), sort_keys=True))
+    if data["labels"] < 20:
+        raise SystemExit("Insufficient labels. Stop before scoring.")
