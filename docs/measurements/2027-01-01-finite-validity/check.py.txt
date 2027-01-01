@@ -1,0 +1,186 @@
+"""Exercise finite fact admission through a disposable on-disk keyword gate."""
+
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+from collections import Counter
+from contextlib import closing
+from datetime import UTC, datetime, timedelta, timezone
+from itertools import product
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.logging_setup import configure_logging
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import Memory, TemporalFact
+
+US = timedelta(microseconds=1)
+HISTORIES = ("new", "replace", "stale", "cancelled")
+TARGET = {"user_id": "owner", "project": "A"}
+
+
+def cases(confirm):
+    base = datetime(2026, 1, 10, 12, tzinfo=UTC)
+    if confirm:
+        base = datetime(2028, 2, 29, 23, 59, 59, 999997, UTC)
+    offsets = [0, 345, -210] if confirm else [0, 330, -420]
+    zones = [timezone(timedelta(minutes=v)) for v in offsets]
+    for history, i, delta in product(HISTORIES, range(3), (-1, 0, 1)):
+        start = (base + 5 * US).astimezone(zones[i])
+        end = (start + delta * US).astimezone(zones[(i + int(confirm)) % 3])
+        now = base.astimezone(zones[(i + 2 * int(confirm)) % 3])
+        yield history, now, start, end
+
+
+def fact(identity, scope=TARGET, **values):
+    return TemporalFact(
+        **scope, id=identity, subject="harbor", predicate="berth", object=identity,
+        author_id=scope["user_id"], source="user_stated", **values,
+    )
+
+
+async def seed(gate, history, now, start, ids, controls, confirm):
+    old, cancelled, source, new, *others = ids
+    earlier = now - timedelta(days=1)
+    unrelated = list(zip(others, controls, strict=True))
+    for identity, scope in unrelated[::-1] if confirm else unrelated:
+        await gate.upsert_fact(fact(identity, scope), now=earlier)
+    support = []
+    implicit = history in ("stale", "cancelled")
+    if history != "new":
+        await gate.store(Memory(
+            **TARGET, id=source, content="berth assignment", source="user_stated",
+            author_id="owner", created_at=earlier,
+        ))
+        support = [source]
+        predecessor = fact(old, support_event_ids=support)
+        await gate.upsert_fact(predecessor, now=start if implicit else earlier)
+    if history == "cancelled":
+        later = start + timedelta(hours=1)
+        await gate.upsert_fact(fact(cancelled, valid_from=later), now=start)
+        await gate.close_fact(cancelled, **TARGET, now=start)
+    return fact(new, valid_from=None if implicit else start, support_event_ids=support)
+
+
+async def observe(gate, start, ids, scopes):
+    observations = []
+    for scope in scopes:
+        reply = await gate.evidence(**scope, evidence_ids=ids, effective_at=start)
+        records = {r.id: r for r in reply.records}
+        assert reply.missing_ids == [i for i in ids if i not in records]
+        key = (scope["user_id"], scope["project"])
+        assert all((r.user_id, r.project) == key for r in reply.records)
+        active = []
+        for at in (start - US, start, start + US):
+            current = await gate.current_facts(**scope, effective_at=at)
+            active.append([f.id for f in current])
+        observations.append((records, active, gate.recorded_project(**scope) is not None))
+    return observations
+
+
+async def run(path, arm, case, history, now, start, end, confirm):
+    peer = dict(user_id="peer", project="B" if history == "new" else "A")
+    controls = [dict(TARGET, project="B"), peer]
+    scopes = [TARGET, *controls]
+    ids = [f"{case}-{i}" for i in range(6)]
+    old, cancelled, source, new, *others = ids
+
+    def open_gate(conn):
+        return MemoryGate(build_memory_module(conn, embedder=None, dim=4, clock=lambda: now))
+
+    with closing(open_db(path)) as conn:
+        gate = open_gate(conn)
+        incoming = await seed(gate, history, now, start, ids, controls, confirm)
+        incoming.valid_to = end
+        original = incoming.model_dump_json()
+        before = await observe(gate, start, ids, scopes)
+        prior, _, registered = before[0]
+        assert registered == (history != "new") and (old in prior) == registered
+        if registered:
+            assert prior[old].support_event_ids == [source] and prior[old].support_state == "current"
+        if history == "cancelled":
+            later = start + timedelta(hours=1)
+            assert prior[old].valid_to == later
+            assert prior[cancelled].valid_from == prior[cancelled].valid_to == later
+            assert prior[old].superseded_by == cancelled
+        image = conn.serialize()
+        refusal = None
+        try:
+            if arm == "caller" and end <= (incoming.valid_from or now):
+                raise ValueError("caller check")
+            assert await gate.upsert_fact(incoming, now=now) == new
+        except ValueError as exc:
+            refusal = type(exc).__name__
+        unchanged = conn.serialize() == image
+        assert not conn.in_transaction and incoming.model_dump_json() == original
+        after = await observe(gate, start, ids, scopes)
+    with closing(open_db(path)) as conn:
+        reopened = await observe(open_gate(conn), start, ids, scopes)
+    assert reopened == after and before[1:] == after[1:]
+    for identity, (records, active, _) in zip(others, after[1:], strict=True):
+        assert list(records) == [identity] and active == [[identity]] * 3
+    records, active, present = reopened[0]
+    counts = Counter(cases=1, caller_unchanged=1, scopes_unchanged=1, reopen_equal=1)
+    if end <= start:
+        counts.update(
+            invalid=1, refused=int(bool(refusal)), db_unchanged=int(unchanged),
+            evidence_unchanged=int(before == reopened), new_projects=int(present and not registered),
+            false_links=int(old in records and records[old].superseded_by == new),
+        )
+        if refusal:
+            counts[refusal] += 1
+            assert unchanged and before == reopened
+        else:
+            assert records[new].valid_from == start and records[new].valid_to == end
+    else:
+        assert not refusal and present
+        expected = [[old] if history == "replace" else [], [new], []]
+        assert active == expected
+        row = records[new]
+        assert (row.valid_from, row.valid_to, row.recorded_at) == (start, start + US, now)
+        assert row.last_confirmed == (now if incoming.valid_from else start)
+        assert row.support_event_ids == incoming.support_event_ids
+        assert row.support_state == ("current" if registered else "intrinsic")
+        assert row.author_id == incoming.author_id and row.source == incoming.source
+        retained = prior.copy()
+        if registered:
+            retained[old] = prior[old].model_copy(update={"valid_to": start, "superseded_by": new})
+        assert records == {**retained, new: row}
+        counts["valid_windows"] += 1
+    return counts, json.dumps(reopened, default=lambda r: r.model_dump(mode="json"), sort_keys=True)
+
+
+async def compare(confirm):
+    split = "confirm" if confirm else "dev"
+    report = {"split": split}
+    for arm in ("gate", "caller"):
+        by_history = {h: Counter() for h in HISTORIES}
+        digest = hashlib.sha256()
+        for i, args in enumerate(cases(confirm)):
+            with TemporaryDirectory() as tmp:
+                path = str(Path(tmp) / "case.db")
+                counts, state = await run(path, arm, f"{split}-{i}", *args, confirm)
+            by_history[args[0]].update(counts)
+            digest.update(state.encode() + b"\n")
+        total = Counter()
+        for group in by_history.values():
+            total.update(group)
+        assert total["cases"] == 36 and total["valid_windows"] == 12
+        report[arm] = dict(histories=by_history, total=total, state_sha256=digest.hexdigest(),
+                           passed=total["refused"] == total["invalid"] == 24)
+    print(json.dumps(report, sort_keys=True, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Enable assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--dev", action="store_true")
+    group.add_argument("--confirm", action="store_true")
+    configure_logging(logging.WARNING)
+    asyncio.run(compare(parser.parse_args().confirm))
