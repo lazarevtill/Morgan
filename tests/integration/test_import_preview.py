@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import Mock
 
+import pytest
+
+from morgan_brain.app import chatgpt_import
 from morgan_brain.app.chatgpt_import import (
     ARCHIVE_PROJECT,
     HOLDOUT_PROJECT,
@@ -122,13 +127,23 @@ def test_invalid_export_preview_is_sanitized_and_does_not_open_database(tmp_path
     assert not data.exists()
 
 
-def test_preview_enforces_file_bound_without_large_fixture(tmp_path, monkeypatch):
-    from morgan_brain.app import chatgpt_import
+def test_preview_bounds_each_request_and_continues_after_short_reads():
+    class ShortReads(BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= 64 * 1024
+            return super().read(min(size, 127))
 
+    archive = Mock(spec=Path)
+    archive.open.return_value = ShortReads(b"[" + b" " * 1022 + b"]")
+    assert chatgpt_import.preview_chatgpt(archive)["preview_only"]
+    archive.open.assert_called_once_with("rb")
+
+
+def test_preview_enforces_file_bound_without_large_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(chatgpt_import, "MAX_PREVIEW_BYTES", 4)
     archive = tmp_path / "fixture.json"
-    archive.write_text("[    ]", encoding="utf-8")
-    import pytest
-
+    archive.write_bytes(b"[  ]")
+    assert chatgpt_import.preview_chatgpt(archive)["preview_only"]
+    archive.write_bytes(b"[  ]\xff")  # Excess size must be refused before UTF-8 decoding.
     with pytest.raises(ValueError, match="preview size limit"):
         chatgpt_import.preview_chatgpt(archive)
