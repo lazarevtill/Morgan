@@ -33,6 +33,12 @@ both product revisions. In clean Linux checkouts with the same environment, run
 exit status 1 and compare stdout byte for byte with `late-diagnostic.json`.
 This is a deliberate failure record. Exit status alone does not identify its cause.
 
+A separate operator on CPU 8 reproduced the exact diagnostic and the Linux standalone
+receipt. That operator also ran the complete unmodified schedule on both revisions.
+The re-embedding revision stopped at the append. Main stopped earlier at second-batch
+reset because it lacks the expected second pass over the replacements. Only the
+isolated append comparison was identical.
+
 The staging connection had already verified the initial index. It repeated the error
 before and after reading exact evidence and opening the gate. The other writer, a new
 reader and a reader reopened after closing all three connections reported `ok`.
