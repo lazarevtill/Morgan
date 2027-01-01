@@ -1,0 +1,51 @@
+{
+  "clock": "2027-01-01T00:00:00+00:00",
+  "controls": [
+    "keyword",
+    "write"
+  ],
+  "dim": 16,
+  "driver_sha256_lf": "554c7b321cd262f3b5b5eb5d781adabb22b78f4cd93a0d1664148bba427cdc92",
+  "embedder": "FakeEmbedder",
+  "panels": {
+    "confirmation": {
+      "counts": [
+        0,
+        1,
+        2,
+        7
+      ],
+      "fixtures_sha256": "c346ac8df5b8168637aff3a9902cd816469d84c9fba5c380c6851596ee230789",
+      "seed": 81217
+    },
+    "dev": {
+      "counts": [
+        0,
+        1,
+        2,
+        5
+      ],
+      "fixtures_sha256": "44cc28641f86ec0d8a3fe01e657334132e72ec9fe1823dbe026bd5963d069eea",
+      "seed": 44291
+    }
+  },
+  "scopes": {
+    "empty": [
+      "reader",
+      "vacant"
+    ],
+    "other_owner": [
+      "peer",
+      "harbor"
+    ],
+    "selected": [
+      "reader",
+      "harbor"
+    ],
+    "sibling": [
+      "reader",
+      "ridge"
+    ]
+  },
+  "top_k": 8
+}

@@ -1,0 +1,115 @@
+{
+  "arm": "A",
+  "cases": [
+    {
+      "completed": true,
+      "denials": [
+        403,
+        401,
+        401,
+        401,
+        401
+      ],
+      "evidence_calls": 22,
+      "extra_boundary_active": [],
+      "failure_line": null,
+      "injected_read": null,
+      "observations": [
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        }
+      ],
+      "portable_successes": 4,
+      "server_starts": 2,
+      "writes": 3
+    },
+    {
+      "completed": false,
+      "denials": [],
+      "evidence_calls": 8,
+      "extra_boundary_active": [],
+      "failure_line": 94,
+      "injected_read": 2,
+      "observations": [
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 0,
+          "changed": [
+            "eligible_leaf_count",
+            "eligible_leaf_ids",
+            "revision_state"
+          ]
+        }
+      ],
+      "portable_successes": 2,
+      "server_starts": 1,
+      "writes": 3
+    },
+    {
+      "completed": false,
+      "denials": [
+        403,
+        401,
+        401,
+        401,
+        401
+      ],
+      "evidence_calls": 19,
+      "extra_boundary_active": [],
+      "failure_line": 135,
+      "injected_read": 5,
+      "observations": [
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 0,
+          "changed": [
+            "eligible_leaf_count",
+            "eligible_leaf_ids",
+            "revision_state"
+          ]
+        }
+      ],
+      "portable_successes": 3,
+      "server_starts": 2,
+      "writes": 3
+    }
+  ],
+  "head": "d046439ec52519357627ae08ec51989b933b0056",
+  "panel": "dev",
+  "schedules_sha256_lf": "620a44eb3bae56b2c4c3e3512936ded2c37f46a33a810adf9feb3b052ce6ef4d"
+}

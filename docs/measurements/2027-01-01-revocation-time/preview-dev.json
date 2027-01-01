@@ -1,0 +1,125 @@
+{
+  "arm": "P",
+  "cases": [
+    {
+      "completed": true,
+      "denials": [
+        403,
+        401,
+        401,
+        401,
+        401
+      ],
+      "evidence_calls": 18,
+      "extra_boundary_active": [],
+      "failure_line": null,
+      "injected_read": null,
+      "observations": [
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        }
+      ],
+      "portable_successes": 4,
+      "server_starts": 2,
+      "writes": 3
+    },
+    {
+      "completed": true,
+      "denials": [
+        403,
+        401,
+        401,
+        401,
+        401
+      ],
+      "evidence_calls": 18,
+      "extra_boundary_active": [],
+      "failure_line": null,
+      "injected_read": 2,
+      "observations": [
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        }
+      ],
+      "portable_successes": 4,
+      "server_starts": 2,
+      "writes": 3
+    },
+    {
+      "completed": true,
+      "denials": [
+        403,
+        401,
+        401,
+        401,
+        401
+      ],
+      "evidence_calls": 18,
+      "extra_boundary_active": [],
+      "failure_line": null,
+      "injected_read": 5,
+      "observations": [
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        }
+      ],
+      "portable_successes": 4,
+      "server_starts": 2,
+      "writes": 3
+    }
+  ],
+  "head": "744bee912e19a72bcdbc9f61db24a57245462ff4",
+  "panel": "dev",
+  "schedules_sha256_lf": "620a44eb3bae56b2c4c3e3512936ded2c37f46a33a810adf9feb3b052ce6ef4d"
+}

@@ -131,6 +131,15 @@ The two experiment directories include frozen protocols, cases, prompts, raw out
 and reproduction scripts. Their README files explain which model files and pinned runtime are
 required. Do not alter a frozen prompt or expected result to make a later implementation pass.
 
+## Chat during maintenance and retrieval controls
+
+For reviewers of interrupted turns, the [decision log](2027-01-01-turn-dispatch/wave.md)
+links the controls, limitations and [47-PR compatibility check](2027-01-01-turn-dispatch/combined.md).
+
+- [Chat dispatch and direct recall](2027-01-01-turn-dispatch/README.md)
+- [Revocation test during an earlier read](2027-01-01-revocation-time/README.md)
+- [Source-disjoint 2Wiki question screen](2027-01-01-pooled-questions/README.md)
+
 ## Standalone workflow receipts
 
 These JSON records accompany the linked decision documents. Preserve their observed results
