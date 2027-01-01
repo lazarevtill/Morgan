@@ -1,0 +1,71 @@
+"""Evaluate two nominal arms of the same build. See readiness.md."""
+
+import json
+import runpy
+import sys
+from hashlib import sha256
+from pathlib import Path
+from random import Random
+
+HERE = Path(__file__).resolve().parent
+PRIOR = HERE.parent / "2027-01-01-stage-cost"
+
+
+def first(cpu):
+    assert cpu in (4, 9)
+    rng = Random(37091)
+    for _ in range(4):
+        block = [0, 0, 0, 1, 1, 1]
+        rng.shuffle(block)
+        for bit in block:
+            yield bit ^ int(cpu == 9)
+
+
+def intervals():
+    rng = Random(50317)
+    return [[rng.randrange(24) for _ in range(24)] for _ in range(10000)]
+
+
+def check(cpu, path):
+    raw = path.read_bytes()
+    scorer = runpy.run_path(str(PRIOR / "score.py.txt"))
+    rows = [json.loads(line, object_pairs_hook=scorer["unique"]) for line in raw.splitlines()]
+    reference = json.loads((PRIOR / f"dev-{cpu}.jsonl").read_bytes().splitlines()[0])
+    assert len(rows) == 48
+    for r in rows:
+        assert r["mode"] == "run" and r["head"] == scorer["BASE"] and r["cpu"] == cpu
+        assert r["order"] == ["noop"] and r["panel"] == "dev" and r["driver"] == scorer["DRIVER"]
+        assert r["versions"] == reference["versions"] and 0 < r["rss_kib"] < 256 * 1024
+        cell = r["cells"]["noop"]
+        for k in ("input", "outcome"):
+            assert cell[k] == reference["cells"]["noop"][k]
+        assert all(0 < c <= t for c, t in zip(cell["core_ns"], cell["total_ns"], strict=True))
+
+    out = {"cpu": cpu, "input": sha256(raw).hexdigest(), "passed": True}
+    draws = intervals()
+    for key in ("total_ns", "core_ns"):
+        out[key] = {}
+        for i, name in enumerate(("wall", "cpu")):
+            a, b = (
+                [
+                    rows[2 * j + (bit ^ arm)]["cells"]["noop"][key][i]
+                    for j, bit in enumerate(first(cpu))
+                ]
+                for arm in (0, 1)
+            )
+            stats = scorer["compare"](a, b, draws)
+            for k, values in (("A", a), ("B", b)):
+                stats[k]["p95"] = sorted(values)[22]
+            out[key][name] = stats
+            lo, hi = stats["ci95"]
+            if key == "total_ns":
+                within = abs(stats["saving"]) <= 0.10 or abs(stats["delta_ns"]) <= 5_000_000
+                out["passed"] &= within and lo <= 0.10 and hi >= -0.10
+    return out
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Use assertions")
+    result = check(int(sys.argv[1]), Path(sys.argv[2]))
+    print(json.dumps(result, default=float, sort_keys=True, separators=(",", ":")))
