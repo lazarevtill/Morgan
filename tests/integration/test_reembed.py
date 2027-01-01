@@ -18,10 +18,12 @@ from morgan_brain.config import Settings
 from morgan_brain.memory import fingerprint
 from morgan_brain.memory import reembed as reembed_module
 from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.vectors import pack
 from morgan_brain.models import Memory, MemoryQuery
 from morgan_brain.providers.wire import EmbeddingSpaceMismatch
+from morgan_brain.surfaces.cli.commands import cmd_forget
 from morgan_brain.surfaces.cli.maintenance import cmd_reembed
-from tests.fakes import counting_model_server, model_server
+from tests.fakes import _unit_vector, counting_model_server, model_server
 
 
 def _settings(tmp_path: Path, url: str = "http://embed.invalid/v1", **kwargs: object) -> Settings:
@@ -169,6 +171,70 @@ async def test_memories_stored_and_forgotten_during_the_run_are_neither_lost_nor
             ctx.conn.close()
         stored = _vectors(settings)
         assert late[0] in stored and gone not in stored and len(stored) == 2
+
+
+def _after_staging(monkeypatch, *actions):
+    stage = reembed_module._stage_missing
+    pending = iter(actions)
+
+    async def interrupt(conn, embedder, dims):
+        await stage(conn, embedder, dims)
+        if action := next(pending, None):
+            assert not conn.in_transaction
+            await action()
+
+    monkeypatch.setattr(reembed_module, "_stage_missing", interrupt)
+
+
+@pytest.mark.parametrize("everything", [True, False])
+async def test_reimported_id_invalidates_staged_vectors_and_retained_ids(
+    tmp_path, monkeypatch, everything
+):
+    with model_server(embedding_dim=8) as url:
+        settings = _settings(tmp_path, url)
+        [ident] = await _store(settings, "old text")
+        none = _settings(tmp_path, url, embedding_backend="none")
+        replacement = Memory(id=ident, user_id=none.owner_user_id, project="p", content="new text")
+
+        async def replace():
+            await cmd_forget(argparse.Namespace(all_projects=False), none, "p")
+            writer = build_memory_context(none)
+            try:
+                await writer.gate.store(replacement)
+            finally:
+                writer.conn.close()
+
+        _after_staging(monkeypatch, replace)
+        result = await _reembed(settings, everything=everything)
+        assert _vectors(settings) == {ident: pack(_unit_vector(replacement.content, 8))}
+        assert (result["embedded"], result["kept"]) == (1, 0)
+
+
+async def test_backfill_refuses_a_concurrent_space_change(tmp_path, monkeypatch):
+    with model_server(embedding_dim=8) as url:
+        first = _settings(tmp_path, url)
+        second = _settings(tmp_path, url, embedding_model="second")
+        await _store(first, "same width")
+        _after_staging(monkeypatch, lambda: _reembed(second, everything=True))
+        with pytest.raises(RuntimeError, match=r"space changed.*retry"):
+            await _reembed(first)
+        assert (await _reembed(second))["kept"] == 1
+
+
+async def test_two_invalidations_require_an_explicit_retry(tmp_path, monkeypatch):
+    with model_server(embedding_dim=8) as url:
+        settings = _settings(tmp_path, url)
+        none = _settings(tmp_path, url, embedding_backend="none")
+        await _store(none, "still pending")
+
+        async def invalidate():
+            await cmd_forget(argparse.Namespace(all_projects=False), none, "empty")
+
+        _after_staging(monkeypatch, invalidate, invalidate)
+        with pytest.raises(RuntimeError, match=r"again.*retry"):
+            await _reembed(settings)
+        assert _vectors(settings) == {}
+        assert (await _reembed(settings))["embedded"] == 1
 
 
 async def test_a_memory_embedded_by_the_old_model_cannot_land_after_the_swap(tmp_path):
