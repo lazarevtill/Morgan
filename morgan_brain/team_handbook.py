@@ -483,27 +483,25 @@ class HandbookIndex:
             if not exact[i] and decision not in successors and decision not in named:
                 successors[decision] = self.log.newer(decision, today)
 
-        # A declaration outside the hits can make a name ambiguous, but cannot win.
-        requested = next(iter(named)) if len(named) == 1 else None
-        if requested is not None and any(
-            _names(query, d.id) for d in self._sections if d not in best
-        ):
-            requested = None
-
         # Choose openings before ordering: another matched branch may need its own
         # replacement ahead of a shared ancestor. A matching passage always wins.
+        id_counts = Counter(d.id.casefold() for d in self._sections) if named else Counter()
         for newer in successors.values():
             if newer and newer[0] not in best:
                 best[newer[0]] = self._opening(newer[0])
+            # Only names in this family compete, but IDs must be unambiguous in the space.
+            family_names = named.intersection(newer)
+            if len(family_names) == 1:
+                requested = family_names.pop()
+                if id_counts[requested.id.casefold()] == 1:
+                    newer.remove(requested)
+                    newer.insert(0, requested)
 
         ordered: dict[int, None] = {}
         for i in hits:
             decision = self.chunks[i].decision
             if decision is not None and not exact[i]:
-                reachable = successors.get(decision, ())
-                if requested is not None and requested in reachable:
-                    ordered.setdefault(best[requested])
-                for new in reachable:
+                for new in successors.get(decision, ()):
                     if new in best:
                         ordered.setdefault(best[new])
             ordered.setdefault(i)

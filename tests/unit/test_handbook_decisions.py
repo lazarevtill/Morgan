@@ -214,6 +214,9 @@ async def test_named_intermediate_keeps_its_matching_section_ahead_of_its_replac
     article = Chunk("g", "c", "e.md", "A", 1, 2, "other notes", adr("A", "2024-01-01"))
     unrelated = HandbookIndex((*chunks, article), _Same())
     assert paths(await unrelated.search("timeout retry in a", 8)) == ["c.md", "a.md", "e.md"]
+    combined = "a timeout retry in Beech"
+    hits = [paths(await unrelated.search(combined, limit)) for limit in (1, 8)]
+    assert hits == [["b.md"], ["b.md", "c.md", "a.md", "e.md"]]
 
 
 def test_a_past_question_gets_only_what_was_provably_in_force() -> None:
