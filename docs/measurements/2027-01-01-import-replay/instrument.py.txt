@@ -1,11 +1,15 @@
-from pathlib import Path
 from hashlib import sha256
+from pathlib import Path
 
 source = Path("cost.py").read_bytes()
-assert sha256(source).hexdigest() == 'd201bb01b01132daa6fdfffed004180cde20953fb68646021e47ab26448e3584'
+assert (
+    sha256(source).hexdigest() == "d201bb01b01132daa6fdfffed004180cde20953fb68646021e47ab26448e3584"
+)
 source = source.decode().replace('COUNTS = {"exact": 128, "resume": 32}', 'COUNTS = {"exact": 128}')
 source = source.replace("import asyncio\n", "import asyncio\nimport gc\n")
-source = source.replace("        rows = []", """
+source = source.replace(
+    "        rows = []",
+    """
         rows = []
         events = []
         i = -1
@@ -22,12 +26,16 @@ source = source.replace("        rows = []", """
                                info["collected"], info["uncollectable"]))
         gc.callbacks.append(callback)
         files.extend(files[1+WARMUP:] * 2)  # same 128 prebuilt exact cases twice again
-""")
-source = source.replace('        return {\n            "sha256":', '''        gc.callbacks.remove(callback)
+""",
+)
+source = source.replace(
+    '        return {\n            "sha256":',
+    """        gc.callbacks.remove(callback)
         assert gc.isenabled() and len(rows) == 384
         return {
             "thresholds":thresholds,"start_count":start_count,"end_count":gc.get_count(),
             "events_i_gen_cpu_ns_collected_uncollectable":events,
-            "sha256":''')
-assert 'gc.callbacks.remove' in source
-Path('observe.py').write_text(source)
+            "sha256":""",
+)
+assert "gc.callbacks.remove" in source
+Path("observe.py").write_text(source)
