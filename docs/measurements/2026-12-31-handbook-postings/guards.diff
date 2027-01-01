@@ -1,0 +1,40 @@
+diff --git a/morgan_brain/team_handbook.py b/morgan_brain/team_handbook.py
+index 31d8ff6aafd27cf98227f3ccb341faaca3cd8820..de0fdda0f5bda55bbcbd244dd7d3e09c7dbf962c 100644
+--- a/morgan_brain/team_handbook.py
++++ b/morgan_brain/team_handbook.py
+@@ -266,6 +266,8 @@ class _LexicalIndex:
+
+     def rank(self, query: str) -> tuple[list[int], list[int]]:
+         terms = sorted(set(_terms(query)) & self.idf.keys())
++        if not terms:
++            return [], [0] * len(self.documents)
+         scores = [
+             sum(
+                 self.idf[term] * (2.2 * count) / (count + norm)
+@@ -275,7 +277,11 @@ class _LexicalIndex:
+             for doc, norm in zip(self.documents, self.norm, strict=True)
+         ]
+         identifiers = set(IDENTIFIER.findall(query.casefold()))
+-        exact = [len(keys & identifiers) for keys in self.identifiers]
++        exact = (
++            [len(keys & identifiers) for keys in self.identifiers]
++            if identifiers
++            else [0] * len(self.documents)
++        )
+         return _ranks(scores, 0), exact
+
+
+diff --git a/tests/unit/test_team_handbook_eval.py b/tests/unit/test_team_handbook_eval.py
+index bed6912d22e0c003fb692195f586c1954917b8cc..0c96e501997b46a1e84f2dd4106b32145bbd1a70 100644
+--- a/tests/unit/test_team_handbook_eval.py
++++ b/tests/unit/test_team_handbook_eval.py
+@@ -8,7 +8,9 @@ def test_sparse_terms_preserve_ties_and_exact_identifier_counts() -> None:
+     texts = ("restart", "unrelated", "restart OPS-142", "restart", "OPS-1420")
+     index = _LexicalIndex(tuple(Chunk("guide", "test", "", "", 1, 1, text) for text in texts))
+     assert index.rank("restart missing RESTART ops-142") == ([2, 4, 0, 3], [0, 0, 1, 0, 0])
++    assert index.rank("restart") == ([0, 3, 2], [0, 0, 0, 0, 0])
+     assert index.rank("missing") == ([], [0, 0, 0, 0, 0])
++    assert index.rank("NEW-876") == ([], [0, 0, 0, 0, 0])
+
+
+ def test_scoring_keeps_unanswerable_separate_from_retrieval_quality() -> None:
