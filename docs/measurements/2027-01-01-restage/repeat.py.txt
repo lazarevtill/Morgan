@@ -1,0 +1,166 @@
+"""Post-design restage limits. Use the original fixtures without changing their schedules."""
+
+import asyncio
+import json
+import runpy
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+import structlog
+
+s = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("stage.py.txt"))))
+PLANS = {
+    "empty": ([3, 3], "ok"),
+    "twice": ([3, 2], "refused"),
+    "cancel": ([3, 2], "cancel"),
+    "drift": ([3, 2], "drift"),
+    "switch": ([3], "refused"),
+    "append": ([3, 1, 1], "ok"),
+}
+
+
+class Reverse(s.FakeEmbedder):
+    async def embed(self, text):
+        return [-x for x in await super().embed(text)]
+
+
+async def state(conn, live):
+    active = s.spaces.active(conn)
+    assert active.model == "fixed" and active.dims == s.DIM and not conn.in_transaction
+    model = s.FakeEmbedder(s.DIM)
+    reversed_space = active.fingerprint != s.fingerprint.pack(await model.embed_batch(s.CANARIES))
+    if reversed_space:
+        model = Reverse(s.DIM)
+        assert active.fingerprint == s.fingerprint.pack(await model.embed_batch(s.CANARIES))
+    assert conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == len(live)
+    assert conn.execute("SELECT COUNT(*) FROM vec_items").fetchone()[0] == len(live)
+    rows = conn.execute(
+        "SELECT m.id,m.project,v.embedding FROM vec_meta m "
+        "LEFT JOIN vec_items v ON v.rowid=m.rowid ORDER BY m.id"
+    ).fetchall()
+    assert [r[0] for r in rows] == sorted(m.id for m in live)
+    reader = s.gate(conn, enabled=False)
+    for event, row in zip(live, rows, strict=True):
+        source = await reader.get(event.id, user_id=s.USER)
+        assert source.content == event.content and source.project == row[1] == event.project
+        assert row[2] == s.vectors.pack(await model.embed(event.content))
+    return (
+        s.erasure.read_generation(conn),
+        reversed_space,
+        s.digest([(r[0], r[2].hex()) for r in rows]),
+    )
+
+
+async def case(name, path):
+    events = [
+        s.Memory(
+            id=f"event{i}", user_id=s.USER, project=f"p{i}", content=f"date {i}", created_at=s.NOW
+        )
+        for i in range(5)
+    ]
+    live = events[:3]
+    calls = []
+    docs = []
+    expected = []
+
+    async def rebuild(conn, model, reason):
+        s.backup(path, reason, len(live))
+        result = await s.reembed(conn, model, s.SETTINGS, everything=True, clock=s.clock)
+        assert (result.embedded, result.kept, result.space.model) == (len(live), 0, "fixed")
+
+    with closing(s.open_db(str(path))) as first, closing(s.open_db(str(path))) as second:
+        writer = s.gate(second, enabled=False)
+        await s.setup(first, writer, path, live, "all", 0)
+        initial = s.erasure.read_generation(first)
+        original = s.spaces.active(first)
+
+        class Meter(s.FakeEmbedder):
+            async def embed_batch(self, texts):
+                assert not first.in_transaction and len(calls) < 8
+                reply = await super().embed_batch(texts)
+                if texts == s.CANARIES:
+                    calls.append("F")
+                    if name == "drift" and len(docs) == 2:
+                        return [[-v for v in row] for row in reply]
+                    return reply
+                expected.append(
+                    [m.content for m in live]
+                    if not docs or name != "append"
+                    else [live[-1].content]
+                )
+                docs.append(texts)
+                calls.append(len(texts))
+                n = len(docs)
+                if name == "append" and n <= 2:
+                    live.append(events[n + 2])
+                    await s.capture(writer, [live[-1]])
+                elif name == "switch" and n == 1:
+                    await rebuild(second, Reverse(s.DIM), "switch")
+                    swapped = s.spaces.active(second)
+                    assert swapped.id == original.id and swapped.fingerprint != original.fingerprint
+                    assert (await state(second, live))[1]
+                elif n == 1 or (name == "twice" and n == 2):
+                    project = "empty" if name == "empty" else live[0].project
+                    version = writer.data_version()
+                    s.backup(path, "forget", len(live))
+                    await writer.forget(user_id=s.USER, project=project, unchanged_since=version)
+                    live[:] = [m for m in live if m.project != project]
+                elif n == 2 and name == "cancel":
+                    raise asyncio.CancelledError
+                return reply
+
+        outcome = "ok"
+        reason = None
+        try:
+            await rebuild(first, Meter(s.DIM), "first")
+        except asyncio.CancelledError:
+            outcome = "cancel"
+        except RuntimeError as exc:
+            reason = str(exc)
+            assert reason.strip()
+            outcome = "drift" if "different model" in reason and name == "drift" else "refused"
+        final = await state(first, live)
+    batches, want = PLANS[name]
+    issues = []
+    if outcome != want:
+        issues.append("outcome")
+    if docs != expected or list(map(len, docs)) != batches:
+        issues.append("documents")
+    if not (1 <= calls.count("F") <= 4 and calls[0] == "F"):
+        issues.append("fingerprints")
+    if name == "append" and calls != ["F", 3, 1, 1, "F"]:
+        issues.append("append")
+    delta = (0 if name == "append" else 2 if name == "twice" else 1) + int(want == "ok")
+    if final[:2] != (initial + delta, name == "switch"):
+        issues.append("commit")
+    with closing(s.open_db(str(path))) as conn:
+        assert await state(conn, live) == final
+        if want != "ok":
+            await rebuild(conn, s.FakeEmbedder(s.DIM), "retry")
+            retry = await state(conn, live)
+            assert retry[:2] == (final[0] + 1, False)
+    with closing(s.open_db(str(path))) as conn:
+        assert await state(conn, live) == (final if want == "ok" else retry)
+    return {
+        "case": name,
+        "calls": calls,
+        "requests": s.digest(docs),
+        "outcome": outcome,
+        "reason": reason,
+        "state": final,
+        "issues": issues,
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
+    reports = []
+    for plan in PLANS:
+        with TemporaryDirectory() as folder:
+            reports.append(asyncio.run(case(plan, Path(folder) / "test.db")))
+    print(json.dumps(reports, sort_keys=True, separators=(",", ":")))
+    raise SystemExit(int(any(report["issues"] for report in reports)))
