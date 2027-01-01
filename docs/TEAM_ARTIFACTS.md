@@ -59,12 +59,20 @@ by the writer; it is not independently authenticated. Existing revision links
 are for corrections, not derivation; use `revises` to append a correction to a
 record, not when producing a summary of it.
 
-Publishing a derived record needs the space's read **and** write grants. The
-server checks the exact delivery receipt before evaluating current direct source
-IDs for a new note, so replaying the same committed request works after a source
-is revised. The typed SDK marks the request explicitly; an older server that
-does not support it refuses it rather than accepting unvalidated data. The
-server also reserves the structured-envelope prefix on the ordinary note path.
+Publishing a derived record needs the space's read **and** write grants. Each
+JSON object in an artifact must have unique field names after escape decoding,
+including the nested handoff. The server validates the envelope before looking
+up its delivery receipt. An older record with repeated fields therefore fails
+even on exact replay. Authorized readers can still retrieve its original text
+through exact evidence, but typed inspection and bundle verification cannot
+use it to establish lineage.
+
+For a valid artifact the server checks the exact delivery receipt before
+evaluating current direct source IDs for a new note, so replaying the same
+committed request works after a source is revised. The typed SDK marks the
+request explicitly. Older servers that lack support for the marker refuse the
+request. The server also reserves the structured-envelope prefix on the
+ordinary note path.
 Direct references must be active and unconflicted when admitted. The server
 checks them before embedding and again in the write transaction, so a source
 corrected in between refuses the note. A source may still change after the note

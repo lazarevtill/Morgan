@@ -12,6 +12,36 @@ def test_original_text_round_trips_verbatim() -> None:
     assert TeamArtifact.decode(capture.encode()).text == original
 
 
+@pytest.mark.parametrize(
+    ("field", "extra"),
+    [
+        ('"source_ids":', '"source_ids":["old"],'),
+        ('"origin":', r'"\u006frigin":"claimed",'),
+        ('"status":', '"status":"proposed",'),
+        ('"owner":', r'"\u006fwner":"other",'),
+    ],
+)
+def test_artifact_rejects_repeated_decoded_names(field: str, extra: str) -> None:
+    note = TeamArtifact(
+        kind="handoff",
+        title="Review",
+        text="Review the date",
+        origin="claimed",
+        source_ids=["current"],
+        handoff=Handoff(owner="reader", status="proposed", acceptance=["Check"]),
+    ).encode()
+    with pytest.raises(ValueError, match=r"^Duplicate artifact field\.$"):
+        TeamArtifact.decode(note.replace(field, extra + field))
+
+
+def test_artifact_allows_distinct_escaped_fields_and_noncanonical_spacing() -> None:
+    note = TeamArtifact(kind="capture", title="Note", text="  Original  ", origin="human")
+    encoded = note.encode()
+    alternate = encoded.replace('"origin":', r'"or\u0069gin" :  ')
+    assert alternate != encoded
+    assert TeamArtifact.decode(alternate) == note
+
+
 def test_derived_requires_evidence_and_handoff_requires_details() -> None:
     with pytest.raises(ValidationError):
         TeamArtifact(kind="distill", title="Summary", text="Something", origin="agent")
