@@ -1,0 +1,180 @@
+"""Score a frozen KEP manifest offline. Zero ranks denote misses or client abstentions."""
+
+import asyncio
+import json
+import math
+import random
+import runpy
+import sys
+from hashlib import sha256
+from pathlib import Path
+from unittest import TestCase
+
+from morgan_brain.team_handbook import Chunk, HandbookIndex
+
+HERE = Path(__file__).parent
+CLIENTS = ("raw", "numeric", "raw_client", "numeric_client")
+
+
+def packed(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def target(index, file):
+    """Check the independent label even if its lines span multiple chunks."""
+    label = file["label"]
+    first, last = label["first"], label["last"]
+    parts, lines = [], []
+    for i, chunk in enumerate(index.chunks):
+        if chunk.path != file["path"] or chunk.last_line < first or chunk.first_line > last:
+            continue
+        parts.append(i)
+        lo = max(first, chunk.first_line) - chunk.first_line
+        lines.extend(chunk.text.split("\n")[lo : last - chunk.first_line + 1])
+    digest = sha256("\n".join(lines).encode()).hexdigest()
+    if not parts or len(lines) != last - first + 1 or digest != label["sha256"]:
+        raise ValueError("Gold paragraph differs from pinned chunks")
+    return parts[0] if len(parts) == 1 else None
+
+
+async def request(index, query, number, fragment, gold):
+    lexical, exact = index._lexical.rank(query)
+    order = index._rank(query, lexical, None, exact)
+    tier = max((exact[i] for i in order), default=0)
+    width = sum(exact[i] == tier for i in order)
+    if any(exact[i] != tier for i in order[:width]):
+        raise ValueError("Literal matches did not form a prefix")
+    rank = order.index(gold) + 1 if gold in order else 0
+    order_hash = sha256(packed(order)).hexdigest()
+    result = {"rank": rank, "tier": tier, "width": width, "order": order_hash}
+    for limit in (1, 20):
+        response = await index.search(query, limit=limit, seconds=0)
+        matches = [index.chunks[i].payload() for i in order[:limit]]
+        if response != {"matches": matches, "mode": "lexical_only"}:
+            raise ValueError("Handbook search differed from the lexical ranking")
+        payload = packed(response)
+        result[f"bytes{limit}"] = len(payload)
+        result[f"sha256_{limit}"] = sha256(payload).hexdigest()
+    result["chosen"] = 0
+    for pos, hit in enumerate(response["matches"], 1):
+        directory = hit["path"].split("/")[-2]
+        heading = hit["heading"].strip().casefold()
+        if int(directory.partition("-")[0]) == number and heading == fragment:
+            result["chosen"] = pos
+            break
+    return result
+
+
+async def score(index, file):
+    number, fragment = file["id"], file["label"]["fragment"]
+    gold = target(index, file)
+    row = {"id": number, "split": gold is None, "file_bytes": file["size"]}
+    hits = {"empty": 0, "direct": 1}
+    for key, prefix in (("raw", "KEP-"), ("numeric", "")):
+        query = f"{prefix}{number} #{fragment}"
+        row[key] = result = await request(index, query, number, fragment, gold)
+        rank = result["rank"]
+        hits[key] = int(rank == 1)
+        hits[key + "_client"] = int(0 < rank == result["chosen"])
+    rank, width = row["raw"]["rank"], row["raw"]["width"]
+    hits["top20"] = int(0 < rank <= 20)
+    hits["tier20"] = int(0 < rank <= min(20, width))
+    hits["tier_all"] = int(0 < rank <= width)
+    return row | {"hits": hits}
+
+
+def compare(rows):
+    """Re-select the strongest whole service strategy within each paired bootstrap sample."""
+    n = len(rows)
+    keys = rows[0]["hits"]
+    totals = {k: sum(r["hits"][k] for r in rows) for k in keys}
+    best = max(totals[k] for k in CLIENTS)
+    delta = totals["tier20"] - best
+    paired = [tuple(r["hits"]["tier20"] - r["hits"][k] for k in CLIENTS) for r in rows]
+    rng = random.Random(3022)  # noqa: S311 - reproducible proposal resampling
+    draws = []
+    for _ in range(10_000):
+        sample = rng.choices(paired, k=n)
+        draws.append(min(map(sum, zip(*sample, strict=True))))
+    draws.sort()
+    return {
+        "n": n,
+        "hits": totals,
+        "best": [k for k in CLIENTS if totals[k] == best],
+        "delta": delta / n,
+        "ci95": [draws[249] / n, draws[9749] / n],
+        "decision": "NEW_PROTOCOL" if 20 * delta >= n and draws[249] > 0 else "REJECT",
+    }
+
+
+async def replay(manifest, index):
+    files = [f for f in manifest["files"] if f["status"] == "indexed"]
+    targets = [f for f in files if "fragment" in f["label"]]
+    if index._vectors is not None or index._reranker is not None:
+        raise ValueError("An unprepared lexical index is required")
+    if not 20 <= len(targets) == len({f["id"] for f in targets}) or len(index.chunks) > 4096:
+        raise ValueError("Invalid proposal count or index size")
+    if {f["path"] for f in files} != {c.path for c in index.chunks} or any(
+        c.commit != manifest["commit"] or c.decision is not None for c in index.chunks
+    ):
+        raise ValueError("Unexpected snapshot")
+    rows = [await score(index, file) for file in targets]
+    ranks = [r["raw"]["rank"] for r in rows if r["hits"]["top20"]]
+    costs = {"empty": 0, "direct": sum(r["file_bytes"] for r in rows)}
+    for key in ("raw", "numeric"):
+        costs[key] = sum(r[key]["bytes1"] for r in rows)
+        costs[key + "_client"] = sum(r[key]["bytes20"] for r in rows)
+    return compare(rows) | {
+        "canonical_manifest_sha256": sha256(packed(manifest)).hexdigest(),
+        "chunks": len(index.chunks),
+        "indexed": len(files),
+        "unavailable": len(manifest["files"]) - len(files),
+        "unlabelled": len(files) - len(rows),
+        "split": sum(r["split"] for r in rows),
+        "bytes": costs,
+        "recall20": len(ranks) / len(rows),
+        "mrr20": sum(1 / r for r in ranks) / len(rows),
+        "ndcg20": sum(1 / math.log2(r + 1) for r in ranks) / len(rows),
+        "rows": rows,
+    }
+
+
+def check():
+    test = TestCase()
+    path = "keps/sig-group/7-demo/README.md"
+    body = "first\nsecond"
+    digest = sha256(body.encode()).hexdigest()
+    label = {"first": 2, "last": 3, "sha256": digest, "fragment": "goals"}
+    file = {"path": path, "id": 7, "size": 42, "label": label}
+    a = Chunk("s", "c", path, "", 1, 1, "KEP-7")
+    b = Chunk("s", "c", path, "Goals", 2, 3, body)
+    row = asyncio.run(score(HandbookIndex((a, b), None), file))
+    test.assertEqual((row["raw"]["rank"], row["raw"]["chosen"]), (2, 2))
+    test.assertEqual((row["hits"]["tier20"], row["hits"]["raw_client"]), (0, 1))
+    test.assertEqual(compare([row])["decision"], "REJECT")
+    plain = asyncio.run(score(HandbookIndex((b,), None), file))
+    test.assertEqual((plain["raw"]["tier"], plain["hits"]["tier20"]), (0, 1))
+    other = path.replace("7-demo", "8-demo")
+    crowd = tuple(Chunk("s", "c", other, "", i, i, "7 goals " * 3) for i in range(1, 21))
+    late = asyncio.run(score(HandbookIndex((*crowd, b), None), file))
+    test.assertEqual((late["raw"]["rank"], late["raw"]["chosen"]), (21, 0))
+    test.assertEqual((late["hits"]["tier20"], late["hits"]["tier_all"]), (0, 1))
+    possible = {"hits": dict.fromkeys(CLIENTS, 0) | {"tier20": 1}}
+    test.assertEqual(compare([possible] * 20)["decision"], "NEW_PROTOCOL")
+    split = tuple(Chunk("s", "c", path, "Goals", i, i, s) for i, s in enumerate(body.split(), 2))
+    miss = asyncio.run(score(HandbookIndex(split, None), file))
+    test.assertTrue(miss["split"])
+    test.assertEqual(sum(miss["hits"].values()), 1)
+    with test.assertRaises(ValueError):
+        target(HandbookIndex((a,), None), file)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--check"]:
+        check()
+    else:
+        prepare = runpy.run_path(str(HERE / "prepare.py.txt"))["prepare"]
+        manifest, index = prepare(Path(sys.argv[1]))
+        if manifest != json.loads((HERE / "manifest.json").read_bytes()):
+            raise ValueError("Frozen manifest mismatch")
+        print(packed(asyncio.run(replay(manifest, index))).decode())
