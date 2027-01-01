@@ -81,3 +81,64 @@ or examples from that benchmark.
 [changes]: https://github.com/nodejs/node/blob/v22.14.0/doc/changelogs/CHANGELOG_V22.md
 [revision]: ../../REVISION_CLIENT.md
 [tempo]: https://aclanthology.org/2026.emnlp-main.291/
+
+## Admission result
+
+Benchmark owners should **defer** this comparison. The [receipt](admission.json)
+contains 79 eligible queries from 53 connected groups. Neither panel met the
+30-group minimum or the ten-group minimum for prior evidence. Confirmation also
+lacked an unchanged example. Keep these panels unranked.
+
+| Panel | Groups | Groups with prior evidence | Changed queries | Unchanged | Earlier absent |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Development | 27 | 5 | 5 | 1 | 34 |
+| Confirmation | 26 | 8 | 8 | 0 | 31 |
+
+The three snapshots contained 137, 160 and 186 notices. Of 277 linked commit bullets,
+32 fell outside the date rule, two contained identifiers or links and two shared a
+title across PRs. Repetition accounted for 118 bullets. Another 38 supplied extra
+titles on the same PR. Five mapped to multiple notices and one lacked the next
+snapshot link. The 65 surviving absence cases dominate the set. PR links establish
+an association with a notice. They do not prove a particular commit changed its Type.
+
+## Reproduce the screen
+
+Independent engineers can use this Bash recipe in an empty scratch directory.
+Set `d` to the absolute path of this report's directory first. The [rules][rules]
+and [reader][parser] were committed before the count. The [local reader](admission.py.txt)
+only parses text. It accepts the equivalent unpunctuated heading in v14, trims trailing
+periods from Type names and uses only official Node repository links. Component
+labels use the DEP codes and the prefix `PR` followed by the decimal request number.
+
+The WSL2 run used Python 3.12.3 on one logical CPU of a Ryzen AI Max+ 395.
+The inputs totaled 4,763,571 bytes. The first local screen took 0.09 seconds and
+21,672 KiB peak RSS. File hashes in the receipt check for changes to the tags.
+
+```bash
+set -euo pipefail
+umask 077
+src=https://raw.githubusercontent.com/nodejs/node
+remaining=9000000
+fetch() {
+    local prefix="$1" path="$2" dest="$1/${2##*/}"
+    mkdir -p "$prefix"
+    test ! -e "$dest"
+    curl -q -fsS --max-time 25 --max-filesize "$remaining" "$src/$prefix/$path" -o "$dest"
+    remaining=$((remaining - $(wc -c < "$dest")))
+    test "$remaining" -gt 0
+}
+for tag in v14.0.0 v18.0.0 v22.14.0; do
+    fetch "$tag" LICENSE
+    grep -q 'The Node.js license applies to all parts' "$tag/LICENSE"
+    grep -q 'Permission is hereby granted, free of charge' "$tag/LICENSE"
+    fetch "$tag" doc/api/deprecations.md
+done
+for major in {14..22}; do
+    fetch v22.14.0 "doc/changelogs/CHANGELOG_V$major.md"
+done
+taskset -c 9 python -I -B "$d/admission.py.txt" "$PWD" > report.json
+cmp report.json "$d/admission.json"
+```
+
+[rules]: https://github.com/lazarevtill/Morgan/commit/0198fc1886bbb5e9d1153a9ef24c1d8dccd41d36
+[parser]: https://github.com/lazarevtill/Morgan/commit/3c1fdf2c0f7654476f3be873141cdcf9dc94572f
