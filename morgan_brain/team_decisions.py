@@ -128,7 +128,7 @@ class DecisionLog:
         found = [decision]
         for current in found:  # Grows while it is walked.
             found += [new for new in self.superseded_by(current, on) if new not in found]
-        return found[:0:-1]
+        return sorted(found[1:], key=lambda d: (d.adopted_on, self._order[d.id]), reverse=True)
 
     def withheld(self, decision: Decision, on: date) -> str | None:
         """Why the metadata does not prove *decision* in force on that date; ``None``: it does."""
