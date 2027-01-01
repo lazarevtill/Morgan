@@ -25,6 +25,7 @@ _ID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]
 _TEXT = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 PREFIX = "morgan-artifact-v1\n"
 _MAX_REPEATED_ROOT_BYTES = 3072
+_MAX_REPEATED_RECORD_BYTES = 3840
 
 
 class Handoff(BaseModel):
@@ -238,12 +239,23 @@ def _observation_digest(observation: dict[str, object]) -> str:
 
 
 def _portable_lineage(
-    client: TeamMemoryClient, space: str, memory_id: str, artifact: TeamArtifact, text: str
+    client: TeamMemoryClient,
+    space: str,
+    memory_id: str,
+    artifact: TeamArtifact,
+    note: dict[str, object],
 ) -> tuple[_Lineage, dict[str, object]]:
     # Include a short root in direct discovery so a closed graph needs only that
-    # portable snapshot. Bound the cost of repeating the root for deeper graphs.
+    # portable snapshot. Estimate the extra record including JSON escaping and
+    # revision metadata, leaving 256 bytes for portable response fields.
     initial = None
-    if artifact.source_ids and len(text.encode("utf-8")) <= _MAX_REPEATED_ROOT_BYTES:
+    text = note["text"]
+    if (
+        artifact.source_ids
+        and isinstance(text, str)
+        and len(text.encode("utf-8")) <= _MAX_REPEATED_ROOT_BYTES
+        and len(_observation_bytes(note)) <= _MAX_REPEATED_RECORD_BYTES
+    ):
         direct_ids = list(dict.fromkeys([memory_id, *artifact.source_ids]))
         initial = client.evidence(space, direct_ids, portable_namespace=True)
         direct = _records(initial)
@@ -269,7 +281,7 @@ def _resolve(
         raise ValueError("Artifact not available in this space.")
     artifact = TeamArtifact.decode(text)
     if portable:
-        lineage, evidence = _portable_lineage(client, space, memory_id, artifact, text)
+        lineage, evidence = _portable_lineage(client, space, memory_id, artifact, note)
     else:
         lineage = _lineage(client, space, memory_id, artifact)
         evidence = client.evidence(space, lineage.identities)

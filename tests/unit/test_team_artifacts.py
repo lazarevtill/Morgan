@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from hashlib import sha256
 from unittest.mock import Mock, call
 
@@ -7,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from morgan_brain.team_artifacts import Handoff, TeamArtifact, export_full_artifact_observation
-from morgan_brain.team_client import TeamMemoryClient
+from morgan_brain.team_client import TeamMemoryClient, TeamMemoryRequestError
 
 
 def test_original_text_round_trips_verbatim() -> None:
@@ -117,16 +118,13 @@ def _snapshot(**notes: str) -> dict:
     }
 
 
-@pytest.mark.parametrize("extra", [0, 1])
-def test_portable_direct_read_uses_encoded_root_byte_limit(extra: int) -> None:
-    padding = 3072 - len(_summary("a", text="é").encode()) + extra
-    root = _summary("a", text="é" + "x" * padding)
+def _check_portable_reads(first: dict, *, direct: bool) -> None:
     client = Mock(spec=TeamMemoryClient)
-    final = _snapshot(root=root, a="original")
+    final = _snapshot(root=first["records"][0]["text"], a="original")
     final["records"][0]["revision_state"] = "inactive"
-    replies = [_snapshot(root=root)]
+    replies = [first]
     calls = [call("space", ["root"])]
-    if extra:
+    if not direct:
         replies.append(_snapshot(a="original"))
         calls.append(call("space", ["a"]))
     client.evidence.side_effect = [*replies, final]
@@ -134,6 +132,52 @@ def test_portable_direct_read_uses_encoded_root_byte_limit(extra: int) -> None:
     assert bundle["current_at_export"] is False
     assert client.evidence.call_args_list == [
         *calls,
+        call("space", ["root", "a"], portable_namespace=True),
+    ]
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_portable_direct_read_uses_encoded_root_byte_limit(extra: int) -> None:
+    padding = 3072 - len(_summary("a", text="é").encode()) + extra
+    root = _summary("a", text="é" + "x" * padding)
+    _check_portable_reads(_snapshot(root=root), direct=not extra)
+
+
+@pytest.mark.parametrize("size", [3840, 3841])
+@pytest.mark.parametrize("metadata", [False, True])
+def test_direct_read_counts_escaping_and_revision_metadata(size: int, metadata: bool) -> None:
+    body = "é" if metadata else "é" + '"' * 650
+
+    def first_read(padding: int) -> tuple[dict, int]:
+        root = _summary("a", text=body + "x" * padding)
+        assert len(root.encode()) <= 3072
+        first = _snapshot(root=root)
+        note = first["records"][0]
+        if metadata:
+            note["eligible_leaf_ids"] = [f"{i:064x}" for i in range(24)]
+        encoded = json.dumps(note, ensure_ascii=False, separators=(",", ":")).encode()
+        return first, len(encoded)
+
+    _, base = first_read(0)
+    first, actual = first_read(size - base)
+    assert actual == size
+    _check_portable_reads(first, direct=size == 3840)
+
+
+def test_quote_heavy_root_still_requires_final_portable_authorization() -> None:
+    root = _summary("a", text='"' * 1300)
+    assert len(root.encode()) <= 3072
+    client = Mock(spec=TeamMemoryClient)
+    client.evidence.side_effect = [
+        _snapshot(root=root),
+        _snapshot(a="source"),
+        TeamMemoryRequestError("denied", status=403),
+    ]
+    with pytest.raises(TeamMemoryRequestError, match="denied"):
+        export_full_artifact_observation(client, "space", "root")
+    assert client.evidence.call_args_list == [
+        call("space", ["root"]),
+        call("space", ["a"]),
         call("space", ["root", "a"], portable_namespace=True),
     ]
 
