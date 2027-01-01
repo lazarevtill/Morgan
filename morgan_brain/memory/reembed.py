@@ -34,8 +34,12 @@ _BATCH = 16
 
 #: Every memory with no staged row: not embedded yet, or stored since the last look.
 _UNSTAGED = (
-    "SELECT id, content FROM memories WHERE id NOT IN (SELECT id FROM temp.staged_vectors) "
+    "SELECT rowid, id, content FROM memories WHERE id NOT IN (SELECT id FROM temp.staged_vectors) "
     "ORDER BY rowid LIMIT ?"
+)
+_AFTER = (
+    "SELECT rowid, id, content FROM memories WHERE rowid > ? AND "
+    "id NOT IN (SELECT id FROM temp.staged_vectors) ORDER BY rowid LIMIT ?"
 )
 
 
@@ -148,7 +152,21 @@ def _wrote(
 
 async def _stage_missing(conn: sqlite3.Connection, embedder: Embedder, dims: int) -> None:
     done = 0
-    while rows := conn.execute(_UNSTAGED, (_BATCH,)).fetchall():
+    after = 0
+    expected: tuple[int, int] | None = None
+    while True:
+        with read_transaction(conn):
+            # Forget can recycle rowids. Check other connections and allow only our TEMP inserts.
+            version = int(conn.execute("PRAGMA main.data_version").fetchone()[0])
+            rows = []
+            if expected == (version, conn.total_changes):
+                rows = conn.execute(_AFTER, (after, _BATCH)).fetchall()
+            if not rows:
+                rows = conn.execute(_UNSTAGED, (_BATCH,)).fetchall()
+            if not rows:
+                return
+            after = rows[-1]["rowid"]
+            expected = version, conn.total_changes + len(rows)
         try:
             answered = await _embed(embedder, [str(r["content"]) for r in rows], dims)
         except Exception as exc:

@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from morgan_brain.composition import build_memory_context, sqlite_path
 from morgan_brain.config import Settings
-from morgan_brain.memory import fingerprint
+from morgan_brain.memory import fingerprint, snapshot
 from morgan_brain.memory import reembed as reembed_module
+from morgan_brain.memory.embedder import FakeEmbedder
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.memory.store.vectors import pack
 from morgan_brain.models import Memory, MemoryQuery
@@ -323,3 +325,42 @@ async def test_a_recall_overtaken_by_a_reembed_never_searches_with_the_old_vecto
                     await ctx.gate.recall(query)
         finally:
             ctx.conn.close()
+
+
+@pytest.mark.parametrize("separate", [True, False])
+async def test_staging_seeks_between_batches_but_restarts_after_rowid_reuse(tmp_path, separate):
+    settings = _settings(tmp_path, embedding_backend="none")
+    before = [f"old {i}" for i in range(16)]
+    after = [f"new {i}" for i in range(17)]
+    await _store(settings, *before)
+    snapshot.take(
+        sqlite_path(settings.temporal_db_url),
+        into=Path(settings.snapshot_dir),
+        reason="forget",
+        clock=lambda: datetime.now(UTC),
+    )
+    ctx = build_memory_context(settings)
+    writer = build_memory_context(settings) if separate else ctx
+    owner = settings.owner_user_id
+    calls, statements = [], []
+
+    class Interrupted(FakeEmbedder):
+        async def embed_batch(self, texts):
+            assert not ctx.conn.in_transaction
+            calls.append(texts)
+            if len(calls) == 1:
+                await writer.gate.forget(user_id=owner, project="p")
+                for text in after:
+                    await writer.gate.store(Memory(user_id=owner, project="p", content=text))
+            return await super().embed_batch(texts)
+
+    try:
+        reembed_module._start_staging(ctx.conn, keep=False)
+        ctx.conn.set_trace_callback(statements.append)
+        await reembed_module._stage_missing(ctx.conn, Interrupted(8), 8)
+    finally:
+        if separate:
+            writer.conn.close()
+        ctx.conn.close()
+    assert calls == [before, after[:16], after[16:]]
+    assert any("rowid > 16" in sql for sql in statements)
