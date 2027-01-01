@@ -63,6 +63,11 @@ root in Bash. The block builds disposable worktrees, verifies both combined
 tree IDs, isolates every database and checks the recorded counts and hashes.
 It leaves the output folder for inspection. Set aside 100 MiB of scratch space.
 
+After the original comparison, the checker switched to explicit checks
+that remain active with Python optimization. The shell verifies the clean
+revision on both sides of each call. The receipt records both checker
+versions. No original counts, normalized hashes or product code changed.
+
 The supplemental fixture is archived verbatim. It uses the checkout name
 to select its expected result and writes to the supplied data directory.
 Use the isolated command below. Never give it an existing memory directory.
@@ -96,11 +101,27 @@ run() (
   cd "$work/$1"
   dir=$(mktemp -d "$work/data.XXXXXXXX")
   shift
+  head=$(git rev-parse --verify HEAD)
+  state=$(git status --porcelain)
+  test -z "$state"
+  if test "$1" = "$evidence/check.py"; then
+    set -- "$@" --revision "$head"
+  fi
   env -i PATH="$PATH" HOME="$dir" MORGAN_DATA_DIR="$dir" XDG_CONFIG_HOME="$dir" \
     TMPDIR="$dir" PYTHONPATH="$PWD" PYTHONHASHSEED=0 \
     timeout 60 taskset -c "$cpu" python -B "$@"
+  state=$(git status --porcelain)
+  test -z "$state"
+  test "$(git rev-parse --verify HEAD)" = "$head"
 )
 
+(
+  cd "$evidence"
+  sha256sum --check <<'HASHES'
+c6a291614c18953539d5d3ac5472b23737340900784d83f39a59a7f92b19077a  check.py
+fff0c4eed8f1d5678cf21da6cace69398d0bafa7b28bf64ee42ea795f8d85085  cf-offpanel.py.txt
+HASHES
+)
 for cpu in 4 9; do
   for split in dev held; do
     for arm in main fix; do
@@ -116,7 +137,7 @@ for arm in main fix; do
   run "cf-$arm" "$evidence/cf-offpanel.py.txt" > "$work/extra-$arm.json"
 done
 python -B - "$evidence" "$work" <<'PY'
-import hashlib, json, sys
+import json, sys
 from pathlib import Path
 src, work = map(Path, sys.argv[1:])
 receipt = json.loads((src / "receipts.json").read_bytes())
@@ -124,9 +145,6 @@ extra = receipt["supplement"]
 def check(ok):
     if not ok:
         raise SystemExit("Replay differs")
-for name, digest in [("check.py", receipt["check_sha256"]),
-                     ("cf-offpanel.py.txt", extra["sha256"])]:
-    check(hashlib.sha256((src / name).read_bytes()).hexdigest() == digest)
 for i, arm in enumerate(("main", "fix")):
     counts, digest = json.loads((work / f"extra-{arm}.json").read_bytes())
     check(digest == extra["normalized_sha256"])
