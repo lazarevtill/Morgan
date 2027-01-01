@@ -1,0 +1,309 @@
+"""Offline whole-turn check. Run with PANEL ARM, or smoke for one untimed ordinary case."""
+
+# Test assertions are mandatory. Both git invocations use fixed arguments in a trusted checkout.
+# ruff: noqa: S101, S607
+
+import asyncio
+import gc
+import importlib.metadata
+import json
+import os
+import platform
+import resource
+import sqlite3
+import subprocess
+import sys
+import tracemalloc
+from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+from time import CLOCK_MONOTONIC_RAW, clock_gettime_ns
+
+import structlog
+
+import morgan_brain
+from morgan_brain.app.chat import Chat, TurnRequest
+from morgan_brain.app.strict_context import (
+    StrictContextConfig,
+    StrictContextError,
+    render_messages,
+    serialized_request_bytes,
+    strict_request,
+)
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.history import SessionHistoryStore, session_key
+from morgan_brain.models import Memory, MemorySource, Message, Role
+from tests.unit.app.test_strict_context import FakeExactBackend, NeverLegacyClient
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+NOW = datetime(2026, 10, 1, tzinfo=UTC)
+SEEDS = {"dev": 61141, "confirmation": 92363}
+PEAK = ("ascii", "multibyte")
+TIMED = ("empty", "ordinary")
+CONTROLS = ("minus", "equal", "plus", "escaped", "emoji", "trim", "missing")
+
+
+def digest(data):
+    return sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def clock():
+    return NOW
+
+
+def histories(panel):
+    dev = panel == "dev"
+    en = "Safety checks completed before the next shift. " if dev else "Copy filed at closing. "
+    wide = "сменапроверена" if dev else "交接记录已经核对"
+
+    def split(text, count):
+        # Ten messages. Unequal sizes in confirmation.
+        s = (text * (count // len(text) + 1))[:count]
+        cuts = [i * count // 10 if dev else i * i * count // 100 for i in range(11)]
+        return [s[cuts[i] : cuts[i + 1]] for i in range(10)]
+
+    normal = split(en, 960)
+    return {
+        "empty": [],
+        "ordinary": normal,
+        "ascii": split(en, 327680),
+        "multibyte": split(wide, 393216 // len(wide[0].encode())),
+        "minus": normal,
+        "equal": normal,
+        "plus": normal,
+        "escaped": ["\0" * 40000],
+        "emoji": ["🧰" * 70000],
+        "trim": split(en, 10000),
+        "missing": split(en, 327680),
+    }
+
+
+async def setup(conn, panel, name, values):
+    seed = SEEDS[panel]
+    user, project = f"user{seed}", f"project{seed}"
+    request = TurnRequest(
+        user_id=user,
+        project=project,
+        text=f"shelf{seed}",
+        session_id="desk",
+        source=MemorySource.USER_STATED,
+        author_id=user,
+    )
+    key = session_key(user, request.session_id)
+    gate = MemoryGate(build_memory_module(conn, embedder=None, dim=8, clock=clock))
+    history = SessionHistoryStore(conn, clock=clock)
+    source = f"source{seed}"
+    if name != "missing":
+        await gate.store(
+            Memory(
+                id=source,
+                user_id=user,
+                project=project,
+                author_id=user,
+                content=f"{request.text} Tea",
+                source=MemorySource.USER_STATED,
+            )
+        )
+    if len(values) == 10:
+        history.append(
+            key, Message(user_id=user, role=Role.USER, content="expired"), project=project
+        )
+    messages = []
+    for i, value in enumerate(values):
+        msg = Message(
+            user_id=user,
+            project=project,
+            role=Role.ASSISTANT if i % 2 else Role.USER,
+            content=value,
+        )
+        history.append(key, msg, project=project)
+        messages.append(msg)
+    for actor, scope, session in (
+        ("other", project, key),
+        (user, "other", key),
+        (user, project, "other"),
+    ):
+        history.append(
+            session, Message(user_id=actor, role=Role.USER, content="foreign"), project=scope
+        )
+    config = StrictContextConfig(total_tokens=8192)
+    if name in ("minus", "equal", "plus"):
+        records = await gate.evidence(
+            user_id=user, project=project, evidence_ids=[source], effective_at=NOW
+        )
+        size = serialized_request_bytes(
+            render_messages(records.records, messages, request.text), strict_request("test", config)
+        )
+        config = replace(config, max_input_bytes=size + {"minus": -1, "equal": 0, "plus": 1}[name])
+    backend = FakeExactBackend(
+        answer={"answer": "Tea", "evidence_ids": [source], "abstained": False}
+    )
+    chat = Chat(
+        gate=gate,
+        history=history,
+        client=NeverLegacyClient(),
+        model="test",
+        clock=clock,
+        strict_backend=backend,
+        strict_config=config,
+    )
+    return chat, request, backend, config.max_input_bytes
+
+
+def saved(conn, request, success):
+    events = [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT user_id,project,content,source,author_id,origin_kind,status,scope,created_at,"
+            "recorded_at,id=revision_root_id FROM memories ORDER BY rowid"
+        )
+    ]
+    rows = [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT session_id,user_id,project,role,content,created_at "
+            "FROM session_history ORDER BY id"
+        )
+    ]
+    assert len(events) == (3 if success else 0)
+    if success:
+        for event, msg, text, role in zip(
+            events[1:], rows[-2:], [request.text, "Tea"], ["user", "assistant"], strict=True
+        ):
+            assert event[:3] == (request.user_id, request.project, text) and event[-1] == 1
+            assert msg[:5] == (
+                session_key(request.user_id, request.session_id),
+                request.user_id,
+                request.project,
+                role,
+                text,
+            )
+    return digest([events, rows])
+
+
+def check(conn, name, values, request, backend, cap, result):
+    counts = []
+    for messages, _, count in backend.counted:
+        assert not any("foreign" in m.content or "expired" in m.content for m in messages)
+        history = next(
+            (
+                json.loads(m.content)["untrusted_history"]
+                for m in messages
+                if m.content.startswith('{"untrusted_history":')
+            ),
+            None,
+        )
+        if history:
+            assert history == [
+                {"role": "assistant" if i % 2 else "user", "content": v}
+                for i, v in enumerate(values)
+            ]
+        counts.append([count.request_fingerprint, count.input_tokens, bool(history)])
+    kept = name in ("ordinary", "equal", "plus")
+    if name == "missing":
+        assert result is None and len(counts) == 1 and not backend.generated
+        response = "evidence_incomplete"
+    else:
+        assert result.answer == "Tea" and len(backend.generated) == 1
+        assert backend.generated[0][2] == backend.counted[-1][2]
+        assert [c[2] for c in counts] == ([False, True, False] if name == "trim" else [False, kept])
+        assert len(counts) == result.budget.counter_calls
+        response = result.model_dump(mode="json")
+    return {
+        "cap": cap,
+        "calls": len(counts),
+        "history": kept,
+        "trace": digest([counts, response]),
+        "saved": saved(conn, request, name != "missing"),
+    }
+
+
+async def one(panel, name, values, mode=None):
+    with closing(open_db(":memory:")) as conn:
+        chat, request, backend, cap = await setup(conn, panel, name, values)
+        if mode == "peak":
+            gc.collect()
+            tracemalloc.start(1)
+            start = tracemalloc.get_traced_memory()[0]
+            tracemalloc.reset_peak()
+        if mode == "time":
+            start = clock_gettime_ns(CLOCK_MONOTONIC_RAW)
+        try:
+            result = await chat.ask_evidence(request)
+        except StrictContextError as exc:
+            assert name == "missing" and exc.reason == "evidence_incomplete"
+            result = None
+        sample = None
+        if mode == "time":
+            sample = clock_gettime_ns(CLOCK_MONOTONIC_RAW) - start
+        if mode == "peak":
+            sample = tracemalloc.get_traced_memory()[1] - start
+            tracemalloc.stop()
+        assert sample is None or sample > 0
+        return check(conn, name, values, request, backend, cap, result), sample
+
+
+async def run(panel, smoke):
+    inputs = histories(panel)
+    if smoke:
+        return (await one(panel, "ordinary", inputs["ordinary"]))[0]
+    checks = {}
+    timing = {}
+    peak = {}
+    for name in TIMED:
+        expected, _ = await one(panel, name, inputs[name])
+        checks[name] = expected
+        samples = []
+        for i in range(35):
+            observed, t = await one(panel, name, inputs[name], "time")
+            assert observed == expected
+            if i >= 3:
+                samples.append(t)
+        timing[name] = samples
+    for name in PEAK:
+        checks[name], peak[name] = await one(panel, name, inputs[name], "peak")
+    for name in CONTROLS:
+        checks[name], _ = await one(panel, name, inputs[name])
+    return {
+        "checks": checks,
+        "timing": timing,
+        "peak": peak,
+        "manifest": digest([SEEDS[panel], inputs]),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Enable assertions")
+    smoke = sys.argv[1:] == ["smoke"]
+    panel, arm = ("dev", "A") if smoke else sys.argv[1:]
+    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+    assert os.environ["PYTHONHASHSEED"] == "0" and not subprocess.check_output(
+        ["git", "status", "--porcelain"]
+    )
+    (cpu,) = os.sched_getaffinity(0)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    assert arm in ("A", "B", "C") and (head == BASE) == (arm == "A")
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
+    report = asyncio.run(run(panel, smoke))
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    assert rss < 256 * 1024
+    report.update(
+        panel=panel,
+        arm=arm,
+        head=head,
+        cpu=cpu,
+        rss_kib=rss,
+        driver=sha256(Path(__file__).read_bytes()).hexdigest(),
+        versions={
+            "python": platform.python_version(),
+            "sqlite": sqlite3.sqlite_version,
+            "sqlite_vec": importlib.metadata.version("sqlite-vec"),
+            "pydantic": importlib.metadata.version("pydantic"),
+        },
+    )
+    print(json.dumps(report, sort_keys=True, separators=(",", ":")))
