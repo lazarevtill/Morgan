@@ -11,6 +11,8 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from structlog.testing import capture_logs
+
 import morgan_brain
 from morgan_brain.app.chat import Chat, TurnRequest
 from morgan_brain.app.strict_context import StrictContextConfig, StrictContextError
@@ -393,8 +395,10 @@ async def run(panel, arm):
     cases = []
     totals = Counter()
     for plan in spec["items"]:
-        with TemporaryDirectory() as directory:
+        with TemporaryDirectory() as directory, capture_logs() as logs:
             row = await case(Path(directory), panel, spec, plan, arm)
+        assert sum(entry.get("event") == "recall.done" for entry in logs) == 2
+        assert spec["question"] not in str(logs)
         totals.update(row["calls"])
         cases.append(row)
     targets = [r for r in cases if r["target"]]
