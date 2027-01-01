@@ -1,0 +1,238 @@
+"""Run with --dev or --held from the target checkout, optionally with --fixed."""
+
+import argparse
+import asyncio
+import json
+import os
+import platform
+import sqlite3
+import sys
+from collections import Counter
+from contextlib import ExitStack
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from importlib.metadata import version
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zoneinfo import ZoneInfo
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.episodic import EventIdentityConflict
+from morgan_brain.models import Memory
+
+NOW = datetime(2027, 1, 1, tzinfo=UTC)
+US = timedelta(microseconds=1)
+SCOPE = {"user_id": "owner", "project": "example"}
+
+
+def digest(obj):
+    return sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+
+
+def vectors(held):
+    if held:
+        zone = ZoneInfo("Australia/Lord_Howe")
+        dates = [
+            ("2023-04-02T01:45", "2023-04-01T14:45", "2023-04-01T15:15"),
+            ("2024-04-07T01:30", "2024-04-06T14:30", "2024-04-06T15:00"),
+        ]
+    else:
+        zone = ZoneInfo("America/New_York")
+        dates = [(d + "T01:30", d + "T05:30", d + "T06:30") for d in ("2024-11-03", "2025-11-02")]
+    for local, *pair in dates:
+        for fold, ref in enumerate(pair):
+            for us in (0, 1, 999999):
+                t = datetime.fromisoformat(local).replace(tzinfo=zone, fold=fold, microsecond=us)
+                utc = datetime.fromisoformat(ref).replace(tzinfo=UTC, microsecond=us)
+                assert t.astimezone(UTC) == utc
+                yield t, utc
+
+
+def forms(t, utc):
+    same = {
+        "fresh": t.replace(tzinfo=ZoneInfo.no_cache(t.tzinfo.key)),
+        "utc": utc,
+        "offset": datetime.fromisoformat(t.isoformat()),
+        "iso": t.isoformat(),
+    }
+    changed = {"opposite": t.replace(fold=1 - t.fold), "earlier": utc - US, "later": utc + US}
+    return same, changed
+
+
+def aliases(cases, wire, results):
+    for i, (t, utc) in enumerate(cases):
+        same, changed = forms(t, utc)
+        for label, v in (same | changed).items():
+            # Opposite fold in reverse order is already a separate vector.
+            pairs = [(t, v)] if label == "opposite" else [(t, v), (v, t)]
+            for j, (a, b) in enumerate(pairs):
+                try:
+                    item = Memory(
+                        **SCOPE,
+                        id="alias",
+                        content="test",
+                        created_at=wire(a),
+                        effective_at=wire(b),
+                    )
+                except ValueError as exc:
+                    errors = exc.errors()
+                    reason = "revision_effective_time: conflicting event time aliases"
+                    assert len(errors) == 1 and str(errors[0]["ctx"]["error"]) == reason
+                    accepted = False
+                else:
+                    accepted = True
+                    if label in same:
+                        assert item.created_at.astimezone(UTC) == utc
+                kind = "agree" if label in same else "disagree"
+                results.append((kind, f"{i}/{label}/{j}", accepted == (label in same)))
+
+
+class Counting(FakeEmbedder):
+    calls = 0
+
+    async def embed(self, text):
+        self.calls += 1
+        return await super().embed(text)
+
+
+def event(key, at, parents):
+    return Memory(
+        **SCOPE,
+        id=key,
+        content=f"Review Atlas item {key}",
+        source="user_stated",
+        author_id="owner",
+        effective_at=at,
+        revises_event_ids=parents,
+    )
+
+
+async def verify(gate, targets):
+    states = []
+    for item, utc in targets:
+        ids = [*item.revises_event_ids, item.id]
+        for active, at in enumerate((utc - US, utc)):
+            evidence = await gate.evidence(**SCOPE, evidence_ids=ids, effective_at=at)
+            assert not evidence.missing_ids and [m.id for m in evidence.records] == ids
+            r = evidence.records[-1]
+            assert r.created_at.isoformat() == item.created_at.isoformat()
+            assert r.created_at.astimezone(UTC) == utc and r.recorded_at == NOW
+            assert r.content == item.content and r.source == item.source and r.author_id == "owner"
+            assert r.revises_event_ids == item.revises_event_ids and r.revision_root_id == ids[0]
+            assert r.revision_state == ("active" if active else "inactive")
+            assert r.eligible_leaf_ids == (ids[-1:] if active else ids[:-1])
+            if len(ids) == 2:
+                assert evidence.records[0].revision_state == ("inactive" if active else "active")
+            states.extend(m.model_dump(mode="json") for m in evidence.records)
+    return digest(states)
+
+
+async def fixture(path, cases, wire, days, reopen, results):
+    now = NOW
+    embed = Counting(4)
+    targets = []
+    with ExitStack() as stack:
+
+        def bind():
+            db = open_db(str(path))
+            stack.callback(db.close)
+            return db, MemoryGate(build_memory_module(db, embedder=embed, dim=4, clock=lambda: now))
+
+        conn, gate = bind()
+        for i, (t, utc) in enumerate(cases):
+            p = event(f"parent{i}", wire(utc - timedelta(days=1)), [])
+            assert await gate.store(p) == p.id
+            for key, parents in ((f"root{i}", []), (f"child{i}", [p.id])):
+                item = event(key, wire(t), parents)
+                assert (
+                    item.created_at.isoformat() == t.isoformat() and await gate.store(item) == key
+                )
+                targets.append((item, utc))
+        assert embed.calls == 36
+        state = await verify(gate, targets)
+        now += timedelta(days=days)
+        if reopen:
+            conn.close()
+            conn, gate = bind()
+        changes = conn.total_changes
+        before = conn.serialize()
+        for j, (item, utc) in enumerate(targets):
+            same, changed = forms(cases[j // 2][0], utc)
+            for label, v in ({"original": None} | same | changed).items():
+                retry = item if v is None else event(item.id, wire(v), item.revises_event_ids)
+                try:
+                    returned = await gate.store(retry)
+                except EventIdentityConflict as exc:
+                    assert exc.fields == ("created_at",)
+                    accepted = False
+                else:
+                    assert returned == item.id
+                    accepted = True
+                assert (
+                    embed.calls == 36 and changes == conn.total_changes and not conn.in_transaction
+                )
+                kind = "changed" if label in changed else "exact"
+                key = f"{days}/{int(reopen)}/{item.id}/{label}"
+                results.append((kind, key, accepted == (label not in changed)))
+        assert before == conn.serialize() and state == await verify(gate, targets)
+        return state
+
+
+def preflight():
+    assert platform.python_version() == "3.12.3" and sqlite3.sqlite_version == "3.45.1"
+    assert version("pydantic") == "2.14.4" and version("sqlite-vec") == "0.1.9"
+    assert Path("/usr/share/zoneinfo/tzdata.zi").read_text().splitlines()[0] == "# version 2026f"
+    assert os.environ["PYTHONHASHSEED"] == "0" and len(os.sched_getaffinity(0)) == 1
+    for name, m in list(sys.modules.items()):
+        if name.split(".")[0] == "morgan_brain" and getattr(m, "__file__", None):
+            assert Path(m.__file__).resolve().is_relative_to(Path.cwd() / "morgan_brain")
+    return sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+async def run(args):
+    script = preflight()
+
+    def wire(v):
+        return v.isoformat() if args.fixed and isinstance(v, datetime) else v
+
+    cases = list(vectors(args.held))
+    assert len({utc for _, utc in cases}) == 12
+    results = []
+    aliases(cases, wire, results)
+    states = set()
+    for days in (0, 7):
+        for reopen in (False, True):
+            with TemporaryDirectory() as tmp:
+                states.add(
+                    await fixture(Path(tmp) / "synthetic.db", cases, wire, days, reopen, results)
+                )
+    assert len(states) == 1
+    totals = Counter(k for k, _, _ in results)
+    assert totals == {"agree": 96, "disagree": 60, "exact": 480, "changed": 288}
+    mismatches = [f"{k}/{label}" for k, label, ok in results if not ok]
+    return {
+        "panel": "held" if args.held else "dev",
+        "fixed": args.fixed,
+        "vectors": [(t.isoformat(), t.fold, u.isoformat()) for t, u in cases],
+        "totals": totals,
+        "matched": {k: sum(ok for g, _, ok in results if g == k) for k in totals},
+        "mismatches": mismatches,
+        "passed": not mismatches,
+        "checks_sha256": digest(results),
+        "evidence_sha256": states.pop(),
+        "script_sha256": script,
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    panel = parser.add_mutually_exclusive_group(required=True)
+    panel.add_argument("--dev", action="store_true")
+    panel.add_argument("--held", action="store_true")
+    parser.add_argument("--fixed", action="store_true")
+    print(json.dumps(asyncio.run(run(parser.parse_args())), sort_keys=True, separators=(",", ":")))
