@@ -1,0 +1,49 @@
+"""Conditional development uncertainty with fixed cutoffs, for the failed screen only."""
+
+import json
+import random
+import sys
+from collections import Counter
+from pathlib import Path
+
+from tests.benchmarks.quac import collect
+from tests.benchmarks.quac_inputs import partition
+from tests.benchmarks.quac_metrics import keep
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+manifest, groups = partition(Path(sys.argv[1]))
+frozen = json.loads(Path(sys.argv[2]).read_bytes())
+assert not frozen["decision"]["proceed"]
+rows, _, _, digest = collect(groups["dev"])
+assert frozen["observations"] == digest
+components = [key for key, p in groups["dev"] for _ in p["qas"]]
+keys = sorted(set(components))
+assert len(keys) == manifest["dev"]["components"]
+cells = [("context/morgan", "idf")]
+for engine in ("context/morgan", "context/sqlite"):
+    cells.extend((engine, m) for m in ("none", "turn", "raw", "coverage"))
+columns = []
+for engine, method in cells:
+    ref = frozen["arms"][engine][method]
+    positive, negative = Counter(), Counter()
+    for key, r in zip(components, rows[engine], strict=True):
+        use = keep(r, method, ref["threshold"])
+        positive[key] += use and r.hit2
+        negative[key] += r.negative and not use
+    assert positive.total() == ref["hits2"] and negative.total() == ref["correct_abstentions"]
+    columns.extend([positive, negative])
+pos = Counter(key for key, r in zip(components, rows["empty"], strict=True) if not r.negative)
+neg = Counter(components) - pos
+vectors = [[col[key] for col in (pos, neg, *columns)] for key in keys]
+rng = random.Random(301)
+draws = []
+for _ in range(10000):
+    batch = rng.choices(vectors, k=len(keys))
+    p, n, *counts = (sum(col) for col in zip(*batch, strict=True))
+    assert p and n
+    points = [a * n + b * p for a, b in zip(counts[::2], counts[1::2], strict=True)]
+    draws.append((points[0] - max(points[1:])) / (2 * p * n))
+draws.sort()
+print(json.dumps({"clusters": len(keys), "draws": len(draws), "seed": 301,
+                  "conditional_95": [draws[249], draws[9749]]}, sort_keys=True))
