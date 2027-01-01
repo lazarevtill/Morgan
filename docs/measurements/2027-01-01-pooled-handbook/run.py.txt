@@ -1,0 +1,114 @@
+"""Offline Doc2Dial retrieval. Only aggregates and hashes leave the process."""
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import platform
+import runpy
+import sqlite3
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+from time import perf_counter_ns
+
+import numpy as np
+import onnxruntime as ort
+import psutil
+import structlog
+import tokenizers
+
+import morgan_brain
+
+HERE = Path(__file__).resolve().parent
+ADAPTER = "9da70a52eb46e7c2e366692a1cf71a7e63eca210a0cce999b2f49fec5a5b9a08"
+SOURCES = ("inputs.py.txt", "admission.json", "rank.py.txt", "evaluate.py.txt", "run.py.txt")
+PROCESS = psutil.Process()
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def check_budget(start):
+    assert PROCESS.memory_info().peak_wset < 768 * 1024**2
+    assert perf_counter_ns() - start < 900 * 10**9
+
+
+def run(panel, source, formatter, adapter, directory):
+    start = perf_counter_ns()
+    (cpu,) = PROCESS.cpu_affinity()
+    assert os.environ["PYTHONHASHSEED"] == "0"
+    assert not git("status", "--porcelain")
+    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+    assert git("rev-parse", "HEAD:morgan_brain") == "5748509d27dc91e2bedda633afb2a0568148e0f2"
+    assert adapter.stat().st_size == 5181 and digest(adapter) == ADAPTER
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+    reader = runpy.run_path(str(HERE / "inputs.py.txt"))
+    judge = runpy.run_path(str(HERE / "evaluate.py.txt"))["evaluate"]
+    rank = runpy.run_path(str(HERE / "rank.py.txt"))
+    api = runpy.run_path(str(adapter))
+    screen, chunks, queries, labels = reader["load"](source, formatter, panel)
+    assert screen["eligible"] and screen == json.loads((HERE / "admission.json").read_bytes())
+    assert len(queries) == len(labels) == screen["panels"][panel]["counts"]["replies"]
+    counts = Counter()
+    timers = defaultdict(list)
+    encode, tokens = api["model"](directory, counts, timers)
+    check_budget(start)
+
+    cheap = asyncio.run(rank["lexical"](chunks, iter(queries), timers))
+    assert len(cheap) == len(queries)
+    screen_times = defaultdict(list)
+    first = judge(chunks, labels, cheap, tokens, screen_times)
+    check_budget(start)
+    if first["ceiling_allows_dense"]:
+        more = asyncio.run(rank["semantic"](chunks, iter(queries), encode, timers))
+        assert counts["body"] == len(chunks) and counts["query"] == 2 * len(queries)
+        full = []
+        for x, y in zip(cheap, more, strict=True):
+            assert len(x) == 11 and len(y) == 6 and x.keys().isdisjoint(y)
+            full.append(x | y)
+        scores = judge(chunks, labels, full, tokens, timers)
+    else:
+        assert not counts and not first["passed"]
+        scores = first
+        timers.update(screen_times)
+
+    for key, samples in timers.items():
+        if key.startswith(("pack_", "search_")):
+            assert len(samples) == len(queries)
+    check_budget(start)
+    return {
+        "panel": panel,
+        "revision": git("rev-parse", "HEAD"),
+        "hashes": {s: digest(HERE / s) for s in SOURCES} | {"adapter": ADAPTER},
+        "environment": [
+            platform.python_version(),
+            sqlite3.sqlite_version,
+            np.__version__,
+            ort.__version__,
+            tokenizers.__version__,
+            psutil.__version__,
+        ],
+        "counts": counts,
+        "scores": scores,
+        "cpu": cpu,
+        "peak_bytes": PROCESS.memory_info().peak_wset,
+        "elapsed_ns": perf_counter_ns() - start,
+        "timing_ns": {k: api["summary"](v) for k, v in timers.items()},
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 6 or sys.argv[1] not in ("dev", "confirm"):
+        raise SystemExit("Use assertions and pass PANEL ZIP FORMATTER ADAPTER MODEL_DIR")
+    result = run(sys.argv[1], *map(Path, sys.argv[2:]))
+    sys.stdout.buffer.write(
+        json.dumps(result, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    )
