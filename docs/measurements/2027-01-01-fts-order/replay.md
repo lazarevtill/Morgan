@@ -66,6 +66,30 @@ Expect `proceed: true` for each screen and `reject` for each trial.
 A zero exit status means the saved scores reproduced. The printed failed
 requirements explain why the second sort key was rejected.
 
+## Reproduce the first error discrepancy
+
+Storage maintainers can separately rerun the [correlation screen](correlation.md)
+after the preparation block and before the timing work. Use the development
+dependencies and SQLite 3.45.1. Start from the report checkout. The script builds
+only in-memory databases. It stops at the first difference.
+
+```bash
+cp "$study/corpus.json" "$work/"
+git worktree add --detach "$work/case" d046439ec52519357627ae08ec51989b933b0056
+(
+  cd "$work/case"
+  export PYTHONPATH=$PWD
+  python -B "$work/correlation.py" --manifest | cmp "$work/corpus.json" -
+  timeout 240 taskset -c 4 python -B "$work/correlation.py" > "$work/correlation.json"
+  cmp "$study/correlation.json" "$work/correlation.json"
+)
+git worktree remove "$work/case"
+```
+
+Both the first run and an independent run on CPU 9 returned `reject` after
+271 comparisons. The receipt records the attempted case, returned values,
+driver hashes and the digest of the full trace.
+
 ## Generate new receipts
 
 Benchmark engineers need a clean environment with Morgan's [development
