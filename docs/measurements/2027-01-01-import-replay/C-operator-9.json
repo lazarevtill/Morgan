@@ -1,0 +1,71 @@
+{
+  "study_revision": "3898e2c4488d3c1cc2d2257b2a5810d6608f60ba",
+  "kernel": "6.18.58.1-microsoft-standard-WSL2",
+  "machine": "x86_64",
+  "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+  "logical_cpu": [
+    9
+  ],
+  "python": "3.12.3",
+  "heads": {
+    "A": "d046439ec52519357627ae08ec51989b933b0056",
+    "B": "51e7a18c3faa2cd3353ff16b5a2b55b254cb8a53"
+  },
+  "receipts": {
+    "cost": {
+      "receipt_sha256": "a02654459eab5cdcac4aae62bd5523c11cdbc0b6eac04d249b9a455a2ae7c1a4",
+      "scorer_matched": true,
+      "driver_sha256": "d201bb01b01132daa6fdfffed004180cde20953fb68646021e47ab26448e3584"
+    },
+    "long": {
+      "receipt_sha256": "45bfc53ec827d5de00c3f2df27ffbb10b8c7cbf97016c029f903593b715c44b3",
+      "scorer_matched": true,
+      "driver_sha256": "f5b441debc85e31473fa30ce896287d3a62d0b8f81dc9e9f812de6116f92f63b"
+    }
+  },
+  "conditions": "Linux guest, CPU affinity without exclusive reservation. Sequential measurements. No GC manipulation or worker replacement.",
+  "shell_per_session": [
+    "taskset -c 9 bash -se",
+    "umask 077",
+    "set -C",
+    "root=/var/tmp/morgan-f2d8/ir-repeat",
+    "cd \"$root\"",
+    "export HOME=\"$root/home\" TMPDIR=\"$root/home\" XDG_CONFIG_HOME=\"$root/home\" MORGAN_DATA_DIR=\"$root/home\" PYTHONNOUSERSITE=1 PYTHONHASHSEED=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1",
+    "source /var/tmp/morgan-f2d8-env/bin/activate",
+    "unset PYTHONPATH",
+    "head=51e7a18c3faa2cd3353ff16b5a2b55b254cb8a53"
+  ],
+  "attempts": [
+    {
+      "session": 1,
+      "setup": "ulimit -v 524288",
+      "command": "time timeout 900s python -B tools/cost.py run \"$root/main\" \"$root/candidate\" \"$head\" 9 > C-cost-9.json",
+      "exit": 0,
+      "wall_seconds": 18.525,
+      "rss_kib": null,
+      "note": "One completed run. 512 MiB virtual address cap, no separate RSS measurement."
+    },
+    {
+      "session": 1,
+      "command": "time timeout 900s python -B tools/long.py run \"$root/main\" \"$root/candidate\" \"$head\" 9 > C-long-9.json",
+      "exit": 1,
+      "wall_seconds": 1.834,
+      "rss_kib": null,
+      "stdout_bytes": 0,
+      "note": "Same virtual cap. Candidate failed in asyncio.to_thread at chatgpt_import.py:508 with RuntimeError: can't start new thread, then executor shutdown raised the same error. No blocks or score emitted. Cause unverified, virtual address limit includes unused reservations. Retained zero bytes as C-long-9.aborted-empty."
+    },
+    {
+      "session": 2,
+      "setup": "No address-space cap. GNU time measured RSS.",
+      "command": "/usr/bin/time -v -o C-long-9.time.txt timeout 900s python -B tools/long.py run \"$root/main\" \"$root/candidate\" \"$head\" 9 > C-long-9.json 2> C-long-9.stderr",
+      "exit": 0,
+      "wall_seconds": 10.1,
+      "max_process_rss_kib": 53100,
+      "note": "One complete fresh eight-pair long run. No abnormally terminated timing contributes to its score."
+    }
+  ],
+  "score_commands": [
+    "python -B tools/cost.py score C-cost-9.json",
+    "python -B tools/long.py score C-long-9.json"
+  ]
+}

@@ -1,0 +1,105 @@
+"""Recompute every score from the original development receipt using Python 3.12."""
+
+import json
+import random
+import sys
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+
+if not __debug__:
+    raise SystemExit("Run with assertions enabled")
+file = Path(sys.argv[1])
+data = file.read_bytes()
+assert (
+    sha256(data).hexdigest() == "05b9cc7af9a466d2bcff533576e9843cbd8819765d90087747814db45fd9073e"
+)
+receipt = json.loads(data)
+raw = receipt["raw"]
+manifest = raw["manifest"]
+assert (raw["cpu"], raw["python"], raw["sqlite"]) == (4, "3.12.3", "3.45.1")
+assert manifest["base"] == "d046439ec52519357627ae08ec51989b933b0056"
+for name, digest in manifest["sha256"].items():
+    assert sha256((file.parent / name).read_bytes()).hexdigest() == digest
+work = manifest["workload"]
+assert (work["seed"], work["events"], work["warmups"]) == (37057, 512, 8)
+order = ["APS", "SPA", "PSA", "ASP", "SAP", "PAS", "APS", "SPA"]
+assert order == manifest["order"]
+assert [r["arm"] for r in raw["runs"]] == list("".join(order))
+spec = {"fresh": (64, 2, 10), "turn": (64, 4, 25), "correction": (16, 2, 8), "replay": (64, 1, 2)}
+cells = {f"{m}/{k}": v for m in ("keyword", "fake16") for k, v in spec.items()}
+assert raw["outcomes"].keys() == cells.keys()
+for r in raw["runs"]:
+    assert r["cells"].keys() == cells.keys()
+    for key, source in (("initial", "seeded"), ("outputs", "outcomes")):
+        assert r[key] == sha256(json.dumps(raw[source], sort_keys=True).encode()).hexdigest()
+for arm, check in zip("APS", raw["checks"], strict=True):
+    assert arm == check["arm"] and check["initial"] == raw["seeded"]
+    assert check["outputs"] == raw["checks"][0]["outputs"]
+    for key, (size, n, ticks) in cells.items():
+        assert check["outputs"][key]["clock_calls"] == ticks
+        assert work["counts"][key.split("/")[1]] == size
+        ops = [n, n if arm != "S" else 0, n if arm == "A" else 0]
+        assert check["setup"][key] == [[*ops, 0], [*ops, int(n == 4)]]
+
+
+def rank(values, p, denominator=100):
+    return sorted(values)[(len(values) * p - 1) // denominator]
+
+
+def twice(values):
+    lo, hi = sorted(values)[3:5]
+    return lo + hi
+
+
+rng = random.Random(301)
+draws = [[int(8 * rng.random()) for _ in range(8)] for _ in range(10_000)]
+report = {}
+gates = {}
+vetoes = []
+for key, (n, _, _) in cells.items():
+    for timer in ("cpu", "wall"):
+        saved = receipt["score"]["cells"][key + "/" + timer]
+        total, tail = {}, {}
+        for arm in "APS":
+            rows = [r["cells"][key][timer] for r in raw["runs"] if r["arm"] == arm]
+            assert all(len(x) == n and all(type(t) is int and t > 0 for t in x) for x in rows)
+            flat = [t for row in rows for t in row]
+            assert [rank(flat, p) for p in (50, 95, 99)] == saved["p50_p95_p99_ns"][arm]
+            total[arm] = list(map(sum, rows))
+            tail[arm] = [rank(x, 95) for x in rows]
+        for arm in "PS":
+            diff = [x - y for x, y in zip(total["A"], total[arm], strict=True)]
+            ratios = [Fraction(x, a) for x, a in zip(diff, total["A"], strict=True)]
+            boot = [twice(ratios[i] for i in draw) for draw in draws]
+            ci = [rank(boot, p, 1000) / 2 for p in (25, 975)]
+            rel, ns = twice(ratios) / 2, Fraction(twice(diff), 2 * n)
+            wins = sum(x > 0 for x in diff)
+            total_ok = 10 * twice(total[arm]) <= 11 * twice(total["A"])
+            p95_ok = 10 * twice(tail[arm]) <= 11 * twice(tail["A"])
+            assert saved[arm] == {
+                "saving": float(rel),
+                "ns_per_call_saved": float(ns),
+                "wins": wins,
+                "ci95": list(map(float, ci)),
+                "total_ok": total_ok,
+                "p95_ok": p95_ok,
+            }
+            if timer == "cpu" and arm == "S":
+                if not (total_ok and p95_ok):
+                    vetoes.append(key)
+                replay = key.endswith("/replay")
+                threshold = 10 * rel >= 3 and ns >= 20000 if replay else 4 * rel >= 1
+                gates[key] = wins >= 7 and ci[0] > 0 and threshold
+                report[key] = {
+                    "saving": float(rel),
+                    "wins": wins,
+                    "p95_delta": twice(tail[arm]) / twice(tail["A"]) - 1,
+                }
+
+writes = gates["keyword/fresh"] and gates["keyword/turn"]
+replay = gates["keyword/replay"]
+advance = (writes or replay) and not vetoes
+assert sorted(receipt["score"]["vetoes"]) == sorted(vetoes)
+assert [receipt["score"][k] for k in ("writes", "replay", "advance")] == [writes, replay, advance]
+print(json.dumps({"advance": advance, "vetoes": vetoes, "cpu": report}, sort_keys=True))

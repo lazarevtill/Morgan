@@ -1,0 +1,267 @@
+"""Linux CPython 3.12.3. Run cost.py run A_ROOT B_ROOT B_SHA CPU or cost.py score RECEIPT."""
+
+import argparse
+import asyncio
+import json
+import os
+import random
+import subprocess
+import sys
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+from shutil import which
+from statistics import mean, median
+from tempfile import TemporaryDirectory
+from time import perf_counter_ns, process_time_ns
+from unittest.mock import patch
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+ORDERS = ["AB", "BA"] * 4
+COUNTS = {"exact": 128, "resume": 32}
+WARMUP = 8
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def export(mid, pieces):
+    message = {
+        "id": mid,
+        "author": {"role": "user"},
+        "create_time": 1700000000,
+        "content": {"content_type": "text", "parts": ["\n\n".join(pieces)]},
+    }
+    return json.dumps([{"id": mid, "mapping": {mid: {"message": message}}}]).encode()
+
+
+async def workload(case, count, home):
+    from morgan_brain.app import chatgpt_import as api
+    from morgan_brain.composition import build_memory_module
+    from morgan_brain.memory.embedder import FakeEmbedder
+    from morgan_brain.memory.gate import MemoryGate
+    from morgan_brain.memory.store.db import open_db
+
+    class Recorder(FakeEmbedder):
+        calls = 0
+
+        async def embed(self, text):
+            self.calls += 1
+            return await super().embed(text)
+
+    class Gate(MemoryGate):
+        checks = 0
+
+        async def check_embedding_space(self):
+            self.checks += 1
+            await super().check_embedding_space()
+
+    require(Path(api.__file__).parents[2] == Path.cwd(), "wrong checkout")
+    prefix, added = (1, 0) if case == "exact" else (2, 2)
+    digest = sha256()
+    files = []
+    with closing(open_db(str(home / f"{case}.db"))) as db:
+        recorder = Recorder(dim=8)
+        gate = Gate(build_memory_module(conn=db, embedder=recorder, dim=8))
+        for i in range(count + WARMUP + 1):
+            mid = f"{case}-{i}"
+            pieces = [f"Map of the north meadow at visit {i}."]
+            if added:
+                pieces = [
+                    (f"Route {i} part {j}. " + "trail " * 1000)[:5990].strip() for j in range(4)
+                ]
+            require(api.split_for_embedding("\n\n".join(pieces)) == pieces, "unexpected cuts")
+            path = home / f"{mid}.json"
+            first, full = export(mid, pieces[:prefix]), export(mid, pieces)
+            digest.update(first)
+            digest.update(full)
+            path.write_bytes(first)
+            report = await api.import_chatgpt(path, gate=gate, user_id="fixture")
+            require((report.memories, report.skipped_turns) == (prefix, 0), "wrong setup")
+            path.write_bytes(full)
+            files.append(path)
+        require((recorder.calls, gate.checks) == (prefix * len(files), len(files)), "setup calls")
+
+        # Probe a separate turn. No mock or SQL trace in timed calls.
+        with patch.object(gate, "get", wraps=gate.get) as lookup:
+            probe = await api.import_chatgpt(files[0], gate=gate, user_id="fixture")
+            require((probe.memories, probe.skipped_turns) == (added, prefix), "wrong probe")
+            require(all(c.kwargs["user_id"] == "fixture" for c in lookup.await_args_list), "scope")
+            gets = lookup.await_count
+
+        rows = []
+        changes = db.total_changes
+        embeds, checks = recorder.calls, gate.checks
+        for i, path in enumerate(files[1:]):
+            before = recorder.calls, gate.checks
+            start = perf_counter_ns()
+            cpu = process_time_ns()
+            report = await api.import_chatgpt(path, gate=gate, user_id="fixture")
+            work = process_time_ns() - cpu
+            elapsed = perf_counter_ns() - start
+            require((report.memories, report.skipped_turns) == (added, prefix), "wrong import")
+            require(
+                report.unresolved_user_turns == report.conversations + report.held_out == 1,
+                "wrong turn count",
+            )
+            require(
+                (recorder.calls - before[0], gate.checks - before[1]) == (added, int(added > 0)),
+                "wrong embed or canary calls",
+            )
+            if i >= WARMUP:
+                rows.append([work, elapsed])
+        return {
+            "sha256": digest.hexdigest(),
+            "probe_gets": gets,
+            "embeds_after_probe": recorder.calls - embeds,
+            "canaries_after_probe": gate.checks - checks,
+            "changes_after_probe": db.total_changes - changes,
+            "cpu_elapsed_ns": rows,
+        }
+
+
+def percentile(values, p):
+    return sorted(values)[(p * len(values) + 99) // 100 - 1]
+
+
+def paired(pairs, statistic):
+    means = [[statistic(worker) for worker in pair] for pair in pairs]
+    ratios = [(b - a) / a for a, b in means]
+    delta = median(b - a for a, b in means)
+    rng = random.Random(301)  # noqa: S311 - deterministic bootstrap
+    draws = sorted(median(rng.choices(ratios, k=len(ratios))) for _ in range(10_000))
+    return {
+        "blocks_ns_AB": means,
+        "median_delta_ns": delta,
+        "median_relative": median(ratios),
+        "ci95": [draws[249], draws[9749]],
+        "veto": median(ratios) > 0.1 and delta > 100_000,
+    }
+
+
+def score(receipt):
+    blocks = receipt["workers"]
+    require(receipt["heads"]["A"] == BASE and receipt["heads"]["B"] != BASE, "wrong heads")
+    require(receipt["orders"] == ORDERS and len(blocks) == len(ORDERS), "wrong schedule")
+    results = {"decision": "pass"}
+    for case, count in COUNTS.items():
+        data = [block[a][case] for block in blocks for a in "AB"]
+        require(len({x["sha256"] for x in data}) == 1, "input drift")
+        changes = {x["changes_after_probe"] for x in data}
+        require(
+            changes == {0} if case == "exact" else len(changes) == 1 and min(changes) > 0, "writes"
+        )
+        for i, worker in enumerate(data):
+            writes = (count + WARMUP) if case == "resume" else 0
+            require(
+                (worker["embeds_after_probe"], worker["canaries_after_probe"])
+                == (2 * writes, writes),
+                "call counts",
+            )
+            allowed = (1, 2) if i % 2 else (1,)
+            require(worker["probe_gets"] in (allowed if case == "exact" else (4,)), "lookups")
+            rows = worker["cpu_elapsed_ns"]
+            require(
+                len(rows) == count
+                and all(len(r) == 2 and all(type(n) is int and n > 0 for n in r) for r in rows),
+                "bad samples",
+            )
+        stats = {}
+        for col, name in enumerate(("cpu", "elapsed")):
+            times = [[r[col] for r in x["cpu_elapsed_ns"]] for x in data]
+            stats[name + "_ns"] = {
+                a: [percentile([n for row in times[j::2] for n in row], p) for p in (50, 95, 99)]
+                for j, a in enumerate("AB")
+            }
+            if col == 0:
+                pairs = list(zip(times[::2], times[1::2], strict=True))
+                stats["cpu_mean"] = paired(pairs, mean)
+                stats["cpu_p95"] = paired(pairs, lambda x: percentile(x, 95))
+                if stats["cpu_mean"]["veto"] or stats["cpu_p95"]["veto"]:
+                    results["decision"] = "reject"
+        results[case] = stats
+    return results
+
+
+def revision(root):
+    def git(*args):
+        return subprocess.check_output([which("git"), *args], cwd=root, text=True).strip()  # noqa: S603
+
+    require(not git("status", "--porcelain"), "dirty checkout")
+    return git("rev-parse", "HEAD")
+
+
+def experiment(args):
+    cpu = args.cpu
+    os.sched_setaffinity(0, {cpu})
+    roots = {k: path.resolve() for k, path in zip("AB", args.roots, strict=True)}
+    heads = {"A": BASE, "B": args.sha}
+    require(heads["B"] != BASE, "need distinct heads")
+    workers = []
+    for order in ORDERS:
+        block = {}
+        for arm in order:
+            root = roots[arm]
+            require(revision(root) == heads[arm], "wrong revision")
+            with TemporaryDirectory() as home:
+                env = {
+                    "HOME": home,
+                    "XDG_CONFIG_HOME": home,
+                    "MORGAN_DATA_DIR": home,
+                    "TMPDIR": home,
+                    "PYTHONPATH": str(root),
+                    "PYTHONHASHSEED": "0",
+                    "PYTHONNOUSERSITE": "1",
+                    "OMP_NUM_THREADS": "1",
+                    "MKL_NUM_THREADS": "1",
+                    "OPENBLAS_NUM_THREADS": "1",
+                }
+                raw = subprocess.check_output(  # noqa: S603 - fixed interpreter and script
+                    [sys.executable, "-B", Path(__file__).resolve(), "_worker", str(cpu)],
+                    cwd=root,
+                    env=env,
+                )
+                block[arm] = json.loads(raw)
+            require(revision(root) == heads[arm], "checkout changed")
+        workers.append(block)
+    receipt = {
+        "cpu": cpu,
+        "python": sys.version.split()[0],
+        "heads": heads,
+        "orders": ORDERS,
+        "workers": workers,
+    }
+    receipt["score"] = score(receipt)
+    return receipt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    run = modes.add_parser("run")
+    run.add_argument("roots", type=Path, nargs=2)
+    run.add_argument("sha")
+    run.add_argument("cpu", type=int)
+    modes.add_parser("score").add_argument("receipt", type=Path)
+    args = parser.parse_args()
+    if args.mode == "score":
+        return score(json.loads(args.receipt.read_text()))
+    require(
+        sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 12, 3),
+        "need CPython 3.12.3",
+    )
+    return experiment(args)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["_worker"]:
+        require(os.sched_getaffinity(0) == {int(sys.argv[2])}, "CPU drift")
+        with TemporaryDirectory() as folder:
+            result = {
+                case: asyncio.run(workload(case, n, Path(folder))) for case, n in COUNTS.items()
+            }
+    else:
+        result = main()
+    print(json.dumps(result, allow_nan=False, separators=(",", ":")))

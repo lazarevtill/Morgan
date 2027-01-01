@@ -1,0 +1,212 @@
+"""Deterministic, gate-only input and state checks for the write-parent study."""
+
+import shutil
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic_ns, process_time_ns
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.history import SessionHistoryStore
+from morgan_brain.models import Memory, Message, Role
+
+SEED = 37057
+N = 512
+NOW = datetime(2027, 1, 1, tzinfo=UTC)
+WARM = 8
+SIZES = {"fresh": 64, "replay": 64, "turn": 64, "correction": 16}
+MODES = ("keyword", "fake16")
+
+
+def turn(i):
+    user, project = f"owner{i // 4 % 2}", f"project{i % 4}"
+    events, entries = [], []
+    for j, (role, size, source) in enumerate(
+        ((Role.USER, 160, "user_stated"), (Role.ASSISTANT, 640, "agent_inferred"))
+    ):
+        key = sha256(f"{SEED}/{i}/{j}".encode()).hexdigest()[:32]
+        text = f"Check Atlas 東京 café dispatch{key} "
+        text += ("inspect the release notes and confirm the support schedule " * 12)[
+            : size - len(text.encode())
+        ]
+        assert len(text.encode()) == size
+        event = Memory(
+            id=key,
+            user_id=user,
+            project=project,
+            content=text,
+            source=source,
+            origin_kind="ask",
+            session_id="chat",
+            author_id=user if not j else "assistant",
+        )
+        msg = Message(id=key, user_id=user, project=project, role=role, content=text)
+        events.append(event)
+        entries.append((f"{user}:chat", project, msg))
+    return events, entries
+
+
+def request(kind, i):
+    # Separate fresh IDs, with the same owner and project cycle every eight turns.
+    k = i if kind in ("seed", "replay") else N // 2 + 128 * list(SIZES).index(kind) + i
+    events, history = turn(k)
+    basis = []
+    if kind in ("turn", "seed"):
+        if kind == "turn" and (i // 8 + i) % 2:
+            basis = [m.id for j in (i % 8, i % 8 + 8) for m in turn(j)[0]]
+        return events, history, basis
+    side = i // 8 % 2
+    event = events[side]
+    if kind == "correction":
+        event.created_at = NOW
+        event.revises_event_ids = [turn(i)[0][side].id]
+    return [event], [], basis
+
+
+def manifest():
+    inputs = {}
+    for kind, count in {"seed": N // 2, **{k: n + WARM for k, n in SIZES.items()}}.items():
+        h = sha256()
+        for i in range(count):
+            events, history, basis = request(kind, i)
+            for m in events:
+                h.update(m.model_dump_json().encode())
+            for key, project, msg in history:
+                h.update(repr((key, project, msg.model_dump_json())).encode())
+            h.update(repr(basis).encode())
+        inputs[kind] = h.hexdigest()
+    return {
+        "seed": SEED,
+        "events": N,
+        "warmups": WARM,
+        "counts": SIZES,
+        "fixed": NOW.isoformat(),
+        "inputs": inputs,
+    }
+
+
+class Clock:
+    calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        return NOW + timedelta(microseconds=self.calls)
+
+
+def bind(conn, mode, clock):
+    embedder = FakeEmbedder(16) if mode == "fake16" else None
+    gate = MemoryGate(build_memory_module(conn, embedder=embedder, dim=16, clock=clock))
+    return gate, SessionHistoryStore(conn, clock=clock)
+
+
+def snapshot(conn, n, history, mode):
+    assert not conn.in_transaction
+    data = {}
+    for name, query, count in (
+        ("events", "SELECT * FROM memories ORDER BY rowid", n),
+        ("history", "SELECT * FROM session_history ORDER BY id", history),
+        ("projects", "SELECT * FROM projects ORDER BY name", 4),
+        ("keywords", "SELECT rowid,* FROM fts_memories ORDER BY rowid", n),
+        ("entities", "SELECT * FROM memory_entities ORDER BY memory_id,name", None),
+        ("vectors", "SELECT * FROM vec_meta ORDER BY rowid", n if mode == "fake16" else 0),
+        ("items", "SELECT rowid,* FROM vec_items ORDER BY rowid", n if mode == "fake16" else 0),
+    ):
+        rows = list(map(tuple, conn.execute(query)))
+        assert len(rows) > 0 if count is None else len(rows) == count
+        data[name] = sha256(repr(rows).encode()).hexdigest()
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM fts_memories WHERE fts_memories MATCH 'dispatch*'"
+        ).fetchone()[0]
+        == n
+    )
+    return data
+
+
+async def prepare(path, mode):
+    with closing(open_db(str(path))) as conn:
+        gate, history = bind(conn, mode, lambda: NOW)
+        for i in range(N // 2):
+            events, entries, _ = request("seed", i)
+            await gate.store_turn(
+                events,
+                history=history,
+                history_entries=entries,
+                expected_generation=gate.capture_erasure_generation(),
+            )
+        result = snapshot(conn, N, N, mode)
+        assert tuple(conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()) == (0, 0, 0)
+        return result
+
+
+async def block(path, mode, kind, observe=None):
+    timed = observe is None
+    clock = (lambda: NOW) if timed else Clock()
+    count = SIZES[kind] + WARM if timed else 2
+    cpu, wall, results = [], [], []
+    with (
+        TemporaryDirectory() as scratch,
+        closing(open_db(shutil.copyfile(path, Path(scratch) / "test.db"))) as conn,
+    ):
+        gate, history = bind(conn, mode, clock)
+        initial = snapshot(conn, N, N, mode)
+        changes = conn.total_changes
+        for i in range(count):
+            events, entries, targets = request(kind, i)
+            m = events[0]
+            basis = []
+            if targets:
+                answer = await gate.evidence(
+                    user_id=m.user_id, project=m.project, evidence_ids=targets, effective_at=NOW
+                )
+                assert not answer.missing_ids and [r.id for r in answer.records] == targets
+                basis = answer.records
+            if entries:
+                call = gate.store_turn
+                arg = events
+                kwargs = {
+                    "history": history,
+                    "history_entries": entries,
+                    "evidence_basis": basis,
+                    "expected_generation": gate.capture_erasure_generation(),
+                }
+            else:
+                call, arg, kwargs = gate.store, m, {}
+            if timed:
+                start = monotonic_ns()
+                t = process_time_ns()
+                result = await call(arg, **kwargs)
+                elapsed = process_time_ns() - t
+                duration = monotonic_ns() - start
+                if i >= WARM:
+                    cpu.append(elapsed)
+                    wall.append(duration)
+            else:
+                result = await observe(conn, kind, bool(targets), call, arg, kwargs)
+            assert result == (None if entries else m.id) and not conn.in_transaction
+            results.append([result, targets])
+        extra = 2 * count if kind == "turn" else 0
+        n = N + extra + (count if kind in ("fresh", "correction") else 0)
+        final = snapshot(conn, n, N + extra, mode)
+        if kind == "replay":
+            assert initial == final and changes == conn.total_changes
+        if kind == "correction":
+            for i in range(count):
+                event = request(kind, i)[0][0]
+                actual = await gate.get(event.id, user_id=event.user_id)
+                assert actual.revises_event_ids == event.revises_event_ids
+                assert actual.revision_root_id == event.revises_event_ids[0]
+        return (
+            initial,
+            {
+                "state": final,
+                "returned": sha256(repr(results).encode()).hexdigest(),
+                "clock_calls": None if timed else clock.calls,
+            },
+            {"cpu": cpu, "wall": wall},
+        )

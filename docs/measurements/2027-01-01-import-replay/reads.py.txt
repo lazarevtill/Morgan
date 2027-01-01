@@ -1,0 +1,100 @@
+"""Count statements and confirm erasure checks outside timing."""
+
+import asyncio
+import json
+import runpy
+import sys
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from morgan_brain.app.chatgpt_import import import_chatgpt
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.erasure import StoreInterruptedByForget
+from morgan_brain.memory.store.history import SessionHistoryStore
+from morgan_brain.models import Memory, Message, Role
+
+GEN = "SELECT generation FROM erasure_state WHERE singleton=1"
+
+
+class Recorder(FakeEmbedder):
+    calls = 0
+
+    async def embed(self, text):
+        self.calls += 1
+        return await super().embed(text)
+
+
+async def check(folder, conn, arm):
+    report = {}
+    model = Recorder(dim=8)
+    gate = MemoryGate(build_memory_module(conn=conn, embedder=model, dim=8))
+    history = SessionHistoryStore(conn, clock=lambda: datetime(2027, 1, 1, tzinfo=UTC))
+    generation = gate.capture_erasure_generation()
+    export = runpy.run_path(str(Path(__file__).with_name("cost.py.txt")))["export"]
+    path = folder / "one.json"
+    path.write_bytes(export("trial", ["Prune the pear tree."]))
+    assert (await import_chatgpt(path, gate=gate, user_id="u")).memories == 1
+    count = 1 if arm == "D" else 2
+
+    async def measure(name, op, reads, embeds, *, reject=False):
+        before = model.calls
+        changes = conn.total_changes
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            result = await op
+            assert not reject
+        except StoreInterruptedByForget:
+            assert reject
+            result = None
+        finally:
+            conn.set_trace_callback(None)
+        assert statements.count(GEN) == reads and model.calls == before + embeds
+        assert not conn.in_transaction
+        if embeds:
+            assert statements[statements.index("BEGIN IMMEDIATE") + 1] == GEN
+        else:
+            assert conn.total_changes == changes
+        report[name] = {
+            "generation": reads,
+            "statements": len(statements),
+            "lookups": sum(s.startswith("SELECT * FROM memories WHERE id = ") for s in statements),
+            "embeddings": embeds,
+            "changed_rows": conn.total_changes - changes,
+        }
+        return result
+
+    result = await measure("exact", import_chatgpt(path, gate=gate, user_id="u"), count + 2, 0)
+    assert result.skipped_turns == 1 and result.memories == 0
+    assert report["exact"]["lookups"] == 2 + int(arm != "A")
+    events, entries = [], []
+    for role in (Role.USER, Role.ASSISTANT):
+        fields = {"id": role.value, "project": "p", "user_id": "u", "content": role.value}
+        entries.append(("u:chat", "p", Message(**fields, role=role)))
+        events.append(Memory(**fields))
+    for delta in (1, 0):
+        op = gate.store_turn(
+            events, history=history, history_entries=entries, expected_generation=generation + delta
+        )
+        if delta:
+            await measure("stale", op, 1, 0, reject=True)
+        else:
+            await measure("turn", op, 2 * count + 2, 2)
+    plain = Memory(id="third", user_id="u", project="p", content="new")
+    await measure("plain", gate.store(plain), 2, 1)
+    await measure(
+        "stale_replay", gate.store(plain, expected_generation=generation + 1), count, 0, reject=True
+    )
+    return report
+
+
+if __name__ == "__main__":
+    if not __debug__ or sys.argv[1] not in ("A", "B", "D"):
+        raise SystemExit("Run with assertions and one of A B D")
+    with TemporaryDirectory() as root, closing(open_db(str(Path(root) / "test.db"))) as db:
+        print(json.dumps(asyncio.run(check(Path(root), db, sys.argv[1])), sort_keys=True))

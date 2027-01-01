@@ -1,0 +1,353 @@
+"""Frozen single-turn replay controls. Run from the measured checkout with PYTHONPATH=."""
+
+import argparse
+import asyncio
+import json
+import struct
+import sys
+from collections import Counter
+from contextlib import chdir
+from dataclasses import astuple
+from datetime import UTC, datetime
+from hashlib import sha256
+from itertools import product
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from morgan_brain.app import chatgpt_import as imp
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.episodic import EventIdentityConflict
+
+SEEDS = {"dev": 49721, "confirmation": 86143}
+OWNER = "fixture-owner"
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def fixture(seed, role, held, style):
+    key = f"{seed}-{role}-{int(held)}-{style}"
+    candidates = (f"thread-{key}-{n}" for n in range(100))
+    sessions = [s for s in candidates if (int(digest(s.encode())[:16], 16) % 5 == 0) == held]
+    first, other = sessions[:2]
+    msg = f"turn-{key}"
+    confirmed = seed == SEEDS["confirmation"]
+    sep = {
+        "hard": "",
+        "space": " \t " if confirmed else " ",
+        "para": "\n\n\t" if confirmed else "\n\n",
+    }[style]
+    glyphs = "жяюы" if confirmed else "wxyz"
+    sizes = [6000 if not sep else 5100 + (seed + 89 * i) % 600 for i in range(3)] + [
+        1450 + seed % 500
+    ]
+    parts = [
+        f"piece{i}." + letter * (n - 7)
+        for i, (letter, n) in enumerate(zip(glyphs, sizes, strict=True))
+    ]
+    assert list(map(len, parts)) == sizes
+    timestamp = 1700000000 + seed
+    project = "archive/chatgpt-holdout" if held else "archive/chatgpt"
+
+    def source(pieces, mid=msg, cid=first):
+        text = sep.join(pieces)
+        assert imp.split_for_embedding(text) == pieces
+        assert imp.is_held_out(cid) == held
+        message = {
+            "id": mid,
+            "author": {"role": role},
+            "channel": "final",
+            "create_time": timestamp,
+            "content": {"content_type": "text", "parts": [text]},
+        }
+        return encode([{"conversation_id": cid, "mapping": {mid: {"message": message}}}])
+
+    raw = source(parts)
+    variants = {f"prefix{i}": source(parts[:i]) for i in (1, 2, 3)}
+    variants.update(
+        inside=source([*parts[:3], parts[3][:-97]]),
+        edit=source([parts[0], parts[1][:-1] + "a", *parts[2:]]),
+        session=source(parts, cid=other),
+        exact=raw,
+        directory=raw,
+        new=source(parts, mid=msg + "-new"),
+        resume1=raw,
+        resume2=raw,
+        resume3=raw,
+    )
+    ids = []
+    for mid, i in product((msg, msg + "-new"), range(4)):
+        ident = digest(f"chatgpt:{mid}#{i}".encode())[:32]
+        assert imp._memory_id(mid, i) == ident
+        ids.append(ident)
+    assert len(set(ids)) == 8 and len(variants) == 12
+    meta = {
+        "project": project,
+        "role": role,
+        "session": first,
+        "changed_session": other,
+        "message": msg,
+        "ids": ids,
+        "lengths": sizes,
+        "timestamp": timestamp,
+        "pieces": [digest(p.encode()) for p in parts],
+        "exports": {k: digest(v) for k, v in variants.items()},
+    }
+    return key, meta, parts, variants
+
+
+def fixtures(seed):
+    for args in product(("user", "assistant"), (False, True), ("hard", "space", "para")):
+        yield fixture(seed, *args)
+
+
+def manifest():
+    return {
+        name: {
+            "seed": seed,
+            "fresh": 144,
+            "reopened": 144,
+            "expected": {
+                "prefix_conflicts": 72,
+                "other_conflicts": 72,
+                "skips": 48,
+                "distinct": 24,
+                "resumptions": 72,
+            },
+            "inputs": {key: meta for key, meta, _, _ in fixtures(seed)},
+        }
+        for name, seed in SEEDS.items()
+    }
+
+
+class Pause(Exception):
+    """Stop after a successful piece write."""
+
+
+class CountingEmbedder:
+    def __init__(self):
+        self.calls = []
+
+    async def embed(self, text):
+        self.calls.append(text)
+        return [float(len(text) % 7), 1.0, 0.0, 0.0]
+
+    async def embed_batch(self, texts):
+        return [await self.embed(t) for t in texts]
+
+
+class RecordingGate(MemoryGate):
+    stop = None
+    canaries = 0
+
+    async def store(self, *args, **kwargs):
+        result = await super().store(*args, **kwargs)
+        if self.stop == result:
+            raise Pause
+        return result
+
+    async def check_embedding_space(self):
+        self.canaries += 1
+        await super().check_embedding_space()
+
+
+def open_gate(db, embedder):
+    conn = open_db(str(db))
+    module = build_memory_module(conn, embedder=embedder, dim=4, clock=lambda: NOW)
+    return conn, RecordingGate(module)
+
+
+async def audit(gate, conn, meta, parts, count):
+    """Read back every event and verify corresponding keyword, vector and entity rows."""
+    ids = meta["ids"][:count]
+    project = meta["project"]
+    user = meta["role"] == "user"
+    author = "" if user else "chatgpt:assistant"
+    assert sorted(r[0] for r in conn.execute("SELECT id FROM memories")) == sorted(ids)
+    entities = set()
+    records = []
+    for i, ident in enumerate(ids):
+        m = await gate.get(ident, user_id=OWNER)
+        assert m and m.id == ident and m.user_id == OWNER and m.content == parts[i % 4]
+        assert m.project == project and m.origin_kind == "import" and m.client == "cli"
+        assert m.session_id == "chatgpt:" + meta["session"] and m.cwd == str(Path.cwd())
+        assert m.source == ("unknown" if user else "agent_inferred") and m.author_id == author
+        assert (
+            m.created_at == datetime.fromtimestamp(meta["timestamp"], tz=UTC)
+            and m.recorded_at == NOW
+        )
+        entities.update((m.id, OWNER, project, e.name.lower()) for e in m.entities)
+        records.append(m.model_dump(mode="json", exclude={"cwd"}))
+    sql = conn.execute
+    assert sorted(
+        map(tuple, sql("SELECT memory_id,user_id,project,name FROM memory_entities"))
+    ) == sorted(entities)
+    assert sql("SELECT count(*) FROM fts_memories").fetchone()[0] == count
+    for j, piece in enumerate(parts):
+        hits = sql(
+            "SELECT memory_id,user_id,project,author_id,content FROM fts_memories "
+            "WHERE fts_memories MATCH ?",
+            (f"piece{j}",),
+        )
+        assert sorted(map(tuple, hits)) == sorted(
+            (mid, OWNER, project, author, piece) for mid in ids[j::4]
+        )
+    assert sql("SELECT count(*) FROM vec_meta").fetchone()[0] == count
+    assert sql("SELECT count(*) FROM vec_items").fetchone()[0] == count
+    vectors = sql(
+        "SELECT m.id,v.user_id,v.project,v.author_id,v.embedding "
+        "FROM vec_meta m JOIN vec_items v ON v.rowid=m.rowid"
+    )
+    assert sorted(map(tuple, vectors)) == sorted(
+        (mid, OWNER, project, author, struct.pack("<4f", len(parts[i % 4]) % 7, 1, 0, 0))
+        for i, mid in enumerate(ids)
+    )
+    return digest(encode(records))
+
+
+async def scenario(meta, parts, variants, name, reopen):
+    resume = name.startswith("resume")
+    prefix = name.startswith("prefix")
+    start = int(name[-1]) if resume else 4
+    session = name == "session"
+    refusal = prefix or session or name in ("inside", "edit")
+    suffix = parts if name == "new" else parts[start:]
+    held = int(meta["project"].endswith("-holdout"))
+
+    def report(stored, skipped):
+        return (1 - held, held, stored, skipped, int(meta["role"] == "user"))
+
+    with TemporaryDirectory() as folder, chdir(folder):
+        path = Path.cwd() / "export.json"
+        db = path.with_suffix(".db")
+        embedder = CountingEmbedder()
+        conn, gate = open_gate(db, embedder)
+        try:
+            path.write_bytes(variants["exact"])
+            if resume:
+                gate.stop = meta["ids"][start - 1]
+            try:
+                first = await imp.import_chatgpt(path, gate=gate, user_id=OWNER)
+            except Pause:
+                assert resume
+            else:
+                assert not resume and astuple(first) == report(4, 0)
+            assert embedder.calls == parts[:start] and gate.canaries == int(not resume)
+            original = await audit(gate, conn, meta, parts, start)
+            if reopen:
+                conn.close()
+                conn, gate = open_gate(db, embedder)
+                assert original == await audit(gate, conn, meta, parts, start)
+            gate.stop = None
+            gate.canaries = 0
+            embedder.calls.clear()
+            path.write_bytes(variants[name])
+            working = Path.cwd()
+            if name == "directory":
+                working = working / "other"
+                working.mkdir()
+            before = conn.serialize(), conn.total_changes
+            with chdir(working):
+                try:
+                    reply = await imp.import_chatgpt(path, gate=gate, user_id=OWNER)
+                except EventIdentityConflict as exc:
+                    field = "session_id" if session else "content"
+                    assert (
+                        exc.fields == (field,) and str(exc) == "event identity conflict: " + field
+                    )
+                    outcome = field
+                else:
+                    skipped = int(name[-1]) if prefix else 4 - len(suffix)
+                    outcome = astuple(reply)
+                    assert outcome == report(len(suffix), skipped)
+            unchanged = before == (conn.serialize(), conn.total_changes)
+            assert unchanged == (not suffix)
+            assert embedder.calls == suffix and gate.canaries == int(bool(suffix))
+            after = await audit(gate, conn, meta, parts, 8 if name == "new" else 4)
+            assert suffix or original == after
+            return {
+                "ok": refusal == isinstance(outcome, str),
+                "outcome": outcome,
+                "unchanged": unchanged,
+                "embeddings": len(embedder.calls),
+                "canaries": gate.canaries,
+                "original": original,
+                "final": after,
+            }
+        finally:
+            conn.close()
+
+
+async def score(name, frozen, driver):
+    counts = Counter()
+    misses = {}
+    traces = {}
+    for key, meta, parts, variants in fixtures(SEEDS[name]):
+        for reopen, case in product((False, True), variants):
+            ident = f"{key}/{int(reopen)}/{case}"
+            row = await scenario(meta, parts, variants, case, reopen)
+            traces[ident] = row
+            counts[case] += int(row["ok"])
+            if not row["ok"]:
+                misses[ident] = row["outcome"]
+    assert len(traces) == 288 and len(counts) == 12
+    prefixes = {key: row for key, row in traces.items() if "/prefix" in key}
+    assert len(prefixes) == 72
+    retained = sum(4 - int(key[-1]) for key in prefixes)
+    assert retained == 144
+    return {
+        "prefixes": {
+            "total": len(prefixes),
+            "unexpected_skips": sum(not row["ok"] for row in prefixes.values()),
+            "retained_tail_pieces": retained,
+            "unchanged": sum(row["unchanged"] for row in prefixes.values()),
+            "originals": digest(encode([row["original"] for row in prefixes.values()])),
+        },
+        "panel": name,
+        "inputs": digest(encode(frozen)),
+        "driver": driver,
+        "traces": digest(encode(traces)),
+        "total": len(traces),
+        "passed": counts.total(),
+        "passed_of_24": counts,
+        "mismatches": misses,
+        "unchanged": sum(r["unchanged"] for r in traces.values()),
+        "embeddings": sum(r["embeddings"] for r in traces.values()),
+        "canaries": sum(r["canaries"] for r in traces.values()),
+        "accepted": not misses,
+    }
+
+
+def main():
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--manifest", action="store_true")
+    mode.add_argument("panel", nargs="?", choices=SEEDS)
+    args = parser.parse_args()
+    root = Path.cwd() / "morgan_brain"
+    for key, module in list(sys.modules.items()):
+        if key == "morgan_brain" or key.startswith("morgan_brain."):
+            assert Path(module.__file__).resolve().is_relative_to(root)
+    assert imp.MAX_EMBED_CHARS == 6000
+    frozen = manifest()
+    if args.manifest:
+        sys.stdout.buffer.write(encode(frozen) + b"\n")
+    else:
+        assert frozen == json.loads(Path(__file__).with_name("manifest.json").read_bytes())
+        driver = digest(Path(__file__).read_bytes().replace(b"\r\n", b"\n"))
+        result = asyncio.run(score(args.panel, frozen[args.panel], driver))
+        print(encode(result).decode())
+
+
+if __name__ == "__main__":
+    main()

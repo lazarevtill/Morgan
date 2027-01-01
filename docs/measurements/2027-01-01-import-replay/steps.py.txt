@@ -1,0 +1,70 @@
+"""Observe backwards clock steps during the two initially failing tests."""
+
+import json
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+import morgan_brain
+
+TESTS = [
+    "tests/integration/test_guided_renewal.py::"
+    "test_identical_titles_require_explicit_index_and_do_not_update_both",
+    "tests/integration/test_team_colleague_handoff.py::test_colleague_handoff_scope_lineage_and_revision",
+]
+done = threading.Event()
+steps = []
+results = {}
+
+
+def sample():
+    before = time.time_ns()
+    while not done.wait(0.002):
+        now = time.time_ns()
+        if now < before:
+            steps.append((time.monotonic_ns(), before - now))
+        before = now
+
+
+class Observer:
+    def pytest_runtest_logstart(self, nodeid, location):
+        self.start = time.monotonic_ns()
+        results[nodeid] = {"failed": [], "wall_steps_ns": []}
+
+    def pytest_runtest_logreport(self, report):
+        if not report.passed:
+            results[report.nodeid]["failed"].append(report.when)
+
+    def pytest_runtest_logfinish(self, nodeid, location):
+        end = time.monotonic_ns()
+        results[nodeid]["wall_steps_ns"] = [d for t, d in steps if self.start <= t <= end]
+
+
+if __name__ == "__main__":
+    assert Path(morgan_brain.__file__).resolve().parents[1] == Path.cwd()
+    observer = threading.Thread(target=sample)
+    observer.start()
+    try:
+        code = pytest.main(
+            [
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "-o",
+                "tmp_path_retention_policy=none",
+                "--tb=short",
+                *TESTS,
+            ],
+            plugins=[Observer()],
+        )
+    finally:
+        done.set()
+        observer.join()
+    assert code in (0, 1) and list(results) == TESTS
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    with Path(sys.argv[1]).open("x") as out:
+        print(json.dumps({"head": head, "tests": results}), file=out)
