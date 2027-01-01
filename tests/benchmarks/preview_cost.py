@@ -81,10 +81,14 @@ def populate(client, space, seed, copies):
     def write(sources=()):
         key = f"{seed}-{space}-{len(notes)}"
         identity = "team-" + sha256(f"{space}\0editor\0{key}".encode()).hexdigest()
+        text = (key + " " + phrase * 100)[: rng.randint(low, high)]
+        if seed == SMOKE and sources:
+            # Keep the historical discovery transcript on SDKs that combine short reads.
+            text += "x" * 3073
         document = TeamArtifact(
             kind="distill" if sources else "capture",
             title="fixture",
-            text=(key + " " + phrase * 100)[: rng.randint(low, high)],
+            text=text,
             origin="fixture",
             source_ids=list(sources),
         )
