@@ -11,8 +11,6 @@ from pathlib import Path
 from time import perf_counter_ns
 from unittest.mock import patch
 
-import inputs
-
 import morgan_brain
 from morgan_brain.composition import build_memory_module
 from morgan_brain.logging_setup import configure_logging
@@ -21,6 +19,8 @@ from morgan_brain.memory.store.db import open_readonly
 from morgan_brain.memory.store.fts import FtsIndex
 from morgan_brain.models import MemoryQuery
 from tests.benchmarks import scoped_recall as sr
+
+import inputs
 
 SEED = 35771
 

@@ -9,9 +9,6 @@ from contextlib import closing
 from hashlib import file_digest
 from pathlib import Path
 
-import inputs
-import plans
-
 import morgan_brain
 from morgan_brain.composition import build_memory_module
 from morgan_brain.logging_setup import configure_logging
@@ -21,6 +18,9 @@ from morgan_brain.memory.store.db import open_db
 from morgan_brain.memory.store.episodic import EpisodicStore
 from morgan_brain.models import Memory
 from tests.benchmarks import scoped_recall as sr
+
+import inputs
+import plans
 
 BASE = "d046439ec52519357627ae08ec51989b933b0056"
 SEED = 35771
