@@ -11,6 +11,7 @@ page ranking, history packing and rebuild proposals and the unresolved SQLite in
 
 | Record | What it establishes | Important limit |
 | --- | --- | --- |
+| [Recording times, canonical spellings and a 53-PR replay](2027-01-02-recording-and-spelling/README.md) | Historical timestamp coverage, Unicode name lookup and two integration orders. | Effective time differs from knowledge time. SQLite ranked more names first. The replay resolves one import conflict. |
 | [November reliability recheck](2026-11-reliability-recheck.md) | Reproduced defects, regression fixes, full CI and synthetic/live-provider checks for PR #129. | No independent consumer acceptance, physical delivery or production deployment. |
 | [Shorter import replays](2027-01-01-import-replay/README.md) | All 72 silent skips per panel became explicit conflicts. Original evidence remained searchable. | Synthetic imports. Resumption tail latency rose on one CPU. |
 | [Write resolver setup](2027-01-01-write-parents/README.md) | Skipping setup saved 34 µs per replay and failed two p95 checks. Keep the existing path. | Eight synthetic blocks on one logical CPU. |
