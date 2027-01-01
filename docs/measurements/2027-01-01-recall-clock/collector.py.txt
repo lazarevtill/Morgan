@@ -1,0 +1,55 @@
+"""Post-hoc check for generation-2 collection during the first timed cell."""
+
+import asyncio
+import gc
+import json
+import sys
+from pathlib import Path
+from time import perf_counter_ns
+
+from tests.benchmarks import effective_cost as study
+
+
+def main():
+    fixture, directory, arm = sys.argv[1:]
+    family = study.load_fixture(Path(fixture).resolve())
+    source = study.identity(family)
+    family.SIZES = study.SIZES = (64,)
+    family.MODES = ("keyword",)
+    if arm == "prepare":
+        asyncio.run(family.worker(Path(directory), "prepare"))
+        return
+
+    ticks, events = [], []
+
+    def clock():
+        ticks.append(perf_counter_ns())
+        return ticks[-1]
+
+    def observe(phase, info):
+        if info["generation"] == 2:
+            events.append((phase, perf_counter_ns()))
+
+    family.tick = clock
+    gc.callbacks.append(observe)
+    try:
+        cell = asyncio.run(study.worker(family, Path(directory), arm))["64_keyword"]
+    finally:
+        gc.callbacks.remove(observe)
+    times = cell["block"]["ns"]
+    assert len(ticks) == len(times) * 2 == 64
+    overlap = []
+    for i, elapsed in enumerate(times):
+        start, end = ticks[2 * i : 2 * i + 2]
+        assert end - start == elapsed
+        for first, last in zip(events[::2], events[1::2], strict=True):
+            assert (first[0], last[0]) == ("start", "stop")
+            if start <= first[1] <= last[1] <= end:
+                overlap.append({"index": i, "collection_ns": last[1] - first[1]})
+    print(json.dumps({"source": source, "arm": arm, "overlap": overlap, "cell": cell}))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    main()
