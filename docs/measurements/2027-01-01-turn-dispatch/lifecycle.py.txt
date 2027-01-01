@@ -1,0 +1,477 @@
+"""Exercise chat lifecycle boundaries using only synthetic adapters and temporary databases."""
+
+import asyncio
+import json
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from structlog.testing import capture_logs
+
+from morgan_brain.app import chat
+from morgan_brain.app.strict_context import StrictContextConfig, StrictContextError
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory import snapshot
+from morgan_brain.memory.checked_embedder import CheckedEmbedder
+from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.errors import EvidenceChanged
+from morgan_brain.memory.gate import DatabaseNeedsMigration, MemoryGate
+from morgan_brain.memory.reembed import reembed
+from morgan_brain.memory.store import spaces
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.erasure import StoreInterruptedByForget, read_generation
+from morgan_brain.memory.store.history import SessionHistoryStore, session_key
+from morgan_brain.models import Memory, MemoryQuery, MemorySource, Message, Role
+from morgan_brain.providers.context import RequestCount, request_fingerprint
+from morgan_brain.providers.wire import (
+    ChatResult,
+    EmbeddingSpaceMismatch,
+    ProviderRefused,
+    ProviderUnreachable,
+    Usage,
+)
+
+NOW = datetime(2027, 1, 1, tzinfo=UTC)
+CONFIG = StrictContextConfig(total_tokens=1000, output_tokens=32, safety_tokens=7)
+QUERIES = {
+    "memories": "SELECT * FROM memories ORDER BY rowid",
+    "session_history": "SELECT * FROM session_history ORDER BY rowid",
+    "memory_entities": "SELECT * FROM memory_entities ORDER BY rowid",
+    "vec_meta": "SELECT * FROM vec_meta ORDER BY rowid",
+    "vec_items": "SELECT * FROM vec_items ORDER BY rowid",
+    "fts_memories": "SELECT * FROM fts_memories ORDER BY rowid",
+    "facts": "SELECT * FROM facts ORDER BY rowid",
+    "projects": "SELECT * FROM projects ORDER BY rowid",
+    "embedding_spaces": "SELECT * FROM embedding_spaces ORDER BY rowid",
+    "erasure_state": "SELECT * FROM erasure_state ORDER BY rowid",
+}
+
+
+def clock():
+    return NOW
+
+
+def settings(dim):
+    # Only the four settings consumed by checked embedding and reembedding.
+    return SimpleNamespace(
+        embedding_dim=dim,
+        embedding_model="synthetic-model",
+        embedding_fingerprint_tolerance=0.995,
+        embedding_fingerprint_sample_rows=5,
+    )
+
+
+def image(conn):
+    return {name: [tuple(r) for r in conn.execute(sql)] for name, sql in QUERIES.items()}
+
+
+class Opposite(FakeEmbedder):
+    async def embed(self, text):
+        return [-x for x in await super().embed(text)]
+
+
+class Adapter:
+    """Fake chat, counts and vectors with a single intervention at a named await."""
+
+    def __init__(self, conn, endpoint, stage=None, hook=None, model="original"):
+        self.conn, self.endpoint = conn, endpoint
+        self.stage, self.hook = stage, hook
+        self.events = []
+        self.counts = self.answers = self.stores = self.fired = 0
+        self.dim = 16 if model == "width" else 8
+        self.vectors = (Opposite if model == "mismatch" else FakeEmbedder)(dim=self.dim)
+        self.citation = "r4" if model == "correction" else "r1"
+
+    async def event(self, phase):
+        assert not self.conn.in_transaction
+        self.events.append(phase)
+        if phase == self.stage and not self.fired:
+            self.fired += 1
+            await self.hook()
+
+    async def embed_batch(self, texts):
+        vectors = await self.vectors.embed_batch(texts)
+        if self.answers:
+            self.stores += 1
+            await self.event(f"store{self.stores}")
+        else:
+            await self.event("query")
+        return vectors
+
+    def inspect(self, messages):
+        body = json.dumps([m.to_openai() for m in messages])
+        assert all(word not in body for word in ("WRONGOWNER", "WRONGPROJECT", "INACTIVE"))
+        if len(messages) > 2:
+            assert "CURRENT" in body
+            if self.citation == "r4":
+                assert "CORRECTED" in body
+
+    async def count_request(self, messages, *, request):
+        self.inspect(messages)
+        self.counts += 1
+        await self.event(f"count{self.counts}")
+        # Force one history trim in the final-recount cases.
+        tokens = 1000 if self.stage == "count3" and self.counts == 2 else 50
+        return RequestCount(
+            tokens, True, request.model, "whole-fixture", request_fingerprint(messages, request)
+        )
+
+    async def answer(self, messages):
+        self.inspect(messages)
+        assert "HISTORY" in str(messages)
+        self.answers += 1
+        await self.event("answer")
+
+    async def agenerate(self, messages, *, model):
+        await self.answer(messages)
+        return ChatResult(text="Violet", model=model)
+
+    async def generate_counted(self, messages, *, request, count):
+        assert request_fingerprint(messages, request) == count.request_fingerprint
+        await self.answer(messages)
+        text = {"answer": "Violet", "abstained": False, "evidence_ids": [self.citation]}
+        return ChatResult(
+            text=json.dumps(text),
+            model=request.model,
+            usage=Usage(input_tokens=count.input_tokens, output_tokens=8),
+        )
+
+
+def stack(fake, *, readonly=False, keyword=False):
+    conn = fake.conn
+    embedder = (
+        None
+        if keyword
+        else CheckedEmbedder(
+            fake,
+            conn=conn,
+            settings=settings(fake.dim),
+            endpoint=fake.endpoint,
+            setting="SYNTHETIC",
+            clock=clock,
+        )
+    )
+    module = build_memory_module(conn, embedder=embedder, dim=fake.dim, clock=clock)
+    gate = MemoryGate(module, read_only_reason="migration" if readonly else None)
+    history = SessionHistoryStore(conn, clock=clock)
+    client = chat.Chat(
+        gate=gate,
+        client=fake,
+        history=history,
+        model="fixture",
+        clock=clock,
+        strict_backend=fake,
+        strict_config=CONFIG,
+    )
+    return gate, history, client
+
+
+async def seed(conn, endpoint):
+    gate, history, _ = stack(Adapter(conn, endpoint))
+    spaces.register(
+        conn, model=settings(8).embedding_model, dims=8, table_name="vec_items", clock=clock
+    )
+    rows = [
+        ("r0", "alice", "p", "INACTIVE Amber"),
+        ("r1", "alice", "p", "CURRENT Violet"),
+        ("r2", "alice", "sibling", "WRONGPROJECT Violet"),
+        ("r3", "alice:shared", "p", "WRONGOWNER Violet"),
+    ]
+    for i, (mid, owner, project, content) in enumerate(rows):
+        await gate.store(
+            Memory(
+                id=mid,
+                user_id=owner,
+                project=project,
+                source="user_stated",
+                author_id="curator",
+                content=content,
+                created_at=NOW - timedelta(days=5 - i),
+                revises_event_ids=["r0"] if mid == "r1" else [],
+            )
+        )
+    key = session_key("alice", "shared:x")
+    assert key == session_key("alice:shared", "x")
+    for owner, project, content in (
+        ("alice", "p", "HISTORY"),
+        ("alice", "sibling", "WRONGPROJECT"),
+        ("alice:shared", "p", "WRONGOWNER"),
+    ):
+        item = Message(user_id=owner, project=project, role=Role.USER, content=content)
+        history.append(key, item, project=project)
+    assert spaces.active(conn).fingerprint is not None
+
+
+async def ask(client, mode, text, citation="r1"):
+    request = chat.TurnRequest(
+        user_id="alice",
+        project="p",
+        text=text,
+        source=MemorySource.USER_STATED,
+        author_id="tester",
+        caller_client="fixture",
+        caller_session_id="external",
+        session_id="shared:x",
+    )
+    if mode == "strict":
+        result = await client.ask_evidence(request)
+        assert result.evidence_ids == [citation] and result.budget.counter_calls == 2
+    else:
+        result = await client.ask_with_provenance(request)
+        assert result.response_author_id == "model:fixture" and result.model_used == "fixture"
+    assert result.answer == "Violet"
+
+
+def check_saved(conn, text, before, *, keyword=False):
+    after = image(conn)
+    for name, rows in before.items():
+        assert after[name][: len(rows)] == rows, name
+        if name != "memory_entities":
+            added = name in ("memories", "session_history", "fts_memories") or (
+                not keyword and name in ("vec_meta", "vec_items")
+            )
+            assert len(after[name]) == len(rows) + 2 * added, name
+    records = conn.execute(
+        "SELECT user_id,project,author_id,content,source,origin_kind,client,session_id "
+        "FROM memories WHERE origin_kind='ask' ORDER BY rowid"
+    )
+    assert [tuple(row) for row in records] == [
+        ("alice", "p", "tester", text, "user_stated", "ask", "fixture", "external"),
+        ("alice", "p", "model:fixture", "Violet", "agent_inferred", "ask", "fixture", "external"),
+    ]
+    history = conn.execute(
+        "SELECT session_id,user_id,project,role,content FROM session_history ORDER BY rowid"
+    )
+    assert [tuple(row) for row in history][-2:] == [
+        ("alice:shared:x", "alice", "p", "user", text),
+        ("alice:shared:x", "alice", "p", "assistant", "Violet"),
+    ]
+
+
+async def maintenance(conn, path, controller, action, vectors, dim, before):
+    """Run only on the second connection while the caller has no transaction."""
+    if action == "correction":
+        await controller.store(
+            Memory(
+                id="r4",
+                user_id="alice",
+                project="p",
+                source="user_stated",
+                author_id="curator",
+                content="CURRENT CORRECTED Violet",
+                created_at=NOW,
+                revises_event_ids=["r1"],
+            )
+        )
+        rows = image(conn)
+        assert rows["memories"][:-1] == before["memories"]
+        assert rows["session_history"] == before["session_history"] and read_generation(conn) == 0
+        return rows
+    if action in ("swap", "mismatch", "width", "swap-refused"):
+        snapshot.take(path, into=path.parent, reason="reembed", clock=clock)
+        result = await reembed(conn, vectors, settings(dim), everything=True, clock=clock)
+        assert result.embedded == 4 and spaces.active(conn).dims == dim
+        rows = image(conn)
+        changed = {"erasure_state", "embedding_spaces", "vec_items", "vec_meta"}
+        assert all(rows[name] == before[name] for name in before.keys() - changed)
+        assert read_generation(conn) == 1
+        return rows
+    if action in ("keyword", "rollback"):
+        version = controller.data_version()
+        snapshot.take(path, into=path.parent, reason="forget", clock=clock)
+        if action == "keyword":
+            await controller.forget(user_id="other", project="empty", unchanged_since=version)
+            assert read_generation(conn) == 1
+            rows = image(conn)
+            assert all(rows[name] == before[name] for name in before.keys() - {"erasure_state"})
+            return rows
+        # Interrupt the real forget after it advances the generation within its transaction.
+        conn.execute(
+            "CREATE TEMP TRIGGER controlled_failure BEFORE DELETE ON main.memories "
+            "BEGIN SELECT RAISE(ABORT,'fixture rollback'); END"
+        )
+        try:
+            await controller.forget(user_id="alice", project="p", unchanged_since=version)
+        except sqlite3.IntegrityError as exc:
+            assert "fixture rollback" in str(exc)
+        else:
+            raise AssertionError("Expected a controlled rollback")
+        assert image(conn) == before and not conn.in_transaction
+    return before
+
+
+def expected_error(mode, stage, action):
+    if action == "correction":
+        return "evidence_changed" if mode == "strict" else "EvidenceChanged"
+    if mode != "direct" and (action == "swap" or (action == "keyword" and stage)):
+        return "store_interrupted_by_forget" if mode == "strict" else "StoreInterruptedByForget"
+    return {
+        "cancel": "CancelledError",
+        "refused": "ProviderRefused",
+        "unreachable": "ProviderUnreachable",
+        "width": "EmbeddingSpaceMismatch",
+        "mismatch": "EmbeddingSpaceMismatch",
+        "swap-refused": "ProviderRefused",
+        "readonly": "DatabaseNeedsMigration",
+    }.get(action, "success")
+
+
+async def try_turn(gate, client, mode):
+    if mode == "direct":
+        outcome = await gate.recall(MemoryQuery(user_id="alice", project="p", text="Violet?"))
+        assert [m.id for m in outcome.memories] == ["r1"]
+        return "success"
+    try:
+        await asyncio.create_task(ask(client, mode, "Violet?"))
+    except StrictContextError as exc:
+        assert exc.evidence_ids == []
+        return exc.reason
+    except (
+        asyncio.CancelledError,
+        ProviderRefused,
+        ProviderUnreachable,
+        StoreInterruptedByForget,
+        EmbeddingSpaceMismatch,
+        DatabaseNeedsMigration,
+        EvidenceChanged,
+    ) as exc:
+        if isinstance(exc, StoreInterruptedByForget):
+            assert "retry explicitly" in str(exc)
+        return type(exc).__name__
+    return "success"
+
+
+async def check_lineage(gate):
+    result = await gate.evidence(
+        user_id="alice", project="p", evidence_ids=["r0", "r1", "r4", "r2", "r3"]
+    )
+    assert {r.id: r.revision_state for r in result.records} == {
+        "r0": "inactive",
+        "r1": "inactive",
+        "r4": "active",
+    }
+    assert set(result.missing_ids) == {"r2", "r3"}
+    assert all(r.author_id == "curator" and r.revision_root_id == "r0" for r in result.records)
+
+
+async def run_case(path, endpoint, mode, stage, action):
+    keyword = action == "keyword"
+    with closing(open_db(str(path))) as a, closing(open_db(str(path))) as b:
+        await seed(a, endpoint)
+        controller, _, _ = stack(Adapter(b, endpoint))
+        before = expected = image(a)
+        assert read_generation(b) == 0
+        replacement = Adapter(b, endpoint, model=action)
+
+        async def intervene():
+            nonlocal expected
+            if action == "cancel":
+                asyncio.current_task().cancel()
+                await asyncio.sleep(0)
+                raise AssertionError("Cancellation did not propagate")
+            expected = await maintenance(
+                b, path, controller, action, replacement.vectors, replacement.dim, before
+            )
+            if action in ("refused", "swap-refused"):
+                raise ProviderRefused(endpoint, 403, "SYNTHETIC")
+            if action == "unreachable":
+                raise ProviderUnreachable(endpoint, "synthetic unavailable", setting="SYNTHETIC")
+
+        fake = Adapter(a, endpoint, stage, intervene)
+        gate, _, client = stack(fake, readonly=action == "readonly", keyword=keyword)
+        result = await try_turn(gate, client, mode)
+        assert result == expected_error(mode, stage, action), (mode, stage, action, result)
+        retry = result != "success"
+        assert fake.fired == int(stage is not None)
+        assert not a.in_transaction and not b.in_transaction
+        if mode == "direct":
+            assert fake.events == ["query", "query"]
+        else:
+            late = stage in ("answer", "store1", "store2")
+            assert fake.answers == int(not retry or late or action == "correction")
+            if stage == "query" and action in ("swap", "width", "mismatch"):
+                assert fake.events.count("query") == 2
+            if stage == "count3":
+                assert fake.counts == 3
+            if action == "readonly":
+                assert not fake.events
+            if action == "correction":
+                assert fake.stores == 2
+        if retry or mode == "direct":
+            assert image(a) == expected
+        else:
+            check_saved(a, "Violet?", expected, keyword=keyword)
+        # Keyword-only retries exercise the same client. Others reopen first.
+        if keyword and retry:
+            await ask(client, mode, "Fresh Violet?")
+            check_saved(a, "Fresh Violet?", expected, keyword=True)
+        if keyword:
+            assert set(fake.events) <= {"count1", "count2", "count3", "count4", "answer"}
+        stored = image(a)
+    with closing(open_db(str(path))) as conn:
+        assert image(conn) == stored
+        if retry and not keyword:
+            fresh = Adapter(conn, endpoint, model=action)
+            gate, _, client = stack(fresh)
+            if action == "correction":
+                await check_lineage(gate)
+            await ask(client, mode, "Fresh Violet?", fresh.citation)
+            assert fresh.answers == 1
+            check_saved(conn, "Fresh Violet?", stored)
+    # Preserve the two original scripts' log formats and case order.
+    if keyword:
+        return {"mode": mode, "keyword": stage, "events": fake.events, "retry": retry}
+    if action == "correction":
+        return {"mode": mode, "correction": stage, "result": "evidence_changed", "retry": retry}
+    return {
+        "mode": mode,
+        "stage": stage,
+        "action": action,
+        "result": result,
+        "events": fake.events,
+        "retry": retry,
+    }
+
+
+def cases():
+    yield "direct", "query", "swap"
+    for mode in ("default", "strict"):
+        yield mode, None, "stable"
+        yield mode, None, "readonly"
+        for action in ("mismatch", "width"):
+            yield mode, "query", action
+        for stage in ("query", "answer", "store1", "store2"):
+            for action in ("swap", "cancel", "refused", "rollback"):
+                yield mode, stage, action
+        yield mode, "answer", "unreachable"
+        yield mode, "answer", "swap-refused"
+    for stage in ("count1", "count2", "count3"):
+        for action in ("swap", "cancel", "refused", "unreachable", "swap-refused"):
+            yield "strict", stage, action
+    for mode in ("default", "strict"):
+        for stage in ("answer", "store1", "store2"):
+            yield mode, stage, "correction"
+        for stage in (None, "answer"):
+            yield mode, stage, "keyword"
+    yield "strict", "count2", "correction"
+    yield "strict", "count2", "keyword"
+
+
+async def main():
+    schedule = list(cases())
+    assert len(schedule) == len(set(schedule)) == 72
+    for index, case in enumerate(schedule):
+        # Never reuse the process-level proof for a different synthetic endpoint.
+        with TemporaryDirectory() as tmp, capture_logs():
+            record = await run_case(Path(tmp) / "case.db", f"offline://fixture-{index}", *case)
+        print(json.dumps(record))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run with assertions enabled")
+    assert Path(chat.__file__).resolve().is_relative_to(Path.cwd())
+    asyncio.run(main())
