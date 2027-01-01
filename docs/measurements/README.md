@@ -23,6 +23,7 @@ make those private artifacts available to a fresh clone.
 | --- | --- |
 | [Recall cost and explicit revision controls](2026-12-31-recall-cost/README.md) | Independent replication and rejection decisions for scoped eligibility. Explicit edges tied simple parent exclusion on a synthetic control. |
 | [Git handbook retrieval comparison](2026-12-team-handbook-retrieval.md) | Synthetic BM25 and hybrid comparison with two pinned local models; includes per-query misses and false returns. |
+| [Hybrid retrieval on QuAC](2027-01-01-quac-hybrid/README.md) | At two windows Morgan recovered 92 more complete spans than its lexical reader and 11 fewer than SQLite plus uncut cosine. Both history rules failed development. |
 | [Public ArguAna handbook ranking](2026-12-team-handbook-public-arguana.md) | Controlled comparison on 96 real labelled queries and 496 candidates; not a leaderboard or production holdout. |
 | [Full public handbook retrieval corpora](2026-12-team-handbook-full-corpora.md) | Full public ArguAna and FiQA corpora; offline ranking, not a service-cap expansion. |
 | [Team shared-memory acceptance](2026-12-team-shared-memory-acceptance.md) | Scoped context switches, declared lineage, concurrent replay and corrections after restart. |
