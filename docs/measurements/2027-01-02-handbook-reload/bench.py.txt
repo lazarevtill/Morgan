@@ -1,0 +1,299 @@
+"""One offline reload panel or the paired comparison. Run with assertions and LF inputs."""
+
+import asyncio
+import gc
+import hashlib
+import json
+import logging
+import os
+import platform
+import random
+import resource
+import secrets
+import socket
+import subprocess
+import sys
+import tracemalloc
+from collections import Counter
+from contextlib import ExitStack
+from importlib.metadata import version
+from pathlib import Path
+from statistics import median
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import structlog
+
+from morgan_brain import team_handbook as book
+from morgan_brain.surfaces import team_memory as team
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+DRIVER = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+PANELS = {"dev": (29471, 16, 128), "confirm": (84239, 24, 96)}
+ENV = {
+    "PATH": os.defpath,
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+OPS = {
+    # Pin per space, beta read grant, model name, expected reused spaces.
+    "startup": (0, 0, False, "local", []),
+    "access": (0, 0, True, "local", ["alpha", "beta"]),
+    "mixed": (1, 0, False, "local", ["beta"]),
+    "repin": (2, 2, True, "local", []),
+    "model": (2, 2, True, "alternate", []),
+}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def git(path, *args):
+    command = ["git", "-c", "core.hooksPath=/dev/null", "-C", str(path), *args]
+    return subprocess.check_output(command, env=ENV, text=True).strip()
+
+
+def fixture(repo, panel):
+    seed, count, size = PANELS[panel]
+    rng = random.Random(seed)
+    repo.mkdir()
+    git(repo, "init", "-q", "--object-format=sha1", "-b", "trial")
+    files = [f"runbook-{i:02}.md" for i in range(count)]
+    for i, path in enumerate(files):
+        sections = []
+        for j in range(size):
+            service = rng.choice(["payments", "search", "delivery", "reports", "invoices"])
+            phase = rng.choice(["rotation", "migration", "handoff", "rollback", "restart"])
+            region = rng.choice(["north", "west", "central", "east", "south"])
+            signal = rng.choice(["latency", "retries", "timeouts", "queue depth", "errors"])
+            sections.append(
+                f"## {service} {phase} OPS-{1 + i * size + j}\n"
+                f"Before starting the {phase} for {service} in the {region} region, "
+                f"review the last shift log and check {signal} on the dashboard. "
+                "If the alert returns, stop the rollout and notify the on-call lead. "
+                "Record the outcome in the change request.\n"
+            )
+        (repo / path).write_text("".join(sections))
+    pins = []
+    for i in range(3):
+        if i == 1:
+            first = repo / files[0]
+            first.write_text(first.read_text().replace("dashboard", "monitor", 1))
+        git(repo, "add", "--", *files)
+        git(
+            repo,
+            "-c",
+            "user.name=Bench",
+            "-c",
+            "user.email=bench@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            str(i),
+        )
+        pins.append(git(repo, "rev-parse", "HEAD"))
+    return pins, {"alpha": files[:8], "beta": files[8:]}
+
+
+async def verify(service, previous, spec, sizes, prior, grant):
+    who = service.principal("Bearer " + grant)
+    assert who is not None and who.grants == {s: {"read"} for s in (spec if prior else ["alpha"])}
+    assert service.handbooks.keys() == spec.keys()
+    reused = []
+    snapshots = {}
+    for space, index in service.handbooks.items():
+        if previous.get(space) is index:
+            reused.append(space)
+        (source,) = spec[space]
+        assert len(index.chunks) == sizes[space]
+        assert all(c.commit == source["commit"] and c.source == space for c in index.chunks)
+        ticket = "OPS-" + index.chunks[0].heading.split("OPS-")[1]
+        queries = [ticket, "OPS-900000", "payments retries", "migration", "monitor", "dashboard"]
+        ranked = [index._lexical.rank(q) for q in queries]
+        hits = [await index.search(q, 5, seconds=0) for q in queries]
+        assert len(hits[0]["matches"]) == 1 and hits[1]["matches"] == []
+        snapshots[space] = digest([[c.payload() for c in index.chunks], ranked, hits])
+    return sorted(reused), snapshots
+
+
+def observe(counts, name, fn):
+    def count(*args, **kwargs):
+        counts[args[1] if name == "_git" else name] += 1
+        return fn(*args, **kwargs)
+
+    return count
+
+
+async def run(root, panel, base):
+    files_count, size = PANELS[panel][1:]
+    pins, files = fixture(root / "repo", panel)
+    sizes = {s: len(paths) * size for s, paths in files.items()}
+    token = secrets.token_urlsafe(32)
+    key = "MORGAN_TEAM_KEY_READER"
+    env = {key: token}
+    path = root / "team.json"
+    catalog = root / "db" / "spaces.json"
+    previous, rows, peaks = {}, {}, {}
+    for op, (a, b, access, model, expected) in OPS.items():
+        spec = {
+            space: [
+                {
+                    "name": space,
+                    "checkout": str(root / "repo"),
+                    "commit": pins[i],
+                    "files": files[space],
+                }
+            ]
+            for space, i in [("alpha", a), ("beta", b)]
+        }
+        grants = {s: ["read"] for s in (spec if access else ["alpha"])}
+        config = {
+            "version": 1,
+            "data_dir": str(catalog.parent),
+            "spaces": list(spec),
+            "handbooks": spec,
+            "agents": {"reader": {"token_env": key, "grants": grants}},
+            "handbook_embedding": {"endpoint": "http://127.0.0.1:1/v1", "model": model},
+        }
+        path.write_text(json.dumps(config))
+        counts = Counter()
+        with ExitStack() as stack:
+            for name in ["_git", "read_decision", "refuse_credentials", "_terms", "__init__"]:
+                owner = book._LexicalIndex if name == "__init__" else book
+                stack.enter_context(
+                    patch.object(owner, name, observe(counts, name, getattr(owner, name)))
+                )
+            gc.collect()
+            tracemalloc.start(1)
+            if op == "startup":
+                app = team.build_team_app(team.TeamMemory.from_file(path, env))
+            else:
+                assert await app.state.reload(path, env)
+            peaks[op] = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+
+        if op == "startup":
+            identity = catalog.read_bytes()
+        assert catalog.read_bytes() == identity
+        service = app.state.reload.__self__._service
+        reused, snapshots = await verify(service, previous, spec, sizes, access, token)
+        assert reused == expected
+        rebuilt = [s for s in spec if base or s not in expected]
+        assert counts == Counter(
+            {
+                "rev-parse": 4,
+                "cat-file": files_count,
+                "ls-tree": files_count,
+                "refuse_credentials": files_count,
+                "read_decision": files_count,
+                "__init__": len(rebuilt),
+                "_terms": sum(sizes[s] for s in rebuilt),
+            }
+        ), counts
+        rows[op] = {"counts": counts, "reused": reused, "snapshots": snapshots}
+        previous = service.handbooks
+    return {"pins": pins, "steps": rows}, peaks
+
+
+def measure(panel, revision):
+    here = Path.cwd()
+    assert git(here, "rev-parse", "HEAD") == revision and not git(here, "status", "--porcelain")
+    assert git(here, "--version") == "git version 2.43.0" and platform.python_version() == "3.12.3"
+    assert os.environ["PYTHONHASHSEED"] == "0" and len(os.sched_getaffinity(0)) == 1
+    assert all(
+        Path(module.__file__).resolve().is_relative_to(here)
+        for name, module in sys.modules.items()
+        if name.startswith("morgan_brain")
+    )
+    deps = {
+        name: version(name)
+        for name in ("pydantic", "pydantic-settings", "starlette", "httpx", "sqlite-vec")
+    }
+    assert deps == {
+        "pydantic": "2.14.4",
+        "pydantic-settings": "2.16.4",
+        "starlette": "1.11.2",
+        "httpx": "0.29.0",
+        "sqlite-vec": "0.1.9",
+    }
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+    with (
+        TemporaryDirectory() as tmp,
+        patch.object(socket.socket, "connect", side_effect=AssertionError) as guard,
+    ):
+        work, peaks = asyncio.run(run(Path(tmp), panel, revision == BASE))
+        guard.assert_not_called()
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    assert rss <= 450 * 1024
+    return {
+        "driver": DRIVER,
+        "revision": revision,
+        "panel": panel,
+        "fixture": PANELS[panel],
+        "deps": deps,
+        "work": work,
+        "peak_bytes": peaks,
+        "cpu": list(os.sched_getaffinity(0)),
+        "rss_kib": rss,
+    }
+
+
+def load(path):
+    rows = [json.loads(line) for line in Path(path).read_text().splitlines()]
+    assert len(rows) == 3 and rows[0]["driver"] == DRIVER
+    peaks = [row.pop("peak_bytes") for row in rows]
+    rss = [row.pop("rss_kib") for row in rows]
+    assert rows[0] == rows[1] == rows[2]
+    stable = rows[0]
+    for step in stable["work"]["steps"].values():
+        for key in ("__init__", "_terms"):
+            step["counts"].pop(key, None)
+    return stable, peaks, rss
+
+
+def score(panel, a_path, b_path, revision):
+    a, pa, ra = load(a_path)
+    b, pb, rb = load(b_path)
+    assert a.pop("revision") == BASE and b.pop("revision") == revision and revision != BASE
+    assert a == b and a["panel"] == panel
+    results = {}
+    for op in OPS:
+        left = [r[op] for r in pa]
+        right = [r[op] for r in pb]
+        delta = [x - y for x, y in zip(left, right, strict=True)]
+        pct = [100 * d / x for d, x in zip(delta, left, strict=True)]
+        if op == "access":
+            passed = min(pct) >= 20 and min(delta) >= 2 * 1024**2
+        else:
+            passed = median(right) - median(left) <= max(median(left) * 0.1, 1024**2)
+        results[op] = {
+            "a": left,
+            "b": right,
+            "saved": delta,
+            "pct": pct,
+            "median_pct": median(pct),
+            "passed": passed,
+        }
+    return {
+        "base": BASE,
+        "revision": revision,
+        "panel": panel,
+        "driver": DRIVER,
+        "rss_kib": [ra, rb],
+        "behavior": digest(a["work"]),
+        "operations": results,
+        "passed": all(r["passed"] for r in results.values()),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    result = score(*sys.argv[2:]) if sys.argv[1] == "score" else measure(*sys.argv[1:])
+    print(json.dumps(result, sort_keys=True))
+    if not result.get("passed", True):
+        raise SystemExit(1)
