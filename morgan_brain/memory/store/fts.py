@@ -118,7 +118,7 @@ class FtsIndex:
             sql += candidates.sql
             sql += ")"
             params.extend(candidates.params)
-        sql += " ORDER BY rank LIMIT ?"
+        sql += " ORDER BY rank, rowid LIMIT ?"
         params.append(top_k)
         rows = self._conn.execute(sql, params).fetchall()
         return [str(r["memory_id"]) for r in rows]

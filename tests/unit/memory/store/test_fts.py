@@ -1,3 +1,5 @@
+from contextlib import closing
+
 import pytest
 
 from morgan_brain.memory.store.db import open_db
@@ -26,6 +28,21 @@ def test_is_user_scoped(tmp_path):
     idx.add("a", "harbor", user_id="u1")
     idx.add("b", "harbor", user_id="u2")
     assert idx.search("harbor", user_id="u1", top_k=5) == ["a"]
+
+
+def test_rank_ties_at_limit_follow_rowid_within_scope():
+    with closing(open_db(":memory:")) as conn:
+        idx = FtsIndex(conn)
+        idx.add("z", "harbor", user_id="u")
+        idx.add("foreign", "harbor", user_id="other")
+        idx.add("elsewhere", "harbor", user_id="u", project="other")
+        idx.add("b", "harbor", user_id="u")
+        idx.add("a", "harbor harbor", user_id="u")
+        assert idx.search("harbor", user_id="u", top_k=2) == ["a", "z"]
+
+        # A zero weight on content makes every match tie.
+        conn.execute("INSERT INTO fts_memories(fts_memories, rank) VALUES('rank', 'bm25(0,0,0,0)')")
+        assert idx.search("harbor", user_id="u", top_k=2) == ["z", "b"]
 
 
 def test_survives_reopen(tmp_path):
