@@ -1,0 +1,144 @@
+"""Run hint_timing.py A_ROOT C_ROOT D_ROOT SEED beside timing.py and hint_inputs.py."""
+
+import argparse
+import json
+import os
+import resource
+import subprocess
+import sys
+from datetime import UTC, datetime
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+from random import Random
+from tempfile import TemporaryDirectory
+from time import monotonic_ns
+
+from hint_inputs import fixtures
+from timing import FLOOR_MS, compare, quantile, revision
+
+BASE = "9226100f5596468749b3f58f12690eca59c704ae"
+BOUNDED = "ae2b3fa9d2edbae854d1ae24daf8b770140cb227"
+WORKER = Path(__file__).resolve().with_name("timing.py")
+ORDERS = ("ACD", "DCA", "ADC", "CDA", "DAC", "CAD") * 8
+ARMS = "ACD"
+PAIRS = ("AC", "AD", "CD")
+
+
+def run_worker(root, directory):
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    start = datetime.now(UTC).isoformat()
+    clock = monotonic_ns()
+    raw = subprocess.check_output(  # noqa: S603 - fixed script and interpreter
+        [sys.executable, "-B", WORKER, "--worker", directory],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(root)},
+    )
+    elapsed = monotonic_ns() - clock
+    end = datetime.now(UTC).isoformat()
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    times = json.loads(raw)
+    if list(times) != list(FLOOR_MS):
+        raise ValueError("unexpected worker cases")
+    for case, values in times.items():
+        if len(values) != (3 if case == "reduced" else 12) or min(values) <= 0:
+            raise ValueError("missing or invalid samples")
+    return times, {
+        "utc": [start, end],
+        "elapsed_ns": elapsed,
+        "user_s": after.ru_utime - before.ru_utime,
+        "system_s": after.ru_stime - before.ru_stime,
+        "voluntary": after.ru_nvcsw - before.ru_nvcsw,
+        "involuntary": after.ru_nivcsw - before.ru_nivcsw,
+    }
+
+
+def compare_case(rows, floor):
+    results = {}
+    for pair in PAIRS:
+        i, j = map(ARMS.index, pair)
+        stats = compare([(row[i], row[j]) for row in rows], floor)
+        stats["ns"] = stats.pop("ns_A_C")  # Both entries follow the pair's label.
+        results[pair] = stats
+    return results
+
+
+def pooled_savings(rows):
+    p95 = {arm: quantile([n for row in rows for n in row[i]], 0.95) for i, arm in enumerate(ARMS)}
+    return {a + b: 1 - Fraction(p95[b], p95[a]) for a, b in PAIRS}
+
+
+def tail(rows):
+    """Resample whole triplets, including all three calls per worker."""
+    rng = Random(301)  # noqa: S311 - reproducible bootstrap
+    draws = [pooled_savings(rng.choices(rows, k=len(rows))) for _ in range(10_000)]
+    result = {}
+    for pair, saving in pooled_savings(rows).items():
+        samples = [draw[pair] for draw in draws]
+        result[pair] = {"saving": saving, "ci": [quantile(samples, q) for q in (0.025, 0.975)]}
+    return result
+
+
+def decision(results, cd, seed):
+    if any(case[pair]["veto"] for case in results.values() for pair in ("AD", "CD")):
+        return "reject"
+    low, high = cd["ci"]
+    if high < 0:
+        return "reject"
+    if seed == 68447 and (cd["saving"] < Fraction(3, 100) or low <= 0):
+        return "defer"
+    return "pass"
+
+
+def experiment(roots, seed, directory):
+    heads = {arm: revision(root) for arm, root in roots.items()}
+    if heads["A"] != BASE or heads["C"] != BOUNDED or len(set(heads.values())) != 3:
+        raise ValueError("expected original A, bounded C and distinct D")
+    hashes, reports = {}, {}
+    for case, raw, expected in fixtures(seed):
+        (directory / case).write_bytes(raw)
+        hashes[case] = sha256(raw).hexdigest()
+        reports[case] = expected
+    if list(reports) != list(FLOOR_MS) or len(raw) != 8 * 1024**2:
+        raise ValueError("wrong fixture set or reduced cap")
+    (directory / "reports").write_text(json.dumps(reports))
+    samples = {case: [] for case in reports}
+    workers = []
+    for order in ORDERS:
+        times, diagnostic = {}, {}
+        for arm in order:
+            times[arm], diagnostic[arm] = run_worker(roots[arm], directory)
+        workers.append(diagnostic)
+        for case in reports:
+            samples[case].append([times[arm][case] for arm in ARMS])
+    if heads != {arm: revision(root) for arm, root in roots.items()}:
+        raise ValueError("checkout changed during timing")
+    results = {case: compare_case(rows, FLOOR_MS[case]) for case, rows in samples.items()}
+    p95 = tail(samples["reduced"])
+    return {
+        "heads": heads,
+        "seed": seed,
+        "sha256": hashes,
+        "cpu": sorted(os.sched_getaffinity(0)),
+        "orders": ORDERS,
+        "workers": workers,
+        "triplets_ns_A_C_D": samples,
+        "results": results,
+        "reduced_p95": p95,
+        "decision": decision(results, p95["CD"], seed),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("checks require assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("roots", nargs=3, type=Path)
+    parser.add_argument("seed", type=int, choices=(27931, 68447))
+    args = parser.parse_args()
+    if len(os.sched_getaffinity(0)) != 1:
+        parser.error("pin the process to one CPU")
+    paths = {key: root.resolve() for key, root in zip(ARMS, args.roots, strict=True)}
+    with TemporaryDirectory() as tmp:
+        receipt = experiment(paths, args.seed, Path(tmp))
+    print(json.dumps(receipt, default=float, allow_nan=False, separators=(",", ":")))

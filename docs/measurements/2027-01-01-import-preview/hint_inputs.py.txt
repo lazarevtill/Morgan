@@ -1,0 +1,57 @@
+"""Fresh, exact-size inputs for the descriptor-hint comparison."""
+
+import argparse
+import json
+from unittest.mock import patch
+
+import capacity
+
+ORIGINAL = capacity.fixtures
+WORDS = {
+    27931: "The canoe stopped by a stone pier while the ferry crossed the bay. ",
+    68447: "We found a drawing of bright stars in the margin of an old atlas. ",
+}
+
+
+def fixtures(seed):
+    """Keep role totals, replace turn prose, ordering, metadata and content layout."""
+    for case, original, report in ORIGINAL(seed):
+        data = json.loads(original)
+        data.reverse()
+        slots = []
+        for conversation in data:
+            mapping = conversation["mapping"]
+            conversation["mapping"] = dict(reversed(mapping.items()))
+            for node in mapping.values():
+                message = node["message"]
+                message["create_time"] = 1680000000 + len(slots)
+                parts = [""] if seed == 27931 else ["Field notes", ""]
+                message["content"]["parts"] = parts
+                slots.append(parts)
+
+        def encode():
+            return json.dumps(data, separators=(",", ":"), sort_keys=seed == 27931).encode()
+
+        n, extra = divmod(len(original) - len(encode()), len(slots))
+        assert 24 <= n < 5900
+        for i, parts in enumerate(slots):
+            parts[-1] = (f"Record {i}. " + WORDS[seed] * (n // 50 + 1))[: n + (i < extra)]
+        raw = encode()
+        if case == "multibyte":
+            offset = 65535
+            assert all(chr(c).isalpha() or c in b" ." for c in raw[offset : offset + 4])
+            symbol = "\U0001f6f6" if seed == 27931 else "\U0001f30c"
+            raw = raw[:offset] + symbol.encode() + raw[offset + 4 :]
+        assert len(raw) == len(original) and len(json.loads(raw)) == len(data)
+        yield case, raw, report
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("seed", type=int, choices=WORDS)
+    parser.add_argument("arm", nargs="?", choices="ABCD")
+    args = parser.parse_args()
+    with patch.object(capacity, "fixtures", fixtures):
+        print(json.dumps(capacity.run(args.seed, args.arm), sort_keys=True))

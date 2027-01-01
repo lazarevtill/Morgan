@@ -308,14 +308,22 @@ def _preview_conversation(conversation: dict[str, Any], counts: _PreviewCounts) 
         counts.candidate_chunks += len(split_for_embedding(text))
 
 
+def _preview_text(path: Path) -> str:
+    """Release the binary buffer before parsing the decoded export."""
+    # A single read can reserve the full preview limit even for a tiny export.
+    raw = bytearray()
+    with path.open("rb") as source:
+        while block := source.read(min(64 * 1024, MAX_PREVIEW_BYTES + 1 - len(raw))):
+            raw.extend(block)
+            if len(raw) > MAX_PREVIEW_BYTES:
+                raise ValueError("Export exceeds the preview size limit")
+    return raw.decode("utf-8")
+
+
 def preview_chatgpt(path: Path) -> dict[str, Any]:
     """Count potential fresh imports without consulting any database or model."""
-    with path.open("rb") as source:
-        raw = source.read(MAX_PREVIEW_BYTES + 1)
-    if len(raw) > MAX_PREVIEW_BYTES:
-        raise ValueError("Export exceeds the preview size limit")
     counts = {ARCHIVE_PROJECT: _PreviewCounts(), HOLDOUT_PROJECT: _PreviewCounts()}
-    for conversation in _read_export(raw.decode("utf-8")):
+    for conversation in _read_export(_preview_text(path)):
         identity = str(conversation.get("conversation_id") or conversation.get("id"))
         project = HOLDOUT_PROJECT if is_held_out(identity) else ARCHIVE_PROJECT
         _preview_conversation(conversation, counts[project])
@@ -387,14 +395,16 @@ class _ImportRun:
             return False
         role, source, text = turn
         self.unresolved += role == "user"
-        screened = False
-        for part, piece in enumerate(split_for_embedding(text)):
-            memory_id = _memory_id(str(message["id"]), part)
+        message_id = str(message["id"])
+        pieces = split_for_embedding(text)
+        exact_replay = True
+        for part, piece in enumerate(pieces):
+            memory_id = _memory_id(message_id, part)
             existing = await self.gate.get(memory_id, user_id=self.user_id)
-            if not screened and (existing is None or existing.content != piece):
+            if exact_replay and (existing is None or existing.content != piece):
                 # Whole source, not this piece: a token can cross a split boundary.
                 refuse_credentials(text)
-                screened = True
+                exact_replay = False
             candidate = Memory(
                 id=memory_id,
                 user_id=self.user_id,
@@ -421,6 +431,17 @@ class _ImportRun:
                 pending.append(candidate.id)
                 if self.stored % self.canary_every == 0:
                     await self.canary(pending)
+        if exact_replay:
+            # A shorter turn can match every supplied piece and still omit a stored suffix.
+            next_id = _memory_id(message_id, len(pieces))
+            following = await self.gate.get(next_id, user_id=self.user_id)
+            if (
+                following is not None
+                and following.project == project
+                and following.origin_kind is OriginKind.IMPORT
+                and following.session_id in ("", session_id)
+            ):
+                raise EventIdentityConflict(["content"])
         return True
 
     async def store_conversation(

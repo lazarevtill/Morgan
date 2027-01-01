@@ -1,0 +1,263 @@
+"""Run from a clean product checkout with PYTHONPATH=$PWD on one Linux CPU.
+
+python -B /absolute/path/capacity.py.txt --seed 16711 --manifest
+python -B /absolute/path/capacity.py.txt --seed 16711 --arm A
+
+Use B on the same baseline and C on the candidate. Use 57203 for confirmation.
+Each constrained trial, traced preview and untraced RSS preview has its own process.
+"""
+
+import argparse
+import io
+import json
+import os
+import resource
+import subprocess
+import sys
+import tracemalloc
+from contextlib import redirect_stdout
+from hashlib import sha256
+from itertools import count
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+MIB = 1024**2
+PROJECTS = ("archive/chatgpt", "archive/chatgpt-holdout")
+
+
+def identity(prefix, held):
+    for nonce in count():
+        key = f"{prefix}-{nonce}"
+        if (int(sha256(key.encode()).hexdigest()[:16], 16) % 5 == 0) == held:
+            return key
+
+
+def fixtures(seed):
+    """Yield case name, bytes and exact independent report. No Morgan imports."""
+    alternate = (seed // 100) % 2 == 0
+    phrase = (
+        "The map shows an orchard behind the station and a path to the lake. "
+        if alternate
+        else "The studio has two easels beside the window and room for a table. "
+    )
+
+    def encode(data):
+        separators = (", ", ": ") if alternate else (",", ":")
+        return json.dumps(data, separators=separators, sort_keys=alternate).encode()
+
+    for case, size, conversations, turns in (
+        ("small", 1024, 1, 3),
+        ("medium", 512 * 1024, 4, 31),
+        ("multibyte", 96 * 1024, 2, 13),
+        ("reduced", 8 * MIB, 16, 127),
+    ):
+        data, parts = [], []
+        projects = {
+            name: {
+                "conversations": 0,
+                "eligible_turns": 0,
+                "filtered_turns": 0,
+                "candidate_chunks": 0,
+                "credential_refused_turns": 0,
+                "unresolved_user_turns": 0,
+            }
+            for name in PROJECTS
+        }
+        for index in range(conversations):
+            held = bool(index % 2) != alternate
+            key = identity(f"{seed}-{case}-{index}", held)
+            mapping = {}
+            data.append({"id" if alternate else "conversation_id": key, "mapping": mapping})
+            summary = projects[PROJECTS[held]]
+            summary["conversations"] += 1
+            summary["eligible_turns"] += turns
+            summary["candidate_chunks"] += turns  # Each visible turn fits one chunk.
+            for turn in range(turns):
+                user = (turn % 2 == 0) != alternate
+                summary["unresolved_user_turns"] += user
+                item = f"{key}-{turn}"
+                parts.append([""])
+                mapping[item] = {
+                    "message": {
+                        "id": item,
+                        "author": {"role": "user" if user else "assistant"},
+                        "content": {"content_type": "text", "parts": parts[-1]},
+                        "channel": "final",
+                    }
+                }
+
+        # All structural bytes are known. Distribute the remaining bytes across turns.
+        length, extra = divmod(size - len(encode(data)), len(parts))
+        if not 24 <= length < 6000:
+            raise ValueError("fixture no longer fits one chunk per turn")
+        for i, slot in enumerate(parts):
+            slot[0] = (f"Note {seed}/{i}. " + phrase * (1 + length // len(phrase)))[
+                : length + (i < extra)
+            ]
+        raw = encode(data)
+        if case == "multibyte":
+            # The first byte of a four-byte character closes the first 64 KiB read.
+            offset = 65535
+            symbol = ("🌳" if alternate else "🎨").encode()
+            if not all(chr(x).isalpha() or x in b" ." for x in raw[offset : offset + 4]):
+                raise ValueError("boundary falls outside the generated prose")
+            raw = raw[:offset] + symbol + raw[offset + 4 :]
+        if len(raw) != size or len(json.loads(raw)) != conversations:
+            raise ValueError("invalid fixture")
+        expected = {
+            "schema_version": "morgan.import-preview.v1",
+            "preview_only": True,
+            "projects": projects,
+        }
+        yield case, raw, expected
+
+
+def virtual_bytes():
+    return int(Path("/proc/self/statm").read_text().split()[0]) * os.sysconf("SC_PAGE_SIZE")
+
+
+def peak_kib(field):
+    for line in Path("/proc/self/status").read_text().splitlines():
+        if line.startswith(field + ":"):
+            return int(line.split()[1])
+    raise RuntimeError(f"missing Linux {field}")
+
+
+def rss_kib():
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+
+def child(mode, cap, headroom):
+    from morgan_brain.app import chatgpt_import as preview
+    from morgan_brain.surfaces.cli import __main__ as cli
+
+    root = Path(os.environ["PYTHONPATH"])
+    if not Path(preview.__file__).resolve().is_relative_to(root / "morgan_brain"):
+        raise RuntimeError("product imported outside checkout")
+    if preview.MAX_PREVIEW_BYTES != 256 * MIB or tracemalloc.is_tracing():
+        raise RuntimeError("unexpected initial cap or tracer")
+    preview.MAX_PREVIEW_BYTES = cap
+    path = Path("export.json")
+    argv = ["import", str(path), "--preview", "--json"]
+    stream = io.StringIO()
+    row = {"mode": mode, "cap_bytes": cap}
+    row["vmpeak_before_kib"] = peak_kib("VmPeak")
+    row["vmhwm_before_kib"] = peak_kib("VmHWM")
+    before = virtual_bytes()
+    if mode == "cli":
+        limit = before + headroom * MIB
+        _, hard = resource.getrlimit(resource.RLIMIT_AS)
+        resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+        row.update(headroom_mib=headroom, limit_bytes=limit)
+    row.update(virtual_before_bytes=before, rss_before_kib=rss_kib())
+    if mode == "trace":
+        tracemalloc.start()
+    try:
+        if mode == "cli":
+            with redirect_stdout(stream):
+                status = cli.main(argv)
+        else:
+            report = preview.preview_chatgpt(path)
+            status = 0
+    except MemoryError:
+        status = "MemoryError"
+    if mode == "trace":
+        row["peak_traced_bytes"] = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    row.update(status=status, rss_after_kib=rss_kib(), virtual_after_bytes=virtual_bytes())
+    row["vmpeak_after_kib"] = peak_kib("VmPeak")
+    row["vmhwm_after_kib"] = peak_kib("VmHWM")
+    if status == 0:
+        row["report"] = json.loads(stream.getvalue()) if mode == "cli" else report
+    elif status != "MemoryError" or stream.getvalue():
+        raise RuntimeError("unexpected preview failure or partial output")
+    print(json.dumps(row))
+
+
+def run_trial(folder, mode, cap, headroom, expected):
+    args = [sys.executable, "-B", str(Path(__file__).resolve()), "_child", mode, str(cap)]
+    proc = subprocess.run(  # noqa: S603 - same interpreter and driver, fixed trial arguments
+        [*args, str(headroom)],
+        cwd=folder,
+        env={
+            "HOME": folder,
+            "XDG_CONFIG_HOME": folder,
+            "MORGAN_DATA_DIR": folder,
+            "TMPDIR": folder,
+            "PYTHONPATH": str(Path.cwd()),
+            "PYTHONHASHSEED": "0",
+            "PYTHONNOUSERSITE": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
+        },
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    row = json.loads(proc.stdout)
+    if row["status"] == 0:
+        # Compare serialized values too, so booleans and integers cannot alias.
+        if json.dumps(row.pop("report"), sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise ValueError("unexpected preview report")
+    elif row["status"] != "MemoryError":
+        raise ValueError("unexpected trial status")
+    if list(Path(folder).iterdir()) != [Path(folder) / "export.json"]:
+        raise RuntimeError("unexpected files after preview")
+    return row
+
+
+def run(seed, arm):
+    result = {"seed": seed, "manifest": {}}
+    trials = []
+    for case, raw, expected in fixtures(seed):
+        result["manifest"][case] = {
+            "bytes": len(raw),
+            "sha256": sha256(raw).hexdigest(),
+            "expected": expected,
+        }
+        if arm is None or (case == "reduced" and arm == "B"):
+            continue
+        cap = len(raw) if arm == "B" or case == "reduced" else 256 * MIB
+        with TemporaryDirectory() as folder:
+            (Path(folder) / "export.json").write_bytes(raw)
+
+            jobs = []
+            if case != "reduced":
+                jobs.extend(("cli", h, rep) for h in (64, 128, 384) for rep in (1, 2))
+            if arm != "B":
+                jobs.extend([("trace", 0, 1), ("rss", 0, 1)])
+            for mode, headroom, repeat in jobs:
+                row = run_trial(folder, mode, cap, headroom, expected)
+                trials.append({"case": case, "repeat": repeat, **row})
+    if arm:
+        failures = [t for t in trials if t["status"] == "MemoryError"]
+        passed = not failures
+        if arm == "A":
+            cells = [(t["case"], t.get("headroom_mib")) for t in failures]
+            passed = all(h in (64, 128) for _, h in cells) and len(set(cells)) < len(cells)
+        result.update(
+            arm=arm,
+            python=sys.version.split()[0],
+            cpu=sorted(os.sched_getaffinity(0)),
+            trials=trials,
+            memory_errors=len(failures),
+            capacity_passed=passed,
+        )
+    return result
+
+
+if __name__ == "__main__":
+    if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12):
+        raise RuntimeError("run under Linux CPython 3.12")
+    if sys.argv[1:2] == ["_child"]:
+        child(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+    else:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--seed", required=True, type=int)
+        group = parser.add_mutually_exclusive_group(required=True)
+        group.add_argument("--manifest", action="store_true")
+        group.add_argument("--arm", choices="ABC")
+        args = parser.parse_args()
+        if args.arm and len(os.sched_getaffinity(0)) != 1:
+            parser.error("pin the process to one CPU")
+        print(json.dumps(run(args.seed, args.arm), sort_keys=True))

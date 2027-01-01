@@ -1,0 +1,121 @@
+"""Warm full-function timings. Run from any directory with A root, C root, seed."""
+
+import hashlib
+import json
+import math
+import os
+import random
+import runpy
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from statistics import median
+
+HERE = Path(__file__).resolve()
+FLOOR_MS = {"small": 0.25, "medium": 1, "multibyte": 1, "reduced": 5}
+
+
+def worker(directory):
+    from morgan_brain.app import chatgpt_import as preview
+
+    assert Path(preview.__file__).resolve().parents[2] == Path.cwd()
+    assert preview.MAX_PREVIEW_BYTES == 256 * 1024**2
+    times = {}
+    for case, expected in json.loads((directory / "reports").read_text()).items():
+        path = directory / case
+        if case == "reduced":
+            preview.MAX_PREVIEW_BYTES = 8 * 1024**2
+        assert preview.preview_chatgpt(path) == expected
+        times[case] = []
+        for _ in range(3 if case == "reduced" else 12):
+            start = time.perf_counter_ns()
+            observed = preview.preview_chatgpt(path)
+            times[case].append(time.perf_counter_ns() - start)
+            assert observed == expected
+    return times
+
+
+def quantile(values, q):
+    return sorted(values)[math.ceil(q * len(values)) - 1]
+
+
+def compare(pairs, floor_ms):
+    a, c = zip(*pairs, strict=True)
+    rng = random.Random(301)
+    ratios = [median(y) / median(x) - 1 for x, y in pairs]
+    boot = [median(rng.choices(ratios, k=len(pairs))) for _ in range(10000)]
+    stats = {
+        "median": [median(map(median, arm)) for arm in (a, c)],
+        "p95": [quantile(sum(arm, []), 0.95) for arm in (a, c)],
+        "p99": [quantile(sum(arm, []), 0.99) for arm in (a, c)],
+    }
+    veto = []
+    for metric in ("median", "p95"):
+        old, new = stats[metric]
+        if new > old * 1.10 and new - old > floor_ms * 1e6:
+            veto.append(metric)
+    return {
+        "ns_A_C": stats,
+        "paired_change": median(ratios),
+        "ci": [quantile(boot, q) for q in (0.025, 0.975)],
+        "veto": veto,
+    }
+
+
+def revision(path):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=path, text=True).strip()
+
+    assert not git("status", "--porcelain")
+    return git("rev-parse", "HEAD")
+
+
+def experiment(base, candidate, seed, directory):
+    roots = {"A": base, "C": candidate}
+    heads = {key: revision(path) for key, path in roots.items()}
+    fixtures = runpy.run_path(str(HERE.with_name("capacity.py.txt")))["fixtures"]
+    hashes, reports = {}, {}
+    for case, raw, expected in fixtures(seed):
+        (directory / case).write_bytes(raw)
+        hashes[case] = hashlib.sha256(raw).hexdigest()
+        reports[case] = expected
+    assert list(reports) == list(FLOOR_MS) and len(raw) == 8 * 1024**2
+    (directory / "reports").write_text(json.dumps(reports))
+    samples = {case: [] for case in reports}
+    for block in range(8):
+        times = {}
+        for key in "AC" if block % 2 == 0 else "CA":
+            times[key] = json.loads(
+                subprocess.check_output(
+                    [sys.executable, HERE, "--worker", directory],
+                    cwd=roots[key],
+                    env={**os.environ, "PYTHONPATH": str(roots[key])},
+                )
+            )
+        for case in reports:
+            samples[case].append([times[key][case] for key in "AC"])
+    assert heads == {key: revision(path) for key, path in roots.items()}
+    return {
+        "heads": heads,
+        "seed": seed,
+        "sha256": hashes,
+        "cpu": sorted(os.sched_getaffinity(0)),
+        "results": {case: compare(rows, FLOOR_MS[case]) for case, rows in samples.items()},
+        "paired_ns_A_C": samples,
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Checks require assertions enabled")
+    if sys.argv[1] == "--worker":
+        result = worker(Path(sys.argv[2]))
+    else:
+        _, a, c, seed = sys.argv
+        assert compare([([10000000], [11400000])] * 8, 1)["veto"] == ["median", "p95"]
+        assert not compare([([10000], [20000])] * 8, 1)["veto"]
+        with tempfile.TemporaryDirectory() as tmp:
+            result = experiment(Path(a).resolve(), Path(c).resolve(), int(seed), Path(tmp))
+    print(json.dumps(result))

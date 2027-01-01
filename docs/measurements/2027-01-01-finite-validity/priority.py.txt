@@ -1,0 +1,125 @@
+"""Independent gate regression cases for competing errors and reopened histories."""
+import asyncio
+import json
+import tempfile
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.errors import HistoricalIntervalConflict, SourceProtectionError
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.migrations import DatabaseNeedsMigration
+from morgan_brain.memory.revisions import RevisionError
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import Memory, TemporalFact
+
+T = datetime(2031, 4, 3, 10, tzinfo=UTC)
+ctx = dict(user_id="one", project="sample")
+
+
+def day(n):
+    return T + timedelta(days=n) if n is not None else None
+
+
+def check(condition, reason):
+    if not condition:
+        raise AssertionError(reason)
+
+
+def fact(name="proposal", start=2, end=1, root="live", source="user_stated"):
+    return TemporalFact(**ctx, id=name, subject="desk", predicate="colour", object=name,
+                        valid_from=day(start), valid_to=day(end), source=source,
+                        author_id="one", scope="shared", confidence=0.875,
+                        support_event_ids=[root])
+
+
+def gate(conn, reason=None):
+    return MemoryGate(build_memory_module(conn, embedder=None, dim=16, clock=lambda: T),
+                      read_only_reason=reason)
+
+
+async def seed(g):
+    for name, parent, project in [("old", [], "sample"), ("live", ["old"], "sample"),
+                                  ("other", [], "elsewhere")]:
+        when = day(-12 if parent else -13)
+        await g.store(Memory(user_id="one", project=project, id=name, content="sample " + name,
+                             source="user_stated", author_id="one", effective_at=when,
+                             created_at=when, revises_event_ids=parent))
+    await g.upsert_fact(fact("head", -2, None))
+    await g.upsert_fact(fact("past", -4, -2))
+    await g.upsert_fact(fact("next", 5, None))
+
+
+async def inspect(g, cancelled):
+    ids = ["past", "head", "next"]
+    evidence = await g.evidence(**ctx, evidence_ids=ids + ["proposal"], effective_at=T)
+    check(evidence.missing_ids == ["proposal"], "missing")
+    check([m.id for m in evidence.records] == ids, "order")
+    bounds = [(-4, -2, None), (-2, 5, "next"), (5, 5 if cancelled else None, None)]
+    for m, (a, b, successor) in zip(evidence.records, bounds, strict=True):
+        check((m.valid_from, m.valid_to, m.superseded_by) == (day(a), day(b), successor),
+              "history")
+        check((m.source.value, m.author_id, m.scope.value, m.confidence, m.support_event_ids,
+               m.support_state) == ("user_stated", "one", "shared", 0.875, ["live"], "current"),
+              "provenance")
+    for d, wanted in [(-4, ["past"]), (-2, ["head"]), (0, ["head"]), (4, ["head"]),
+                      (5, [] if cancelled else ["next"])]:
+        actual = await g.current_facts(**ctx, effective_at=day(d))
+        check([f.id for f in actual] == wanted, "effective")
+    return evidence.records
+
+
+inferred = dict(source="agent_inferred")
+collision = dict(name="live", root="other", **inferred)
+# Each proposed fact has competing errors. Require the original refusal to win.
+cases = [
+    (DatabaseNeedsMigration, "pending", collision),
+    (ValueError, "ID is already used by an event", collision),
+    (ValueError, "scoped source events", dict(root="other", **inferred)),
+    (RevisionError, "stale_revision_basis", dict(root="old", **inferred)),
+    (SourceProtectionError, "user statement", inferred),
+    (SourceProtectionError, "user statement", dict(source="unknown")),
+    (ValueError, "existing scheduled timeline head", {}),
+    (HistoricalIntervalConflict, "positive validity", dict(start=None, end=-5)),
+    (HistoricalIntervalConflict, "positive validity", dict(start=-5, end=-5)),
+    (HistoricalIntervalConflict, "overlaps", dict(start=-5, end=-3)),
+]
+
+
+async def run(path, exc, marker, fields, cancelled):
+    with closing(open_db(path)) as conn:
+        g = gate(conn)
+        await seed(g)
+        if cancelled:
+            await g.close_fact("next", **ctx, now=T)
+        original = await inspect(g, cancelled)
+        candidate = fact(**fields)
+        unmodified = candidate.model_copy(deep=True)
+        before = conn.serialize()
+        writer = gate(conn, "pending") if exc is DatabaseNeedsMigration else g
+        try:
+            await writer.upsert_fact(candidate, now=T)
+        except exc as error:
+            check(type(error) is exc and marker in str(error), marker)
+        else:
+            raise AssertionError(marker)
+        check(not conn.in_transaction and conn.serialize() == before, "atomicity")
+        check(candidate == unmodified, "caller")
+        check(await inspect(g, cancelled) == original, "after refusal")
+    with closing(open_db(path)) as reopened:
+        check(await inspect(gate(reopened), cancelled) == original, "after reopen")
+
+
+async def main():
+    n = 0
+    for exc, marker, fields in cases:
+        for cancelled in ([False, True] if exc is SourceProtectionError else [False]):
+            with tempfile.TemporaryDirectory() as tmp:
+                await run(str(Path(tmp) / "check.db"), exc, marker, fields, cancelled)
+            n += 1
+    print(json.dumps({"priority_checks": n, "unchanged": n, "reopened": n}))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

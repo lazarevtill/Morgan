@@ -1,0 +1,154 @@
+"""Offline team decision lookup controls. Run with python -B from the measured checkout."""
+import asyncio
+import hashlib
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import httpx
+import structlog
+
+from morgan_brain import team_handbook as hb
+from morgan_brain.surfaces import team_memory as tm, team_models
+from tests.benchmarks.handbook_requests import git
+from tests.integration.test_team_handbook import configure, headers
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def decision(key, body, after=None):
+    status = "superseded" if key == "KIT-61" else "accepted"
+    day = "2022-03-01" if after else "2022-02-01"
+    previous = f"supersedes: {after}\n" if after else ""
+    return f"---\ndecision: {key}\nstatus: {status}\neffective: {day}\n{previous}---\n{body}"
+
+
+def snapshot(root):
+    root.mkdir()
+    git(root, "init", "-q", "--template=", "--object-format=sha1")
+    pins = {}
+    for version in ("spring", "winter"):
+        files = {}
+        for space in ("alpha", "beta"):
+            pages = {
+                "mention": "KIT-61 KIT-61 KIT-61 KIT-61",
+                "shelf": decision("KIT-61", f"{space} {version} approvals from the finance desk."),
+                "new": decision("KIT-92", "Revised approvals policy.", "KIT-61"),
+                "references": "Issue OPS-77 and missing DOC-88, cited by both plans.",
+                "lower": decision("map-37", "local atlas"),
+                "upper": decision("MAP-37", "regional atlas"),
+                "atlas": "MAP-37 MAP-37 MAP-37",
+            }
+            files[space] = {f"{space}-{k}.md": v for k, v in pages.items()}
+            for path, text in files[space].items():
+                (root / path).write_text(text, encoding="utf-8")
+        git(root, "add", "--", ".")
+        git(root, "commit", "-qm", version)
+        pins[git(root, "rev-parse", "HEAD")] = files
+    (root / "alpha-shelf.md").write_text("working tree draft")
+    return pins
+
+
+async def guard(tmp):
+    repo = tmp / "books"
+    pins = snapshot(repo)
+    a, b = pins
+    cfg, env = configure(tmp, (repo, a), "http://127.0.0.1:1/v1")
+    config = json.loads(cfg.read_text())
+    source = config["handbooks"]["alpha"][0]
+    source["files"] = list(pins[a]["alpha"])
+    config["handbooks"]["beta"] = [source | {"files": list(pins[a]["beta"])}]
+    cfg.write_text(json.dumps(config))
+    deny = tmp / "deny.json"
+    deny.touch(mode=0o600)
+    deny.write_text('{"version":1,"revoked_agents":[]}')
+    app = tm.build_team_app(tm.TeamMemory.from_file(cfg, env), revocations=deny)
+    controls, targets, promoted = [], [], []
+    owner_first = 0
+
+    async def read(key, pin, *, space="alpha", cutoff=None, status=200, target=False):
+        nonlocal owner_first
+        request = {"query": key, "limit": 20}
+        if cutoff:
+            request["as_of"] = cutoff
+        who = "B" if space == "beta" or status == 403 else "R"
+        reply = await api.post(
+            f"/v1/spaces/{space}/recall", json=request, headers=headers(env, who)
+        )
+        assert reply.status_code == status
+        data = reply.json()
+        row = [space, who, request, status, data]
+        (targets if target else controls).append(row)
+        if status != 200:
+            assert set(data) == {"error"}
+            return
+        assert data["space"] == space and data["memories"] == []
+        assert data["handbook"]["mode"] == "lexical_only"
+        hits = data["handbook"]["matches"]
+        for hit in hits:
+            assert (hit["source"], hit["commit"]) == ("runbook", pin)
+            text = pins[pin][space][hit["path"]]
+            assert hit["text"] == text and hit["heading"] == ""
+            assert (hit["first_line"], hit["last_line"]) == (1, len(text.splitlines()))
+        if target:
+            owner = f"{space}-shelf.md"
+            assert {h["path"] for h in hits} == {owner, f"{space}-new.md", f"{space}-mention.md"}
+            assert len(hits) == 3
+            declaration, = (h for h in hits if h["path"] == owner)
+            assert declaration["decision"] == "KIT-61" and declaration["status"] == "superseded"
+            assert declaration["superseded_by"] == [{"decision": "KIT-92", "effective": "2022-03-01"}]
+            owner_first += hits[0] == declaration
+            promoted.append([declaration, *(h for h in hits if h != declaration)])
+        return [h["path"] for h in hits]
+
+    async def check(pin):
+        for key in ("KIT-61", "kit-61", " Kit-61 "):
+            await read(key, pin, target=True)
+        await read("KIT-61", a, space="beta", target=True)
+        for key in ("MAP-37", "map-37", "Map-37"):
+            assert len(await read(key, pin)) == 3
+        for key in ("approvals", "approvals in KIT-61", "KIT-61 OPS-77", "KIT-61"):
+            assert await read(key, pin)
+        for key in ("OPS-77", "DOC-88"):
+            assert await read(key, pin) == ["alpha-references.md"]
+        assert await read("DOC-89", pin) == []
+        before = "2022-02-28T23:59:59.999999Z"
+        assert await read("KIT-61", pin, cutoff=before) == ["alpha-shelf.md"]
+        assert await read("KIT-61", pin, cutoff="2022-03-01T00:00:00Z") == ["alpha-new.md"]
+        await read("KIT-61", pin, status=403)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://team", trust_env=False) as api:
+        await check(a)
+        source["commit"] = b
+        source["files"].append("missing.md")
+        cfg.write_text(json.dumps(config))
+        assert not await app.state.reload(cfg, env)
+        await check(a)
+        source["files"].pop()
+        cfg.write_text(json.dumps(config))
+        assert await app.state.reload(cfg, env)
+        await check(b)
+        deny.write_text('{"version":1,"revoked_agents":["reader"]}')
+        assert await app.state.reload(cfg, env)
+        await read("KIT-61", b, status=401)
+        await read("KIT-61", a, space="beta", target=True)
+    return dict(pins=list(pins), inputs=digest(pins), control_count=len(controls),
+                controls=digest(controls), target_count=len(targets), targets=digest(targets),
+                owner_first=owner_first, owner_promoted=digest(promoted))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
+    offline = Mock(spec_set=["embed", "embed_batch"])
+    with (tempfile.TemporaryDirectory() as d,
+          patch.object(team_models, "_handbook_embedder", return_value=offline),
+          patch.object(hb, "MIN_SECONDS", float("inf"))):
+        result = asyncio.run(guard(Path(d)))
+        assert not offline.mock_calls
+    print(json.dumps(result, sort_keys=True))

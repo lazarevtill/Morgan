@@ -1,0 +1,170 @@
+"""Independent lifetime checks. Run from an exact checkout with local dependencies supplied."""
+
+import io
+import json
+import os
+import subprocess
+import sys
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+HEAD = "420b4a805f8485beebf4e449b648b223a0f9b56f"
+if not __debug__:
+    raise RuntimeError("Run with assertions enabled")
+assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == HEAD
+root = Path.cwd()
+scratch = TemporaryDirectory()
+work = Path(scratch.name)
+for key in list(os.environ):
+    if key.startswith("MORGAN_"):
+        del os.environ[key]
+data = work / "memory"
+for key in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA"]:
+    os.environ[key] = str(work)
+os.environ.update(MORGAN_DATA_DIR=str(data), MORGAN_EMBEDDING_BACKEND="hash")
+
+from morgan_brain.app import chatgpt_import as reader
+from morgan_brain.surfaces.cli import __main__ as cli
+
+assert Path(reader.__file__).resolve().is_relative_to(root)
+assert reader.MAX_PREVIEW_BYTES == 256 * 1024**2
+
+
+def pick(held):
+    ids = (f"synthetic-{i}" for i in range(100))
+    return next(s for s in ids if (int(sha256(s.encode()).hexdigest()[:16], 16) % 5 == 0) == held)
+
+
+def conversation(identity, turns):
+    mapping = {}
+    for i, (role, text) in enumerate(turns):
+        mapping[str(i)] = {
+            "message": {
+                "id": f"{identity}-entry-{i}",
+                "author": {"role": role},
+                "channel": "final",
+                "create_time": 1711111111 + i,
+                "content": {"content_type": "text", "parts": [text]},
+            }
+        }
+    return {"id": identity, "mapping": mapping}
+
+
+def call(*extra):
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        code = cli.main(["import", "synthetic-only.json", *extra])
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def snapshot():
+    return {
+        p.relative_to(data): sha256(p.read_bytes()).digest() for p in data.rglob("*") if p.is_file()
+    }
+
+
+def fail(*args, **kwargs):
+    raise AssertionError("Unexpected side effect")
+
+
+class Framed(io.BytesIO):
+    def read(self, n):
+        assert 0 < n <= min(65536, limit + 1 - self.tell())
+        b = super().read(min(n, 8191 if self.tell() else 65536))
+        self.total = self.tell()
+        return b
+
+
+file = Path("synthetic-only.json")
+emoji = "\U0001f68c"
+rows = [
+    conversation(pick(False), [("assistant", emoji + " synthetic-only"), ("tool", "skip")]),
+    conversation(pick(True), [("user", "p" * 6001)]),
+]
+raw = json.dumps(rows, ensure_ascii=False).encode()
+raw = b" " * (65535 - raw.index(emoji.encode())) + raw
+limit = len(raw)
+assert raw.index(emoji.encode()) == 65535
+expected = {}
+for name, chunks, users, skipped in (
+    ("archive/chatgpt", 1, 0, 1),
+    ("archive/chatgpt-holdout", 2, 1, 0),
+):
+    expected[name] = {
+        "conversations": 1,
+        "eligible_turns": 1,
+        "filtered_turns": skipped,
+        "candidate_chunks": chunks,
+        "credential_refused_turns": 0,
+        "unresolved_user_turns": users,
+    }
+report = {"projects": expected, "schema_version": "morgan.import-preview.v1", "preview_only": True}
+error = "Cannot preview export: invalid format, unreadable file or preview size limit."
+with chdir(work):
+    for iteration in range(2):
+        before = snapshot()
+        assert bool(before) == bool(iteration)
+        with (
+            patch.object(reader, "MAX_PREVIEW_BYTES", limit),
+            patch.object(cli, "settings_for", fail),
+            patch("sqlite3.connect", fail),
+            patch("socket.socket.connect", fail),
+            patch("morgan_brain.surfaces.cli.commands.build_memory_context", fail),
+        ):
+            for blob, failure in [
+                (raw, None),
+                (raw + b"\xff", ValueError),
+                (raw[:65537], UnicodeDecodeError),
+                (raw[:-2], json.JSONDecodeError),
+            ]:
+                source = Framed(blob)
+                with patch.object(Path, "open", return_value=source):
+                    try:
+                        assert reader.preview_chatgpt(file) == report and failure is None
+                    except ValueError as exc:
+                        assert type(exc) is failure
+                        if failure is ValueError:
+                            assert str(exc) == "Export exceeds the preview size limit"
+                    assert source.closed and source.total == len(blob)
+                file.write_bytes(blob)
+                if failure:
+                    assert call("--preview") == (1, "", error + "\n")
+                    assert call("--preview", "--json") == (
+                        1,
+                        json.dumps({"error": error}) + "\n",
+                        "",
+                    )
+                else:
+                    status, text, err = call("--preview", "--json")
+                    assert status == 0 and not err and json.loads(text) == report
+            assert snapshot() == before and data.exists() == bool(iteration)
+        file.write_bytes(raw)
+        status, text, err = call("--json")
+        assert status == 0, text
+        result = json.loads(text)
+        assert result["memories"] == (3 if iteration == 0 else 0), result
+
+scratch.cleanup()
+print(
+    json.dumps(
+        {
+            "revision": HEAD,
+            "python": sys.version.split()[0],
+            "fixture": sha256(raw).hexdigest(),
+            "source_bytes": limit,
+            "multibyte_offset": 65535,
+            "controlled_reads": 8,
+            "cli_previews": 14,
+            "archive_chunks": 1,
+            "holdout_chunks": 2,
+            "fresh": 3,
+            "replay": 0,
+            "memory_unchanged": True,
+            "passed": True,
+        },
+        sort_keys=True,
+    )
+)

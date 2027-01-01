@@ -1,0 +1,35 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from itertools import permutations
+import runpy,json
+f=runpy.run_path(str(Path(__file__).with_name('verify.py')))
+hb,git=f['hb'],f['git']
+with TemporaryDirectory() as d:
+    repo=Path(d)/'books'
+    paths,_=f['repo'](repo)
+    (repo/'archive.md/sibling.md').write_text('unlisted')
+    git(repo,'add','archive.md/sibling.md')
+    git(repo,'commit','-qm','Sibling')
+    pin=git(repo,'rev-parse','HEAD')
+    def load(names):
+        return hb.load_handbooks([hb.HandbookSource(name='site',checkout=str(repo),commit=pin,files=names)])
+    reasons={'archive.md':'Only regular Git blobs','bad.md':'overlong line','archive.md/missing.md':'absent'}
+    errors=[]
+    for order in permutations(reasons):
+        with patch.object(hb,'_git',wraps=hb._git) as spy:
+            try: load(list(order))
+            except ValueError as exc:
+                assert reasons[order[0]] in str(exc)
+                errors.append(str(exc))
+            else: raise AssertionError
+        assert all(c.args[1]!='cat-file' or c.args[3]==git(repo,'rev-parse',pin+':bad.md') for c in spy.call_args_list)
+    files=paths[:32]+['archive.md/index.md']+paths[32:]
+    with patch.object(hb,'_git',wraps=hb._git) as spy:
+        out=load(files)
+    assert [c.path for c in out]==files and out[32].text=='ok'
+    calls=[c.args[1:] for c in spy.call_args_list]
+    assert len(calls)==72 and [a[0] for a in calls[:2]]==['rev-parse']*2
+    assert calls[2::2]==[('ls-tree','-zl',pin,'--',n) for n in files]
+    assert calls[3::2]==[('cat-file','blob',git(repo,'rev-parse',pin+':'+n)) for n in files]
+    print(json.dumps(dict(refusals=len(errors),calls=len(calls),ordered=f['digest']([errors,calls,[c.payload() for c in out]]))))

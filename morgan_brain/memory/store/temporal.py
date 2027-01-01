@@ -324,6 +324,9 @@ class SqliteTemporalStore:
                     start = _dt(row["valid_from"])
                     if start is not None and _instant(start) > _instant(fact.valid_from):
                         fact.valid_from = start
+            # Clamping a stale clock can consume the entire proposed interval.
+            if fact.valid_to is not None and _instant(fact.valid_from) >= _instant(fact.valid_to):
+                raise ValueError("Fact requires a positive validity interval")
             fact.last_confirmed = fact.valid_from if implicit_start else now
             # A scheduled assertion must not close today's predecessor before its
             # effective start. Historical writes retain their existing closure semantics.

@@ -1,0 +1,119 @@
+"""Validate public annotation offsets. No retrieval, model or network access."""
+
+import hashlib
+import json
+import re
+import sys
+import unicodedata
+from collections import Counter, defaultdict
+from itertools import combinations
+from pathlib import Path
+from urllib.parse import unquote
+
+YEARS = re.compile(r"(?<!\d)\d{4}(?!\d)")
+TRAIN = "99eec0514569ecbdea087ae3751a1e7d5ae0e45fcf82f9b4e9226f30967939b5"
+QUAC = "09e622916280ba04c9352acb1bc5bbe80f11a2598f6f34e934c51d9e6570f378"
+
+
+def digest(value):
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def checked(path, length, expected):
+    assert path.stat().st_size == length
+    raw = path.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == expected
+    return json.loads(raw)
+
+
+def normal(s):
+    s = unicodedata.normalize("NFKC", unquote(s)).replace("_", " ").casefold()
+    return " ".join(re.findall(r"\w+", s))
+
+
+def components(records, excluded):
+    parent = list(range(len(records)))
+    seen, titles = {}, set()
+
+    def root(i):
+        while parent[i] != i:
+            i = parent[i]
+        return i
+
+    for i, doc in enumerate(records):
+        page = normal(doc["link"].removeprefix("/wiki/"))
+        assert page and page not in excluded
+        titles.add(page)
+        keys = [("page", page), ("body", normal("\n".join(doc["paras"])))]
+        keys += [("question", normal(q)) for q, _ in doc["questions"]]
+        for key in keys:
+            if key[1]:
+                a, b = root(i), root(seen.setdefault(key, i))
+                parent[max(a, b)] = min(a, b)
+    return [root(i) for i in range(len(records))], len(titles)
+
+
+def support(paras, spans):
+    if spans == [{"answer": "", "para": 0, "from": 0, "end": 0}]:
+        return [], set()
+    assert spans
+    refs, answers = set(), set()
+    for s in spans:
+        i, a, b = s["para"], s["from"], s["end"]
+        assert 0 <= i < len(paras) and 0 <= a < b <= len(paras[i])
+        assert s["answer"].strip() and paras[i][a:b] == s["answer"]
+        refs.add(i)
+        answers.add(s["answer"].casefold())
+    return sorted(refs), answers
+
+
+def prepare(data, quac):
+    records = checked(data, 4064336, TRAIN)
+    earlier = {normal(r["title"]) for r in checked(quac, 8929167, QUAC)["data"]}
+    assert len(earlier) == 721
+    groups, pages = components(records, earlier)
+    labels, pairs, used, counts = [], [], set(), Counter()
+    for doc, component in zip(records, groups, strict=True):
+        paras = doc["paras"]
+        counts.update(records=1, paragraphs=len(paras), long=sum(len(p) > 1200 for p in paras))
+        assert all(p.strip() for p in paras)
+        templates = defaultdict(list)
+        for q, spans in doc["questions"]:
+            refs, answers = support(paras, spans)
+            n = len(YEARS.findall(q))
+            if refs:
+                counts.update(positive=1, spans=len(spans))
+            if n == 2 and 1 <= len(refs) <= 2:
+                template = YEARS.sub("_", q.casefold())
+                templates[template].append((len(labels), q, set(refs), answers))
+            labels.append({"gold": refs, "component": component, "years": n})
+        for entries in templates.values():
+            for (i, q, g, a), (j, t, h, b) in combinations(entries, 2):
+                if q.casefold() == t.casefold() or g & h or a & b:
+                    continue
+                pairs.append((i, j))
+                used.update((doc["link"], s) for s in (q, t))
+    assert (len(records), pages, len(labels), len(pairs), len(used)) == (320, 318, 1171, 191, 136)
+    assert (counts["positive"], counts["spans"], counts["paragraphs"]) == (982, 1080, 15655)
+    summary = dict(
+        counts,
+        train=TRAIN,
+        quac=QUAC,
+        pages=pages,
+        quac_titles=len(earlier),
+        overlap=0,
+        questions=len(labels),
+        components=len(set(groups)),
+        pair_components=len({labels[i]["component"] for i, _ in pairs}),
+        distinct_page_questions_in_pairs=len(used),
+        pairs=len(pairs),
+        assignment=digest([labels, pairs]),
+    )
+    return records, labels, pairs, summary
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 3:
+        raise SystemExit("Expected python -B inputs.py.txt TRAIN QUAC")
+    print(json.dumps(prepare(*map(Path, sys.argv[1:]))[-1], sort_keys=True))

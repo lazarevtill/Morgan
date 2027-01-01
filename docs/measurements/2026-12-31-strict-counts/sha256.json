@@ -1,0 +1,17 @@
+{
+  "b2-dev4-candidate.json": "974865d16e40eba5cde6d4f3dd734726a9bac3270d1b409835e29c38de06c897",
+  "b2-dev4-main.json": "e7591c8e57680b52e008f007d5100e72a566c3334dc3a34c201b88ed4cc5a76e",
+  "b2-dev4-score.json": "5adf910aa9a83ab38a691389ae8d9db4c54cd2a87a5ad78ee67dca3ee606c4d2",
+  "b2-dev9-candidate.json": "5405b4fc2d2b413d26987c4d4af54fce002f37d676f4227c7893ae701c671b13",
+  "b2-dev9-main.json": "3076b26bf12eadff7a55324da2a06b7d4d6b2a0b7e75b377c2ab4691bd7deeee",
+  "b2-dev9-score.json": "e34964c3ef503b461fa55ddf9d3a1e38472ace4228c14271a1c341c491d0c443",
+  "b2-guard-base.json": "64cf4696859d96d1e8f223f16068a829e531a8afedd5bc3bc0d70e91fea4b5cd",
+  "b2-guard-candidate.json": "0184ea00095caad5b38015ec4eb892d15a32dcfd52476d35f76035a119720274",
+  "b2-guard.py": "35382a8583a72dd4155a2e74c5332232054fb57613322712b909d288b831d2e6",
+  "b2-held4-candidate.json": "326b858f1ea312782066517e619334c018fed2e5348288d30bc42b150e29013b",
+  "b2-held4-main.json": "8a8461d51c4151340bba45b811ccf0078f154b62c7dd21b16e3970aaf5014b52",
+  "b2-held4-score.json": "c07c22878753c6b4f19ba0501fd44093b8ade740854f91e7c1d5893dd13f2cc2",
+  "b2-held9-candidate.json": "fe6491708ed50ab5fcbc8edebee8a0e45d71bdecbb41d2bd2ea9ddbcc5414058",
+  "b2-held9-main.json": "5fb74bbc2d7a4815da62eeeca7bf287a88e246ba498f31ab21fbee49283d2569",
+  "b2-held9-score.json": "3395c17a4161f7a8556f8bcd030186dce1332e0e94519581863ddf0bd736de22"
+}

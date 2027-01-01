@@ -1,0 +1,112 @@
+"""Run python -B worker.py DIR A (or O) in the frozen checkout on one Linux CPU."""
+
+import asyncio
+import json
+import logging
+import os
+import sys
+from contextlib import closing, nullcontext
+from hashlib import sha256
+from pathlib import Path
+from time import perf_counter_ns
+from unittest.mock import patch
+
+import morgan_brain
+from morgan_brain.composition import build_memory_module
+from morgan_brain.logging_setup import configure_logging
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_readonly
+from morgan_brain.memory.store.fts import FtsIndex
+from morgan_brain.models import MemoryQuery
+from tests.benchmarks import scoped_recall as sr
+
+import inputs
+
+SEED = 35771
+
+
+def payload(outcome):
+    assert outcome.abstained == (not outcome.memories)
+    return outcome.reason, outcome.abstained, [m.model_dump(mode="json") for m in outcome.memories]
+
+
+async def measure(gate, arm, rows, queries):
+    original = FtsIndex.search
+    requests, ranks = [], []
+
+    def capture(index, text, **params):
+        ids = original(index, text, **params)
+        requests.append((text, params))
+        ranks.append(ids.copy())
+        return ids
+
+    batch = [MemoryQuery(**q) for q in queries]
+    with patch.object(FtsIndex, "search", capture):
+        answers = [payload(await gate.recall(q)) for q in batch]
+    for q, (text, params) in zip(batch, requests, strict=True):
+        assert text == q.text and params["user_id"] == q.user_id
+        assert params["project"] == (None if q.all_projects else q.project)
+        assert params["top_k"] == 2 * q.top_k and params["candidates"] is not None
+    sr.check(rows, [q | {"top_k": 16} for q in queries], ranks, False)
+    ids = [[m["id"] for m in reply[2]] for reply in answers]
+    sr.check(rows, queries, ids, False)
+    assert ids == [rank[:8] for rank in ranks]
+
+    schedule = list(range(8)) + list(range(16)) * 4
+    expected = iter(schedule)
+    seen = []
+
+    def replay(index, text, **params):
+        seen.append((text, params))
+        return ranks[next(expected)].copy()
+
+    times = []
+    scope = patch.object(FtsIndex, "search", replay) if arm == "O" else nullcontext()
+    with scope:
+        for pos, i in enumerate(schedule):
+            query = batch[i]
+            if pos < 8:
+                outcome = await gate.recall(query)
+            else:
+                start = perf_counter_ns()
+                outcome = await gate.recall(query)
+                times.append(perf_counter_ns() - start)
+            assert payload(outcome) == answers[i]
+    if arm == "O":
+        assert next(expected, None) is None and seen == [requests[i] for i in schedule]
+    assert len(times) == 64 and min(times) > 0
+    return {"ns": times, "payload_sha256": sr.digest(answers), "ranks_sha256": sr.digest(ranks)}
+
+
+async def run(directory, arm):
+    manifest = json.loads(Path(__file__).with_name("manifest.json").read_bytes())[str(SEED)]
+    result = {}
+    for cell, projects in (("16", 16), ("4", 4), ("all", 16)):
+        rows = inputs.rows(SEED, projects)
+        queries = inputs.queries(SEED, projects, cell == "all")
+        assert sr.digest(rows) == manifest[cell]["corpus_sha256"]
+        assert sr.digest(queries) == manifest[cell]["queries_sha256"]
+        path = directory / f"{projects}.db"
+        before = sha256(path.read_bytes()).hexdigest()
+        with closing(open_readonly(str(path))) as conn:
+            conn.execute("PRAGMA foreign_keys=ON")
+            gate = MemoryGate(
+                build_memory_module(conn, embedder=None, dim=16, clock=lambda: sr.NOW)
+            )
+            conn.execute("PRAGMA query_only=ON")
+            assert conn.execute("PRAGMA query_only").fetchone()[0] == 1
+            record = await measure(gate, arm, rows, queries)
+            assert conn.total_changes == 0
+        assert sha256(path.read_bytes()).hexdigest() == before
+        result[cell] = {**record, "database_sha256": before, "queries_sha256": sr.digest(queries)}
+    return result
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(os.sched_getaffinity(0)) != 1:
+        raise RuntimeError("Enable assertions and pin the worker to one CPU")
+    _, folder, label = sys.argv
+    assert label in ("A", "O")
+    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+    configure_logging(logging.WARNING)
+    print(json.dumps(asyncio.run(run(Path(folder), label)), separators=(",", ":")))

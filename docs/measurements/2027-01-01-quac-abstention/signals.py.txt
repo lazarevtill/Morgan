@@ -1,0 +1,118 @@
+"""Observe the frozen dialogue replay without changing ranking or requesting more vectors."""
+
+import math
+import sqlite3
+from contextlib import closing
+
+from morgan_brain import team_handbook as h
+from morgan_brain.memory.recall.floor import answer_margin
+
+FUNCTION_WORDS = """and are but can did does for had has have her him his how its she the their
+them then there they this that was were what when where which who why will with would you"""
+STOP = frozenset(FUNCTION_WORDS.split())
+
+
+def _terms(text):
+    return {w for w in h.WORDS.findall(text.casefold()) if len(w) >= 3 and w not in STOP}
+
+
+def _cosines(vectors, query):
+    scores = sorted((math.sumprod(v, query) for v in vectors), reverse=True)
+    peak = scores[0]
+    gap = peak - scores[2] if len(scores) >= 3 else None
+    return {
+        "margin": answer_margin(scores),
+        "c1": peak,
+        "gap2": peak - scores[1] if len(scores) >= 2 else None,
+        "gap3": gap,
+        "boost": peak + gap if gap is not None else None,
+    }
+
+
+def _bm25(db, query, expected):
+    words = sorted(set(h.WORDS.findall(query.casefold())))
+    match = " OR ".join(f'"{word}"' for word in words)
+    sql = "SELECT rowid, rank FROM docs WHERE docs MATCH ? ORDER BY rank, rowid LIMIT 2"
+    rows = db.execute(sql, (match,)).fetchall() if words else []
+    if [i for i, _ in rows] != expected:
+        raise ValueError("SQLite order changed")
+    return -rows[0][1] if rows else -1.0
+
+
+def predict(driver, dev, encode, measure):
+    vectors, signals = [], []
+    turn = 0
+
+    def observe(kind, texts):
+        nonlocal turn
+        if kind == "windows" and turn:
+            vectors.clear()
+            turn = 0
+        raw = encode(kind, texts)
+        if kind == "windows":
+            vectors.extend(map(h._normal, raw))
+        elif not turn or kind == "context":
+            turn += 1
+            signals.append({**_cosines(vectors, h._normal(raw[0])), "turn": -turn})
+        return raw
+
+    rows, digest = driver["predict"](dev, observe, measure)
+    vectors.clear()
+    with closing(sqlite3.connect(":memory:")) as db:
+        for row, signal in zip(rows, signals, strict=True):
+            _, qa, text, bounds, _, first, arms = row
+            if first != (signal["turn"] == -1):
+                raise ValueError("Dialogue boundaries changed")
+            if first:
+                previous = ""
+                chunks = [text[a:b] for a, b in bounds]
+                db.execute("DROP TABLE IF EXISTS docs")
+                db.execute("CREATE VIRTUAL TABLE docs USING fts5(text)")
+                db.executemany("INSERT INTO docs(rowid, text) VALUES (?, ?)", enumerate(chunks))
+            question = qa["question"]
+            query = question if first else f"{previous} {question}"
+            signal["bm25"] = _bm25(db, query, arms["sqlite"])
+            prior, current = _terms(previous), _terms(question)
+            new, combined = current - prior, current | prior
+            for name in ("hybrid", "rrf"):
+                found = _terms(" ".join(chunks[i] for i in arms[name]))
+                signal[name + "_new"] = not (found & prior and new and new.isdisjoint(found))
+                signal[name + "_current"] = not current or not current.isdisjoint(found)
+                signal[name + "_combined"] = not combined or not combined.isdisjoint(found)
+            previous = question
+    return rows, digest, signals
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    assert _terms("IT and HE the WHO? ABC!") == {"abc"}
+    tied = _cosines([(1, 0)] * 5, (1, 0))
+    assert tied == {"margin": 0, "c1": 1, "gap2": 0, "gap3": 0, "boost": 1}
+    spread = _cosines([(-1, 0), (1, 0), (0, 1)], (1, 0))
+    assert spread == {"margin": None, "c1": 1, "gap2": 1, "gap3": 2, "boost": 3}
+
+    def replay(dev, observe, measure):
+        rows = []
+        for words, questions in [(["fox ", "owl"], ["fox", "owl"]), (["bee"], ["why"])]:
+            for word in words:
+                observe("windows", [word])
+            for i, question in enumerate(questions):
+                observe("current", [question])
+                if i:
+                    observe("context", ["fox owl"])
+                sql = [] if question == "why" else list(range(i + 1))
+                arms = {"sqlite": sql, "hybrid": [0], "rrf": [i]}
+                bounds = [(0, 4), (4, 7)] if len(words) == 2 else [(0, 3)]
+                rows.append((0, {"question": question}, "".join(words), bounds, (), not i, arms))
+        return rows, "unchanged"
+
+    def fake(kind, texts):
+        return [[-1, 0] if kind == "context" else [1, 0]]
+
+    _, digest, (a, b, c) = predict({"predict": replay}, None, fake, None)
+    assert digest == "unchanged" and a["turn"] == c["turn"] == -1 and b["turn"] == -2
+    assert a["bm25"] > 0 and b["bm25"] > 0 and b["c1"] == -1 and c["bm25"] == -1
+    assert b["gap2"] == 0 and b["boost"] is b["gap3"] is c["gap2"] is None
+    assert not b["hybrid_new"] and not b["hybrid_current"] and b["hybrid_combined"]
+    assert b["rrf_new"] and b["rrf_current"] and c["hybrid_current"] and c["rrf_combined"]

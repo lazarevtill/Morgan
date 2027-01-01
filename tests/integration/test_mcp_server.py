@@ -79,6 +79,51 @@ async def test_facts_and_ask_morgan_are_project_scoped_from_the_argument(tmp_pat
     assert out["project"] == "acme"
 
 
+async def test_compact_read_text_matches_direct_and_structured_results(tmp_path):
+    server = build_server(Settings(data_dir=str(tmp_path), embedding_backend="none"))
+    quote = 'Crossing "этаж"  \t\\lane'
+    body = f"🌐 {quote}\nsecond line"
+    scope = {"project": "atlas", "effective_at": "2026-01-02T00:00:00+00:00"}
+    ids = ["visible", "foreign", "absent"]
+    selection = {
+        "section": "current_facts",
+        "event_id": "visible",
+        "start": 2,
+        "end": 2 + len(quote),
+        "quote": quote,
+    }
+    await server.call_tool(
+        "remember", {**scope, "project": "other", "text": "outside-only", "event_id": "foreign"}
+    )
+    async with create_connected_server_and_client_session(server.mcp) as session:
+        write = await session.call_tool(
+            "remember", {**scope, "text": body, "event_id": "visible", "source": "user_stated"}
+        )
+        assert not write.isError and "\n" in write.content[0].text
+        assert json.loads(write.content[0].text) == write.structuredContent
+        for name, args in (
+            ("evidence", {**scope, "ids": ids}),
+            ("inspect_context", {**scope, "ids": ids, "selections": [selection]}),
+            ("recall", {**scope, "query": "Crossing"}),
+            ("facts", scope),
+        ):
+            direct = await server.call_tool(name, args)
+            result = await session.call_tool(name, args)
+            assert not result.isError and len(result.content) == 1
+            text = result.content[0].text
+            assert text == json.dumps(direct, ensure_ascii=False, separators=(",", ":"))
+            assert json.loads(text) == result.structuredContent
+            assert "outside-only" not in text
+            if name == "facts":
+                assert direct["effective_at"] == scope["effective_at"]
+            elif name == "inspect_context":
+                assert direct["missing_ids"] == ["foreign", "absent"]
+                assert direct["sources"][0]["content"] == body
+                assert direct["sections"]["current_facts"]["items"] == [
+                    {**selection, "classification": "unverified_selection"}
+                ]
+
+
 async def test_a_model_that_did_not_write_the_space_reaches_the_client_as_its_message(tmp_path):
     """Through the SDK's own request handling: what a client receives is the result the server
     turns ``EmbeddingSpaceMismatch`` into -- its message, never a traceback."""

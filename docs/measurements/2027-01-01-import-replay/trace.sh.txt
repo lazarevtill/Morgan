@@ -1,0 +1,19 @@
+set -eu
+cd "$(dirname "$0")"
+d=$PWD
+python -B instrument.py
+for arm in A B; do
+    if [ "$arm" = A ]; then
+        p="$d/../dl-main"
+        rev=d046439ec52519357627ae08ec51989b933b0056
+    else
+        p="$d/../ir-b"
+        rev=5add6e1f98be92b02278e81a9a14fb5803f2144e
+    fi
+    test "$(git -C "$p" rev-parse HEAD)" = "$rev"
+    test -z "$(git -C "$p" status --porcelain)"
+    home=$(mktemp -d "$d/home.XXXXXXXX")
+    (cd "$p" && env -i HOME="$home" XDG_CONFIG_HOME="$home" MORGAN_DATA_DIR="$home" TMPDIR="$home" PYTHONPATH="$PWD" PYTHONHASHSEED=0 PYTHONNOUSERSITE=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 /usr/bin/taskset -c 9 "$(command -v python)" -B "$d/observe.py" _worker 9) > "$d/$arm.json"
+    rmdir "$home"
+done
+sha256sum *.py trace.sh A.json B.json

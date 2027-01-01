@@ -1,0 +1,115 @@
+"""Run the development screen from the pinned input checkout using prior rankers."""
+
+import json
+import os
+import platform
+import runpy
+import sqlite3
+import subprocess
+import sys
+from hashlib import sha256
+from pathlib import Path
+from time import perf_counter
+
+import numpy
+import onnxruntime
+import psutil
+import tokenizers
+
+HERE = Path(__file__).resolve().parent
+RAW = ("empty", "first", "lexical", "sqlite", "cosine", "cosine_all", "hybrid", "rrf")
+
+
+def pinned(folder, ref):
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(folder), *args], text=True).strip()
+
+    assert git("rev-parse", "HEAD") == ref and not git("status", "--porcelain")
+
+
+def main(data, model, ranking, cpu):
+    proc = psutil.Process()
+    proc.cpu_affinity([cpu])
+    assert proc.cpu_affinity() == [cpu]
+    assert os.environ["PYTHONHASHSEED"] == "0" and os.environ["TOKENIZERS_PARALLELISM"] == "false"
+    assert (platform.python_version(), sqlite3.sqlite_version) == ("3.12.10", "3.49.1")
+    assert (onnxruntime.__version__, numpy.__version__, tokenizers.__version__) == (
+        "1.17.3",
+        "1.26.4",
+        "0.22.2",
+    )
+    pinned(Path.cwd(), "7bbd8baeba981bba29a6e83131974484177e0fb1")
+    pinned(ranking, "09a12e72a20a19061796f3f58d7e002c9272d73b")
+    folder = ranking / "docs/measurements/2027-01-01-quac-hybrid"
+    old = runpy.run_path(str(folder / "run.py.txt"))
+    reference = json.loads((folder / "run-4.json").read_bytes())
+    predict = runpy.run_path(str(HERE / "signals.py.txt"))["predict"]
+    analyze = runpy.run_path(str(HERE / "frontier.py.txt"))["analyze"]
+    sample = runpy.run_path(str(folder / "analysis.py.txt"))["_totals"]
+    start = perf_counter()
+    manifest, assignment = old["partition"](data)
+    assert manifest == json.loads(old["SPLIT"].read_bytes())
+    dev = assignment.pop("dev")
+    del assignment
+    encode, measure, stats = old["model"](model)
+    ready = perf_counter()
+    rows, digest, signals = predict(old, dev, encode, measure)
+    ranked = perf_counter()
+    assert digest == reference["orders"]
+    assert digest == "661395111cb330f7229263d0c76eec129ab89712fb1b00085a4f80abf9bd3447"
+    assert stats == reference["encodings"] and manifest["assignment_sha256"] == reference["assignment"]
+    assert len(rows) == len(signals) == 3679
+    counts, raw, groups, positive, hits, _ = old["observe"](rows)
+    assert counts == reference["counts"] and raw == reference["arms"]
+    assert raw["hybrid"]["hits2"] == 2345 and raw["rrf"]["hits2"] == 2356
+    initial = [row[5] for row in rows]
+    for reader in ("hybrid", "rrf"):
+        hits["empty_" + reader] = [not row[-1][reader] for row in rows]
+    masks, report = analyze(signals, groups, positive, initial, hits, sample)
+    assert len(masks) == 14 and not raw.keys() & masks.keys()
+    for name, (reader, keep) in masks.items():
+        assert reader in ("hybrid", "rrf")
+        for row, retain in zip(rows, keep, strict=True):
+            assert isinstance(retain, (bool, numpy.bool_))
+            row[-1][name] = row[-1][reader] if retain else []
+
+    arms = old["observe"](rows)[1]
+    assert all(arms[k] == v for k, v in raw.items())
+    scored = {}
+    for name in (*RAW, *masks):
+        correct = [not pos and not row[-1][name] for pos, row in zip(positive, rows, strict=True)]
+        first = sum(c and f for c, f in zip(correct, initial, strict=True))
+        assert sum(correct) == arms[name]["correct_abstentions"]
+        scored[name] = dict(arms[name], abstain_initial=first, abstain_later=sum(correct) - first)
+    for name, arm in report["arms"].items():
+        assert arm["hits"] == scored[name]["hits2"]
+        assert arm["later"] == scored[name]["hits_later"]
+        assert arm["abstentions"] == scored[name]["correct_abstentions"]
+    packed = json.dumps(signals, sort_keys=True, allow_nan=False)
+    peak = proc.memory_info().peak_wset
+    end = perf_counter()
+    assert peak <= 512 * 1024**2 and end - start < 600
+    result = {
+        "assignment": manifest["assignment_sha256"],
+        "orders": digest,
+        "signals": sha256(packed.encode()).hexdigest(),
+        "eligible": {k: sum(row[k] is not None for row in signals) for k in signals[0]},
+        "encodings": stats,
+        "counts": counts,
+        "arms": scored,
+        "analysis": report,
+        "resources": {
+            "cpu": cpu,
+            "peak_working_set_bytes": peak,
+            "load_s": ready - start,
+            "ranking_s": ranked - ready,
+            "analysis_s": end - ranked,
+        },
+    }
+    print(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    main(*map(Path, sys.argv[1:4]), int(sys.argv[4]))

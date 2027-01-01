@@ -1,0 +1,253 @@
+"""Offline Windows controls. Run python -B controls.py MAIN B from a clean shell."""
+
+import asyncio
+import json
+import logging
+import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+HEADS = ("d046439ec52519357627ae08ec51989b933b0056", "e68bde987efaf2323d1df46a9eb676dc919143c0")
+NOW = datetime(2026, 1, 15, 12, tzinfo=UTC)
+OLD = NOW - timedelta(days=1)
+LIMITS = (1, 8, 16, 40)
+
+
+def digest(obj):
+    return sha256(json.dumps(obj, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+async def exercise(path):
+    from morgan_brain.composition import build_memory_module
+    from morgan_brain.logging_setup import configure_logging
+    from morgan_brain.memory.embedder import FakeEmbedder
+    from morgan_brain.memory.gate import MemoryGate
+    from morgan_brain.memory.store.db import open_db
+    from morgan_brain.memory.store.fts import FtsIndex
+    from morgan_brain.models import Memory, MemoryQuery, TemporalFact
+
+    configure_logging(logging.WARNING)
+    users = (("u", "p"), ("x", "p"), ("u", "personal"), ("u", "q"))
+    tied = [(f"t{n}{i}", u, p) for n in reversed(range(48)) for i, (u, p) in enumerate(users)]
+    spec = {"user_id": "u", "project": "p", "author_id": "u", "source": "user_stated"}
+
+    async def seed(gate):
+        for key, u, p in tied:
+            await gate.store(
+                Memory(
+                    id=key,
+                    content="turnstile",
+                    created_at=OLD,
+                    user_id=u,
+                    project=p,
+                    author_id=u,
+                    source="user_stated",
+                )
+            )
+        for key, text in (
+            ("low", "beacon"),
+            ("high", "beacon beacon"),
+            ("before", "departure monday"),
+        ):
+            await gate.store(Memory(id=key, content=text, created_at=OLD, **spec))
+        await gate.store(
+            Memory(
+                id="after",
+                content="departure friday",
+                created_at=NOW,
+                revises_event_ids=["before"],
+                **spec,
+            )
+        )
+        await gate.store(
+            Memory(id="blocked", content="turnstile", created_at=OLD, status="quarantined", **spec)
+        )
+        await gate.store(
+            Memory(id="far", content="distant", user_id="x", project="p", created_at=OLD)
+        )
+        await gate.store(
+            Memory(id="near", content="distant", user_id="u", project="q", created_at=OLD)
+        )
+        await gate.upsert_fact(
+            TemporalFact(
+                id="semantic",
+                subject="beacon",
+                predicate="location",
+                object="bay",
+                created_at=OLD,
+                valid_from=OLD,
+                **spec,
+            ),
+            now=OLD,
+        )
+
+    async def checks(gate, weighted):
+        cases = [
+            ("turnstile", {}, NOW),
+            ("turnstile", {"include_personal": True}, NOW),
+            ("turnstile", {"all_projects": True}, NOW),
+            ("turnstile", {"user_id": "x"}, NOW),
+            ("departure", {}, OLD),
+            ("departure", {}, NOW),
+            ("beacon", {}, NOW),
+            ("beacon departure", {}, NOW),
+            ("distant", {}, NOW),
+        ]
+        observed = []
+        for n in LIMITS:
+            for text, opts, at in cases:
+                user = opts.get("user_id", "u")
+                query = {
+                    "user_id": user,
+                    "project": "p",
+                    "text": text,
+                    "effective_at": at,
+                    "top_k": n,
+                } | opts
+                projects = (
+                    {"p", "q", "personal"}
+                    if opts.get("all_projects")
+                    else ({"p", "personal"} if opts.get("include_personal") else {"p"})
+                )
+                for keyword in (True, False):
+                    original = FtsIndex.search
+                    ranks = []
+
+                    def capture(index, term, n=n, original=original, ranks=ranks, **params):
+                        ids = original(index, term, **params)
+                        assert params["top_k"] == 2 * n
+                        short = original(index, term, **(params | {"top_k": n}))
+                        assert short == ids[:n]
+                        ranks.append(ids)
+                        return ids
+
+                    with patch.object(FtsIndex, "search", capture):
+                        result = await gate.recall(MemoryQuery(**query, keyword_only=keyword))
+                    assert len(ranks) == 1
+                    items = result.memories
+                    ids = [m.id for m in items]
+                    assert len(set(ids)) == len(ids) <= n and result.abstained == (not items)
+                    assert all(m.user_id == user and m.project in projects for m in items)
+                    assert "blocked" not in ids and ("before" if at == NOW else "after") not in ids
+                    assert "far" not in ids and ("near" not in ids or "q" in projects)
+                    if text == "turnstile":
+                        keep = [k for k, u, p in tied if u == user and p in projects]
+                        assert ranks[0] == keep[: 2 * n]
+                        if keyword:
+                            assert ids == keep[:n]
+                    if text == "beacon":
+                        assert ranks[0] == (["low", "high"] if weighted else ["high", "low"])
+                        assert items[0].kind.value == "semantic"
+                        if keyword:
+                            assert len(items) == min(n, 3)
+                    if text == "departure" and keyword:
+                        assert ids == (["before"] if at == OLD else ["after"])
+                        assert items[0].revises_event_ids == ([] if at == OLD else ["before"])
+                    if text == "distant" and keyword:
+                        assert not ids and result.abstained
+                    observed.append(
+                        (
+                            ranks,
+                            result.reason,
+                            result.abstained,
+                            [m.model_dump(mode="json") for m in items],
+                        )
+                    )
+        return [digest(x) for x in observed]
+
+    phases = {}
+    for phase, weight, optimize in (
+        ("first", False, False),
+        ("reopen", False, False),
+        ("optimized", False, True),
+        ("zero", True, False),
+        ("zero_reopen", True, False),
+        ("reset", False, False),
+    ):
+        with closing(open_db(str(path))) as conn:
+            gate = MemoryGate(
+                build_memory_module(conn, embedder=FakeEmbedder(16), dim=16, clock=lambda: NOW)
+            )
+            if phase == "first":
+                await seed(gate)
+            if optimize:
+                conn.execute("INSERT INTO fts_memories(fts_memories) VALUES('optimize')")
+            if phase in ("zero", "reset"):
+                rank = "bm25(0,0,0,0)" if weight else "bm25()"
+                conn.execute(
+                    "INSERT INTO fts_memories(fts_memories, rank) VALUES('rank', ?)", (rank,)
+                )
+            conn.commit()
+            phases[phase] = await checks(gate, weight)
+    assert phases["first"] == phases["reopen"] == phases["optimized"] == phases["reset"]
+    assert phases["zero"] == phases["zero_reopen"] != phases["first"]
+    return phases
+
+
+def validate(folder, head):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=folder, text=True).strip()
+
+    assert git("rev-parse", "HEAD") == head and not git("status", "--porcelain")
+
+
+def compare():
+    runs = []
+    for tree, head in zip(sys.argv[1:], HEADS, strict=True):
+        root = Path(tree).resolve()
+        validate(root, head)
+        with TemporaryDirectory() as tmp:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("MORGAN_")}
+            for k in (
+                "HOME",
+                "USERPROFILE",
+                "LOCALAPPDATA",
+                "APPDATA",
+                "XDG_CONFIG_HOME",
+                "MORGAN_DATA_DIR",
+            ):
+                env[k] = tmp
+            env.update(
+                PYTHONPATH=os.pathsep.join((str(root), env.get("PYTHONPATH", ""))),
+                PYTHONHASHSEED="0",
+                PYTHONNOUSERSITE="1",
+                PYTHONDONTWRITEBYTECODE="1",
+                OPENBLAS_NUM_THREADS="1",
+                OMP_NUM_THREADS="1",
+            )
+            out = subprocess.check_output(
+                [sys.executable, "-B", str(Path(__file__).resolve()), "--run"], cwd=root, env=env
+            )
+            runs.append(json.loads(out))
+        validate(root, head)
+    a, b = runs
+    assert a == b
+    return {
+        "heads": HEADS,
+        "python": sys.version.split()[0],
+        "sqlite": sqlite3.sqlite_version,
+        "limits": LIMITS,
+        "gate_calls_per_revision": sum(map(len, a.values())),
+        "phases": {k: digest(v) for k, v in a.items()},
+        "passed": True,
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Enable assertions")
+    if sys.argv[1:] == ["--run"]:
+        import morgan_brain
+
+        assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+        with TemporaryDirectory() as tmp:
+            print(json.dumps(asyncio.run(exercise(Path(tmp) / "fixture.db"))))
+    else:
+        print(json.dumps(compare(), sort_keys=True))

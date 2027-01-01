@@ -1,0 +1,258 @@
+"""Offline service acceptance. From the measured checkout, use PYTHONPATH=$PWD.
+
+Pass --baseline only for the known intermediate replacement on the original package.
+"""
+
+import argparse
+import asyncio
+import json
+import os
+from collections import Counter
+from contextlib import redirect_stdout
+from datetime import UTC, datetime
+from hashlib import sha256
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import httpx
+
+from morgan_brain import team_handbook
+from morgan_brain.surfaces import team_models
+from morgan_brain.surfaces.team_memory import TeamMemory, build_team_app
+from tests.integration.test_team_handbook import configure, git, headers
+
+# Pin the shortcut in the order old, terminal, intermediate. Only old says mulberry.
+PAGES = {
+    "ORCHID": ("2024-01-01", "accepted", "LIME", "Mulberry maps mention OPS-817."),
+    "CEDAR": ("2024-03-01", "accepted", "ORCHID, BEECH", "Use the ridge."),
+    "BEECH": ("2024-02-01", "accepted", "ORCHID", "Use the valley."),
+    "FIR": ("2028-01-01", "accepted", "CEDAR", "The tunnel opens later."),
+    "OAK": ("2024-04-01", "proposed", "CEDAR", "Consider the ford."),
+    "ELM": ("2024-05-01", "rejected", "CEDAR", "Avoid the crossing."),
+    "IVY": ("2023-12-01", "deprecated", "", "Former marker."),
+    "MOSS": ("2023-11-01", "superseded", "", "Missing successor."),
+}
+DIRECT = {"ORCHID": ["CEDAR", "BEECH"], "BEECH": ["CEDAR"]}
+FILES = [f"{key}.md" for key in PAGES] + ["Guide.md"]
+
+
+class Fixed(datetime):
+    @classmethod
+    def now(cls, tz):
+        return datetime(2026, 1, 1, tzinfo=UTC).astimezone(tz)
+
+
+class Offline:
+    """The service requires a configured handbook model. Exercise its lexical fallback."""
+
+    async def embed_batch(self, texts):
+        raise LookupError("offline")
+
+
+def snapshot(root, edition, cycle=False):
+    pages = {"Guide.md": f"# Scales\nLegend for the {edition} pathway."}
+    for key, (start, status, parents, rule) in PAGES.items():
+        if cycle and key == "ORCHID":
+            parents = "CEDAR"
+        pages[f"{key}.md"] = (
+            f"---\ndecision: {key}\nstatus: {status}\neffective: {start}\n"
+            f"supersedes: {parents}\n---\n# {key.title()}\n{edition} pathway. {rule}"
+        )
+    for name, page in pages.items():
+        (root / name).write_text(page + "\n", encoding="utf-8")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", edition)
+    commit = git(root, "rev-parse", "HEAD")
+    assert all(git(root, "show", f"{commit}:{name}") == text for name, text in pages.items())
+    return commit, pages
+
+
+def citation(pin, key, listing=False):
+    commit, pages = pin
+    name = key + ".md"
+    lines = pages[name].splitlines()
+    title = key.title() if key in PAGES else "Scales"
+    first = 1 if listing or key not in PAGES else 7
+    result = {
+        "source": "runbook",
+        "commit": commit,
+        "path": name,
+        "first_line": first,
+        "last_line": len(lines),
+        "text": "\n".join(lines[first - 1 :]),
+    }
+    if key in PAGES:
+        date, status, parents, _ = PAGES[key]
+        result.update(
+            decision=key,
+            status=status,
+            effective=date,
+            superseded_by=[
+                {"decision": child, "effective": PAGES[child][0]} for child in DIRECT.get(key, [])
+            ],
+        )
+        if listing:
+            return result | {
+                "title": title,
+                "supersedes": parents.split(", ") if parents else [],
+                "truncated": False,
+            }
+    return result | {"heading": title}
+
+
+def digest(data):
+    return sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+async def exercise(tmp, baseline):
+    root = tmp / "garden"
+    root.mkdir()
+    git(root, "init", "-q")
+    original, beta, update = [snapshot(root, edition) for edition in ("east", "west", "south")]
+    invalid = snapshot(root, "cycle", True)
+    (root / "CEDAR.md").write_text("# Uncommitted draft\n", encoding="utf-8")
+    cfg, env = configure(tmp, (root, original[0]), "http://127.0.0.1:1/v1")
+    config = json.loads(cfg.read_text())
+    source = config["handbooks"]["alpha"][0]
+    source["files"] = FILES
+    config["handbooks"]["beta"] = [source | {"commit": beta[0]}]
+    counts, stable, probes = Counter(), [], []
+
+    def write(pin):
+        source["commit"] = pin[0]
+        cfg.write_text(json.dumps(config), encoding="utf-8")
+
+    def start():
+        app = build_team_app(TeamMemory.from_file(cfg, env))
+        return app, httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        )
+
+    async def call(space, agent, route, body, code=200, *, shortcut=False):
+        response = await client.post(
+            f"/v1/spaces/{space}/{route}", headers=headers(env, agent) if agent else {}, json=body
+        )
+        assert response.status_code == code
+        data = response.json()
+        if code == 403:
+            assert data == {"error": "space_access_denied"}
+        if code == 401:
+            assert data == {"error": "authentication_required"}
+        counts[f"{route}_{code}"] += 1
+        (probes if shortcut else stable).append((space, agent, route, body, code, data))
+        return data
+
+    async def denied(space, agent):
+        code = 403 if agent else 401
+        await call(space, agent, "decisions", {}, code)
+        await call(space, agent, "recall", {"query": "mulberry"}, code)
+
+    async def check(space, agent, pin):
+        listing = await call(space, agent, "decisions", {"limit": 10})
+        assert listing == {
+            "space": space,
+            "decisions": [
+                citation(pin, k, True) for k in ("CEDAR", "BEECH", "ORCHID", "IVY", "MOSS")
+            ],
+            "not_listed": {"not_adopted": 2, "not_yet_effective": 1},
+        }
+
+        async def recall(query, key, *, at=None, shortcut=False):
+            body = {"query": query, "limit": 1}
+            expected = {"mode": "lexical_only", "matches": [citation(pin, key)] if key else []}
+            if at:
+                body.update(as_of=at, limit=8)
+                expected.update(
+                    as_of=datetime.fromisoformat(at).astimezone(UTC).isoformat(),
+                    withheld_documents={
+                        "not_in_force": 5,
+                        "no_decision_metadata": 1,
+                        "end_unknown": 2,
+                    },
+                )
+            result = await call(space, agent, "recall", body, shortcut=shortcut)
+            assert result == {"space": space, "memories": [], "handbook": expected}, (
+                query,
+                key,
+                at,
+            )
+
+        await recall("scales", "Guide")
+        await recall("mulberry in oRcHiD", "ORCHID")
+        await recall("OPS-817", "ORCHID")
+        await recall("mulberry after OPS-817", "ORCHID")
+        for at, key in (
+            ("2024-01-31T23:59:59.999999Z", "ORCHID"),
+            ("2024-01-31T19:00:00-05:00", "BEECH"),
+            ("2024-03-01T00:59:59.999999+01:00", "BEECH"),
+            ("2024-03-01T00:00:00Z", "CEDAR"),
+            ("2024-03-01T05:30:00+05:30", "CEDAR"),
+        ):
+            await recall("pathway", key, at=at)
+        await recall("mulberry", None, at="2024-03-01T00:00:00Z")
+        for query in ("mulberry", "mulberry orchids"):
+            await recall(query, "BEECH" if baseline else "CEDAR", shortcut=True)
+
+    write(original)
+    app, client = start()
+    async with client:
+        for agent in (None, "B", "W"):
+            await denied("alpha", agent)
+        await denied("beta", "R")
+        await check("alpha", "R", original)
+        await check("beta", "B", beta)
+
+    app, client = start()
+    async with client:
+        await check("alpha", "R", original)
+        write(invalid)
+        assert not await app.state.reload(cfg, env)
+        await check("alpha", "R", original)
+        write(update)
+        assert await app.state.reload(cfg, env)
+        await check("alpha", "R", update)
+        await check("beta", "B", beta)
+        config["agents"]["reader"]["grants"] = {"beta": ["read"]}
+        write(update)
+        assert await app.state.reload(cfg, env)
+        await denied("alpha", "R")
+
+    app, client = start()
+    async with client:
+        await denied("alpha", "R")
+        await check("beta", "R", beta)
+        await check("beta", "B", beta)
+    return {
+        "responses": counts,
+        "stable_requests": len(stable),
+        "stable_sha256": digest(stable),
+        "shortcut_sha256": digest(probes),
+        "shortcut_requests": len(probes),
+        "intermediate_first": sum(
+            data["handbook"]["matches"][0]["decision"] == "BEECH" for *_, data in probes
+        ),
+        "pins": [p[0] for p in (original, beta, update, invalid)],
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", action="store_true")
+    args = parser.parse_args()
+    for who in ("AUTHOR", "COMMITTER"):
+        os.environ[f"GIT_{who}_NAME"] = "Garden"
+        os.environ[f"GIT_{who}_EMAIL"] = "garden@example.test"
+        os.environ[f"GIT_{who}_DATE"] = "2025-01-01T00:00:00Z"
+    os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    with (
+        TemporaryDirectory() as directory,
+        patch.object(team_models, "_handbook_embedder", return_value=Offline()),
+        patch.object(team_handbook, "datetime", Fixed),
+        redirect_stdout(StringIO()),
+    ):
+        report = asyncio.run(exercise(Path(directory), args.baseline))
+    print(json.dumps(report, sort_keys=True))

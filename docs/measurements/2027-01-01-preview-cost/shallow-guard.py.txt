@@ -1,0 +1,281 @@
+"""Read-plan acceptance fixture. Run with A or B from an isolated, clean checkout."""
+import json
+import sys
+from collections import Counter
+from copy import deepcopy
+from hashlib import sha256
+from unittest.mock import patch
+
+import morgan_brain.team_artifacts as artifacts
+import morgan_brain.team_context as context
+from morgan_brain.team_client import TeamMemoryRequestError
+
+ARM = sys.argv[1]
+if ARM not in ("A", "B") or not __debug__:
+    raise RuntimeError("Expected A or B with assertions enabled")
+SPACE, NS = "lab", "a" * 64
+PREFIX = "morgan-artifact-v1\n"
+counts = Counter()
+trace = []
+
+
+def hash_json(value):
+    data = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return sha256(data.encode()).hexdigest()
+
+
+def body(links, text):
+    return PREFIX + json.dumps(dict(schema_version=1, kind="distill" if links else "capture",
+        title="Test", text=text, origin="fixture", source_ids=links, handoff=None),
+        ensure_ascii=False, separators=(",", ":"))
+
+
+def graph(width=4, size=0):
+    # Expected breadth-first order is specified by construction, independently of SDK discovery.
+    leaves = [f"n{i}" for i in range(max(0, width - 3))]
+    if width == 1:
+        edges = {"r": []}
+    elif width == 3:
+        edges = {"r": ["x", "y"], "x": [], "y": []}
+    else:
+        edges = {"r": ["x", "y"], "x": leaves[:16],
+                 "y": [leaves[0], *leaves[16:]], **{i: [] for i in leaves}}
+    text = {i: body(ids, "fixture-" + i) for i, ids in edges.items()}
+    if size:
+        n = size - len(body(edges["r"], "").encode())
+        text["r"] = body(edges["r"], "\u6771" * (n // 3) + "a" * (n % 3))
+        assert len(text["r"].encode()) == size
+    return text, edges
+
+
+def plan(width, size, compact):
+    all_ids = list(graph(width)[0])[:32]
+    portable = not compact
+    calls = [(["r"], False)]
+    if width != 1:
+        if ARM == "B" and portable and size <= 3072:
+            calls.append((all_ids[:3], True))
+            if width == 3:
+                return calls
+        else:
+            calls.append((["x", "y"], False))
+        if width > 3:
+            calls.append((all_ids[3:], False))
+    return calls + [(all_ids, portable)]
+
+
+def row(identity, text, number, state="active"):
+    return dict(memory_id=identity, text=text, agent="fixture-"+str(number),
+                revision_state=state, content_sha256=sha256(text.encode()).hexdigest())
+
+
+class Reader:
+    """All data and authorization changes are attached to attempted read numbers."""
+
+    def evidence(self, space, ids, *, portable_namespace=False):
+        i = len(self.calls) + 1
+        request = (list(ids), portable_namespace)
+        self.calls.append(request)
+        assert self.space == space and request == self.want[i-1], (self.name, i, request)
+        if self.deny == i or space != SPACE:
+            raise TeamMemoryRequestError("fixture denied", status=403 if space != SPACE else 401)
+        result = dict(space=space, records=[row(k, self.text[k], i) for k in ids], missing_ids=[])
+        if portable_namespace:
+            result.update(namespace=NS, observed_at=f"2030-01-01T00:00:{self.base+i:02}+00:00")
+        if self.modify:
+            self.modify(i, len(self.want), result)
+        self.last = deepcopy(result)
+        return result
+
+
+def expected(client, selected, compact):
+    # Assemble the full private anchor using only the last authorized read.
+    result, edges = client.last, client.edges
+    rows = {r["memory_id"]: r for r in result["records"]}
+    records = [rows[k] for k in client.text]
+    states = {i: r["revision_state"] for i, r in rows.items()}
+    current = all(s == "active" for s in states.values())
+    observation = dict(space=SPACE, root="r", records=records, missing=[], edges=edges, complete=True)
+    if compact:
+        direct = edges["r"]
+        return dict(space=SPACE, memory_id="r", observation_sha256=hash_json(observation),
+            writer=rows["r"]["agent"], revision_state=states["r"],
+            artifact=json.loads(rows["r"]["text"][len(PREFIX):]),
+            source_status={k: states[k] for k in direct}, direct_sources=[rows[k] for k in direct],
+            direct_evidence_current=all(states[k]=="active" for k in ["r", *direct]),
+            lineage=dict(edges=edges, revision_status=states, complete=True, truncated=False,
+                         invalid_artifacts=[], current=current),
+            untrusted=True, execution_authorized=False)
+    source = {k: result[k] for k in ["namespace", "observed_at"]}
+    bundle = dict(version="morgan.artifact-full-observation.v2", observation=observation,
+        source=source, observation_sha256=hash_json(observation), untrusted=True,
+        execution_authorized=False, current_at_export=current)
+    disclosed = {"r", *selected}
+    refs = [dict(memory_id=i, revision_state=states[i],
+                 disclosure="included" if i in disclosed else "withheld") for i in client.text]
+    included = [{k: rows[i][k] for k in ("memory_id", "text", "content_sha256")}
+                for i in client.text if i in disclosed]
+    preview = dict(version="morgan.context-preview.v1", source=source, root_id="r",
+        full_bundle_sha256=hash_json(bundle), current_at_export=current, references=refs,
+        included=included, source_graph_complete=True, transfer_authorized=False,
+        execution_authorized=False, untrusted=True)
+    return preview | {"preview_sha256": hash_json(preview)}
+
+
+reader = Reader()
+
+
+def case(name, width=3, *, size=0, compact=False, selected=(), modify=None, deny=None,
+         fail=False, first=False, previous=None, anchors=None, preflight=False,
+         space=SPACE, base=0, probe=False):
+    reader.name, reader.space, reader.calls = name, space, []
+    reader.text, reader.edges = graph(width, size)
+    reader.want = plan(width, size, compact)
+    reader.modify, reader.deny, reader.base = modify, deny, base
+    denial = space != SPACE or deny
+    expected_calls = 0 if preflight else (1 if first or space != SPACE else deny or len(reader.want))
+    if probe:
+        expected_calls = 2
+    answer = None
+    tag = "ok"
+    with patch.object(artifacts, "verify_artifact_bundle", wraps=artifacts.verify_artifact_bundle) as v1, \
+         patch.object(context, "verify_artifact_bundle", wraps=context.verify_artifact_bundle) as v2:
+        try:
+            if compact:
+                answer = artifacts.resolve_artifact(reader, space, "r")
+            elif previous is None:
+                answer = context.preview_artifact_context(reader, space, "r", selected_ids=selected)
+            else:
+                answer = context.revalidate_context_preview(reader, space, deepcopy(previous),
+                    expected_sha256=previous["preview_sha256"] if anchors is None else anchors[0],
+                    expected_namespace=NS if anchors is None else anchors[1])
+        except TeamMemoryRequestError as error:
+            assert denial and error.status == (401 if space == SPACE else 403), name
+            tag = "denied"
+        except (ValueError, TypeError) as error:
+            assert fail and not denial, (name, type(error).__name__)
+            assert isinstance(error, ValueError) or name.endswith("shape"), name
+            tag = "refused"
+        else:
+            assert not (fail or denial), name
+            assert answer == expected(reader, selected, compact), name
+            if not compact:
+                assert (v1.call_count, v2.call_count) == (1, 1), name
+                context.verify_context_preview(answer, expected_namespace=NS,
+                                              expected_sha256=answer["preview_sha256"])
+                counts["double_verified"] += 1
+            else:
+                counts["compact"] += 1
+    assert len(reader.calls) == expected_calls, (name, reader.calls, expected_calls)
+    counts[tag] += 1
+    counts["reads"] += len(reader.calls)
+    counts["portable"] += sum(p for _, p in reader.calls)
+    trace.append([name, tag, reader.calls, hash_json(answer)])
+    return answer
+
+
+def change(identity, action, when="last"):
+    def modify(i, total, response):
+        if i != (total if when=="last" else when):
+            return
+        records = response["records"]
+        item = next(r for r in records if r["memory_id"] == identity)
+        if action == "missing":
+            records.remove(item)
+            response["missing_ids"].append(identity)
+        elif action == "duplicate":
+            records.append(deepcopy(item))
+        elif action == "plain":
+            item.update(row(identity, "legacy synthetic capture", i))
+        elif action == "malformed":
+            item.update(row(identity, PREFIX + "{", i))
+        elif action == "shape":
+            item["memory_id"] = None
+        elif action == "digest":
+            item["content_sha256"] = "0"*64
+        elif action == "redirect":
+            item.update(row(identity, body(["y"], "other edges"), i))
+        elif action == "changed":
+            item.update(row(identity, body(["x","y"] if identity=="r" else [], "new body"), i))
+        elif action == "namespace":
+            response["namespace"] = "b"*64
+        elif action == "time":
+            response["observed_at"] = "2020-01-01T00:00:00+00:00"
+        elif action == "absent":
+            response.pop("namespace")
+        elif action == "bad-time":
+            response["observed_at"] = "2030-01-01T12:00:00"
+        elif action == "cycle":
+            item.update(row(identity, body(["r"], "cycle"), i))
+        else:
+            assert action in ("active", "inactive", "conflicted", "invalid")
+            item["revision_state"] = action
+    return modify
+
+
+def snapshots(i, total, response):
+    if i == 2:
+        change("x", "inactive", 2)(i, total, response)
+    if i == total:
+        change("n0", "changed")(i, total, response)
+        response["records"].reverse()
+
+
+for w in (1, 3, 4, 32):
+    case(f"compact-{w}", w, compact=True)
+    case(f"default-{w}", w)
+    for read in range(1, len(plan(w, 0, False)) + 1):
+        case(f"withdraw-{w}-{read}", w, deny=read)
+for w in (3, 4):
+    for size in (3072, 3073):
+        case(f"utf8-{size}-{w}", w, size=size, selected=["x"])
+case("cap-33", 33, fail=True)
+case("shared-reordered", 4, selected=["n0", "x"], modify=snapshots)
+case("other-space", space="other")
+# Legacy plain-text leaves have no artifact edge label.
+def legacy(i, total, result):
+    if i > 1:
+        change("y", "plain", i)(i, total, result)
+        reader.edges.pop("y", None)
+case("plain-leaf", selected=["y"], modify=legacy)
+case("self-cycle", 1, fail=True,
+     modify=lambda i,t,r: r["records"][0].update(row("r", body(["r"], "loop"), i)))
+for action in ("missing", "malformed", "shape", "duplicate"):
+    case("first-"+action, fail=True, first=True, modify=change("r", action, 1))
+for action in ("changed", "missing", "malformed", "digest", "absent", "bad-time"):
+    for w in (3, 4):
+        case(f"root-{w}-{action}", w, fail=True, modify=change("r", action))
+for action in ("duplicate", "missing", "malformed", "shape", "invalid", "digest"):
+    case("shallow-"+action, fail=True, modify=change("y", action))
+    case("deep-"+action, 4, fail=True, modify=change("n0", action))
+case("changed-edges", 4, fail=True, modify=change("x", "redirect"))
+case("duplicate-direct", fail=True, first=True,
+     modify=lambda i,t,r: r["records"][0].update(row("r", body(["x","x"], "twice"), i)))
+case("cycle", fail=True, modify=lambda i,t,r: change("x","cycle",i)(i,t,r) if i>1 else None)
+case("root-selected", selected=["r"], fail=True)
+case("duplicate-selected", selected=["x","x"], fail=True)
+if ARM == "B":
+    for action in ("missing", "changed"):
+        case("probe-root-"+action, 4, fail=True, probe=True, modify=change("r", action, 2))
+
+for w in (3, 4):
+    original = case(f"saved-{w}", w, selected=["x"])
+    refresh = dict(width=w, previous=original, selected=["x"], base=10)
+    case(f"refresh-{w}", **refresh)
+    case(f"refresh-revoked-{w}", **refresh, deny=len(plan(w, 0, False)))
+    for action in ("namespace", "time"):
+        case(f"fresh-{w}-{action}", **refresh, fail=True, modify=change("r", action))
+    for action in ("inactive", "conflicted"):
+        history = case(f"historical-{w}-{action}", w, modify=change("y", action))
+        case(f"stale-{w}-{action}", **refresh, fail=True, modify=change("y", action))
+        case(f"past-{w}-{action}", w, previous=history, fail=True, preflight=True)
+    for anchor in [("d"*64, NS), (original["preview_sha256"], "b"*64)]:
+        case(f"anchor-{w}", **refresh, anchors=anchor, fail=True, preflight=True)
+    if w == 4:
+        case("transitive-conflict", **refresh, fail=True, modify=change("n0","conflicted"))
+        case("transitive-inactive", **refresh, fail=True, modify=change("n0","inactive"))
+        case("transitive-denied", **refresh, deny=3)
+    if w == 3:
+        case("selected-bytes", **refresh, fail=True, modify=change("x","changed"))
+case("deep-selected", 4, selected=["n0"], modify=change("n0","changed"))
+print(json.dumps(dict(arm=ARM, cases=len(trace), **counts, digest=hash_json(trace)), sort_keys=True))

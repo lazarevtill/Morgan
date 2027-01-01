@@ -1,0 +1,57 @@
+"""Observe the actual refresh test without changing its inputs or service clock."""
+import json
+import sys
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import morgan_brain.team_context as ctx
+import tests.integration.test_team_context_revalidation as case
+
+assert __debug__ and len(sys.argv) == 3
+assert Path(ctx.__file__).resolve().is_relative_to(Path.cwd())
+assert Path(case.__file__).resolve().is_relative_to(Path.cwd())
+original = ctx.preview_artifact_context
+events = []
+
+
+def observed(*args, **kwargs):
+    result = original(*args, **kwargs)
+    events.append((time.monotonic_ns(), ctx.ContextPreview.model_validate(result)))
+    return result
+
+
+result = dict(arm=sys.argv[1], block=int(sys.argv[2]), passed=False)
+with TemporaryDirectory() as d, patch.object(case, "preview_artifact_context", observed), (
+    patch.object(ctx, "preview_artifact_context", observed)
+):
+    try:
+        case.test_revalidation_checks_current_revocation_and_independent_anchors(Path(d))
+        result["passed"] = True
+    except Exception as exc:
+        result["error"] = type(exc).__name__
+        result["lines"] = [
+            (Path(f.filename).name, f.lineno)
+            for f in traceback.extract_tb(exc.__traceback__)
+            if Path(f.filename).name in ("test_team_context_revalidation.py", "team_context.py")
+        ]
+
+result["previews"] = len(events)
+if len(events) == 2:
+    (start, before), (end, after) = events
+    dt = datetime.fromisoformat(after.source.observed_at) - datetime.fromisoformat(
+        before.source.observed_at
+    )
+    result.update(
+        elapsed_ns=end - start,
+        utc_us=dt // datetime.resolution,
+        current=before.current_at_export and after.current_at_export,
+        root=before.root_id == after.root_id,
+        references=before.references == after.references,
+        included=before.included == after.included,
+        namespace=before.source.namespace == after.source.namespace,
+    )
+print(json.dumps(result, sort_keys=True))
