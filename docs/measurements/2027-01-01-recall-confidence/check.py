@@ -17,7 +17,6 @@ from pydantic_core import to_json
 
 import morgan_brain
 from morgan_brain.composition import build_memory_module
-from morgan_brain.config import Settings
 from morgan_brain.logging_setup import configure_logging
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.store.db import open_db
@@ -25,6 +24,7 @@ from morgan_brain.memory.store.history import SessionHistoryStore
 from morgan_brain.models import Memory, TemporalFact
 from morgan_brain.surfaces.cli.commands import cmd_recall
 from morgan_brain.surfaces.mcp_server import build_server
+from morgan_brain.surfaces.team_models import StoreSettings
 
 START = datetime(2025, 1, 2, tzinfo=UTC)
 EDGE = START + timedelta(days=1)
@@ -175,8 +175,8 @@ async def replay(settings, gate, cases, indent):
 
 
 async def run(tmp, owner, indent):
-    settings = Settings(
-        _env_file=None,
+    # Use only explicit inputs so the CLI and MCP share the fixture's database.
+    settings = StoreSettings(
         data_dir=tmp,
         embedding_backend="none",
         owner_user_id=owner,
@@ -210,7 +210,7 @@ if __name__ == "__main__":
     head = args.revision
     require(len(head) == 40 and set(head) <= set("0123456789abcdef"), "revision")
     for key in list(os.environ):
-        if key.startswith(("MORGAN_", "FASTMCP_")):
+        if key.upper().startswith(("MORGAN_", "FASTMCP_")):
             del os.environ[key]
     with TemporaryDirectory() as tmp, chdir(tmp):
         for key in ("HOME", "XDG_CONFIG_HOME", "USERPROFILE"):
