@@ -1,3 +1,5 @@
+from contextlib import closing
+
 import pytest
 
 from morgan_brain.memory.store.db import open_db
@@ -16,6 +18,21 @@ async def test_upsert_then_search_returns_the_record(tmp_path):
     hits = await idx.search(user_id="u", vector=[1, 0, 0, 0], top_k=5)
     assert [h.id for h in hits] == ["a"]
     assert hits[0].payload["content"] == "x"
+
+
+@pytest.mark.parametrize("replace", [False, True])
+async def test_upsert_stores_compact_unicode_and_round_trips_escapes(replace):
+    with closing(open_db(":memory:")) as conn:
+        idx = SqliteVectorIndex(conn, dim=2)
+        vector = [1, 0]
+        if replace:
+            await idx.upsert(VectorRecord(id="a", user_id="u", vector=vector))
+        payload = {"文章": ["Привет 🌍", '"\\\n', "\ud800"]}
+        await idx.upsert(VectorRecord(id="a", user_id="u", vector=vector, payload=payload))
+        (hit,) = await idx.search(user_id="u", vector=vector, top_k=1)
+        assert hit.payload == payload
+        stored = conn.execute("SELECT payload FROM vec_meta WHERE id = 'a'").fetchone()[0]
+        assert stored == r'{"文章":["Привет 🌍","\"\\\n","\ud800"]}'
 
 
 async def test_search_is_user_scoped(tmp_path):

@@ -142,17 +142,20 @@ class SqliteVectorIndex:
         with write_transaction(self._conn):
             cur = self._conn.execute("SELECT rowid FROM vec_meta WHERE id = ?", (record.id,))
             row = cur.fetchone()
+            payload = json.dumps(record.payload, ensure_ascii=False, separators=(",", ":"))
+            # Keep lone surrogates as JSON escapes because SQLite binds text as UTF-8.
+            payload = payload.encode("utf-8", "backslashreplace").decode()
             if row is not None:
                 rowid = row["rowid"]
                 self._conn.execute("DELETE FROM vec_items WHERE rowid = ?", (rowid,))
                 self._conn.execute(
                     "UPDATE vec_meta SET user_id = ?, project = ?, payload = ? WHERE rowid = ?",
-                    (record.user_id, record.project, json.dumps(record.payload), rowid),
+                    (record.user_id, record.project, payload, rowid),
                 )
             else:
                 cur = self._conn.execute(
                     "INSERT INTO vec_meta (id, user_id, project, payload) VALUES (?, ?, ?, ?)",
-                    (record.id, record.user_id, record.project, json.dumps(record.payload)),
+                    (record.id, record.user_id, record.project, payload),
                 )
                 rowid = int(cur.lastrowid or 0)
             self._conn.execute(
