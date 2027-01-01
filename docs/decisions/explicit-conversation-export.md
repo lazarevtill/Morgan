@@ -47,8 +47,9 @@ importer wrongly accepted are not silently deleted or reclassified.
 
 When every supplied piece of a visible, nonempty turn matches, the importer checks the
 next piece ID for the same owner. If it finds an imported piece in the same project
-whose session ID matches the conversation or is empty on a legacy record, it treats
-the turn as shortened. It reports a content conflict and keeps the original evidence.
+whose session ID matches the conversation or is empty, it treats the turn as shortened.
+An empty session ID qualifies for legacy compatibility regardless of the record's age.
+The importer reports a content conflict and keeps the original evidence.
 Only the next ID is checked, so a gap can hide a later piece. Comparison uses the
 split text and cannot detect changes to whitespace stripped at the edges of pieces.
 
@@ -56,6 +57,7 @@ The importer commits pieces individually. Earlier commits survive an interruptio
 later conflict. A replay can add a missing suffix after an exact prefix. Without a completion
 marker, an append looks the same as resuming an interrupted turn. Missing, empty and
 filtered turns do not trigger this check or delete evidence.
+Exact replays reuse the stored working directory. New pieces still record the current one.
 
 The existing archive/holdout project split remains: roughly 20% of conversations are in
 `archive/chatgpt-holdout`, separate from `archive/chatgpt`. Search an explicit scope, or use

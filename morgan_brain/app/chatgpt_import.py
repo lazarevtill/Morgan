@@ -326,27 +326,34 @@ def preview_chatgpt(path: Path) -> dict[str, Any]:
     }
 
 
-def _validate_replay(existing: Memory, candidate: Memory) -> None:
+def _validate_replay(
+    existing: Memory,
+    *,
+    source: MemorySource,
+    project: str,
+    author_id: str,
+    session_id: str,
+    event_time: datetime | None,
+) -> None:
     # Import runtime location may change on resumption; source assertion
     # identity (including author, applicability and event time) may not.
-    event_time = candidate.created_at
     # Old releases reported the owner as assistant author. An exact
     # import replay preserves that historical label; it does not
     # authorize the same compatibility rule on unrelated events.
     legacy_assistant = (
-        candidate.source is MemorySource.AGENT_INFERRED
+        source is MemorySource.AGENT_INFERRED
         and existing.source is MemorySource.AGENT_INFERRED
         and existing.origin_kind is OriginKind.IMPORT
         and existing.client in ("", "cli")
-        and existing.author_id == candidate.user_id
+        and existing.author_id == existing.user_id
     )
     changed = [
         name
         for name, value in (
-            ("source", candidate.source),
-            ("project", candidate.project),
+            ("source", source),
+            ("project", project),
             ("kind", MemoryKind.EPISODIC),
-            ("author_id", candidate.user_id if legacy_assistant else candidate.author_id),
+            ("author_id", existing.user_id if legacy_assistant else author_id),
             ("origin_kind", OriginKind.IMPORT),
             (
                 "client",
@@ -355,7 +362,7 @@ def _validate_replay(existing: Memory, candidate: Memory) -> None:
         )
         if getattr(existing, name) != value
     ]
-    if existing.session_id not in ("", candidate.session_id):
+    if existing.session_id not in ("", session_id):
         changed.append("session_id")
     if event_time is not None and existing.created_at != event_time:
         changed.append("created_at")
@@ -387,6 +394,8 @@ class _ImportRun:
             return False
         role, source, text = turn
         self.unresolved += role == "user"
+        # Shared exports cannot establish the human author from role alone.
+        author_id = "" if role == "user" else f"chatgpt:{role}"
         message_id = str(message["id"])
         pieces = split_for_embedding(text)
         exact_replay = True
@@ -397,6 +406,20 @@ class _ImportRun:
                 # Whole source, not this piece: a token can cross a split boundary.
                 refuse_credentials(text)
                 exact_replay = False
+            event_time = _created_at(message)
+            if existing is not None and existing.content == piece:
+                _validate_replay(
+                    existing,
+                    source=source,
+                    project=project,
+                    author_id=author_id,
+                    session_id=session_id,
+                    event_time=event_time,
+                )
+                # Even exact replay must honor the erasure generation captured before reading.
+                await self.gate.store(existing, expected_generation=self.generation)
+                self.skipped += 1
+                continue
             candidate = Memory(
                 id=memory_id,
                 user_id=self.user_id,
@@ -404,25 +427,18 @@ class _ImportRun:
                 kind=MemoryKind.EPISODIC,
                 content=piece,
                 source=source,
-                created_at=_created_at(message),
+                created_at=event_time,
                 origin_kind=OriginKind.IMPORT,
                 client="cli",
                 session_id=session_id,
                 cwd=str(Path.cwd()),
-                # Shared exports cannot establish the human author from role alone.
-                author_id="" if role == "user" else f"chatgpt:{role}",
+                author_id=author_id,
             )
-            if existing is not None and existing.content == piece:
-                _validate_replay(existing, candidate)
-                # Even exact replay must honor the erasure generation captured before reading.
-                await self.gate.store(existing, expected_generation=self.generation)
-                self.skipped += 1
-            else:
-                await self.gate.store(candidate, expected_generation=self.generation)
-                self.stored += 1
-                pending.append(candidate.id)
-                if self.stored % self.canary_every == 0:
-                    await self.canary(pending)
+            await self.gate.store(candidate, expected_generation=self.generation)
+            self.stored += 1
+            pending.append(candidate.id)
+            if self.stored % self.canary_every == 0:
+                await self.canary(pending)
         if exact_replay:
             # A shorter turn can match every supplied piece and still omit a stored suffix.
             next_id = _memory_id(message_id, len(pieces))

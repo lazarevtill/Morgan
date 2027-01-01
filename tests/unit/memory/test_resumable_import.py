@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -126,6 +126,21 @@ async def test_split_turn_can_resume_but_cannot_shrink(gate_and_embedder, tmp_pa
         await import_chatgpt(path, gate=gate, user_id="owner")
     assert get.await_count == 2
     assert (conn.serialize(), conn.total_changes, embedder.calls) == before
+
+
+async def test_only_new_pieces_need_the_current_directory(gate_and_embedder, tmp_path):
+    gate, embedder = gate_and_embedder
+    path = _export(tmp_path / "c.json", ["first"])
+    await import_chatgpt(path, gate=gate, user_id="owner")
+    calls = embedder.calls
+    with patch("morgan_brain.app.chatgpt_import.Path") as location:
+        location.cwd.side_effect = FileNotFoundError
+        replay = await import_chatgpt(path, gate=gate, user_id="owner")
+        assert replay.skipped_turns == 1 and replay.memories == 0
+        _export(path, ["first", "second"])
+        with pytest.raises(FileNotFoundError):
+            await import_chatgpt(path, gate=gate, user_id="owner")
+    assert embedder.calls == calls
 
 
 async def test_next_piece_from_another_conversation_is_unrelated(gate_and_embedder, tmp_path):
