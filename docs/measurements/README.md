@@ -9,6 +9,8 @@ Synthetic storage checks, live-model quality and deployed-user acceptance are se
 | Record | What it establishes | Important limit |
 | --- | --- | --- |
 | [November reliability recheck](2026-11-reliability-recheck.md) | Reproduced defects, regression fixes, full CI and synthetic/live-provider checks for PR #129. | No independent consumer acceptance, physical delivery or production deployment. |
+| [Shorter import replays](2027-01-01-import-replay/README.md) | All 72 silent skips per panel became explicit conflicts. Original evidence remained searchable. | Synthetic imports. Resumption tail latency rose on one CPU. |
+| [Write resolver setup](2027-01-01-write-parents/README.md) | Skipping setup saved 34 µs per replay and failed two p95 checks. Keep the existing path. | Eight synthetic blocks on one logical CPU. |
 | [November dependency audit](2026-11-dependency-audit.md) | Compatible dependency/tool updates, tested graphs and scan applicability. | Residual OS/tooling findings remain; results are dated. |
 | [Codacy backlog audit](2026-12-codacy-backlog-audit.md) | Every issue open on `main` after #134, what was fixed and which findings are kept on purpose. | A local scan; an issue count is not a demonstrated vulnerability. |
 | [Advisory inventory](2026-11-dependency-findings.json) | Sanitized advisory identifiers and package matches supporting that audit. | A scanner match is not proof of a reachable exploit. |
