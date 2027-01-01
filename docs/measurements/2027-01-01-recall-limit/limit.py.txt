@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from morgan_brain import composition
 from morgan_brain.config import settings_for
+from morgan_brain.logging_setup import configure_logging
 from morgan_brain.models import Memory, MemoryQuery, TemporalFact
 from morgan_brain.surfaces.cli import commands, payloads
 from morgan_brain.surfaces.cli.__main__ import main
@@ -277,4 +278,5 @@ def run():
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Checks require assertions")
+    configure_logging()
     print(json.dumps(run(), separators=(",", ":")))
