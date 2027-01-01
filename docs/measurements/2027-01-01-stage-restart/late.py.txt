@@ -171,7 +171,15 @@ async def exercise(path, kind, batch, same):
         assert (calls, progress) == expected(kind, batch)
         generation = initial + int(reset) + int(outcome == "ok")
         indexed = list(live) if outcome == "ok" else []
-        state = await inspect(first, live, indexed, generation)
+        try:
+            state = await inspect(first, live, indexed, generation)
+        except AssertionError as exc:
+            with closing(open_db(str(path))) as reader:
+                details = [
+                    [r[0] for r in conn.execute("PRAGMA integrity_check").fetchmany(3)]
+                    for conn in (first, other, reader)
+                ]
+            raise AssertionError(kind, batch, same, details) from exc
     with closing(open_db(str(path))) as conn:
         assert await inspect(conn, live, indexed, generation) == state
     return {
