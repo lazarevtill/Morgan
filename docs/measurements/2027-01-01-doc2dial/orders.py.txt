@@ -1,0 +1,131 @@
+"""Retrieve ten independent candidate orders for one fixed page, before packing."""
+
+import asyncio
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+
+from morgan_brain import team_handbook as h
+
+LIMIT = 20
+
+
+def words(text):
+    return set(h.WORDS.findall(text.casefold()))
+
+
+async def lexical(index, query, bare):
+    hits, exact = index._lexical.rank(query)
+    ranked = sorted((i for i in hits if not bare or exact[i]), key=lambda i: -exact[i])[:LIMIT]
+    result = await index.search(query, LIMIT, seconds=0)
+    expected = [index.chunks[i].payload() for i in ranked]
+    if result != {"mode": "lexical_only", "matches": expected}:
+        raise ValueError("Handbook search and lexical order disagree")
+    return ranked, exact
+
+
+def sql_hits(db, terms):
+    if not terms:
+        return []
+    match = " OR ".join(f'"{term}"' for term in sorted(terms))
+    rows = db.execute(
+        "SELECT rowid - 1 FROM sections WHERE sections MATCH ? "
+        "ORDER BY bm25(sections), rowid LIMIT ?",
+        (match, LIMIT),
+    )
+    return [row[0] for row in rows]
+
+
+async def orders(chunks, queries):
+    if any(c.decision is not None for c in chunks):
+        raise ValueError("Unexpected decision metadata")
+    if len({(c.source, c.commit, c.path) for c in chunks}) > 1:
+        raise ValueError("Expected a single page revision")
+    native = h.HandbookIndex(chunks, None)
+    blind = h.HandbookIndex(tuple(replace(c, heading="") for c in chunks), None)
+    headings = [words(c.heading) for c in chunks]
+
+    def different(first, i):
+        return not chunks[first].heading or chunks[i].heading != chunks[first].heading
+
+    def distance(first, i):
+        return abs(chunks[i].first_line - chunks[first].first_line)
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE VIRTUAL TABLE sections USING fts5(body, tokenize='unicode61')")
+        db.executemany("INSERT INTO sections VALUES (?)", ((c.searchable,) for c in chunks))
+        for query in queries:
+            terms = words(query)
+            bare = bool(h.IDENTIFIER.fullmatch(query.strip()))
+            sql = sql_hits(db, terms)
+            ranked, exact = await lexical(native, query, bare)
+            masked, blind_exact = await lexical(blind, query, bare)
+
+            def reorder(hits, key, counts=None, lookup=bare):
+                if counts is not None and lookup:
+                    return hits.copy()
+                return hits[:1] + sorted(
+                    hits[1:],
+                    key=lambda i: (0 if counts is None else -counts[i], key(hits[0], i)),
+                )
+
+            def overlap(first, i, tokens=terms):
+                return -len(tokens & headings[i])
+
+            yield {
+                "Empty": [],
+                "Source": list(range(min(LIMIT, len(chunks)))),
+                "SQL": sql,
+                "SQL group": reorder(sql, different),
+                "Morgan": ranked,
+                "Near": reorder(ranked, distance, exact),
+                "Overlap": reorder(ranked, overlap, exact),
+                "Group": reorder(ranked, different, exact),
+                "Blind": masked,
+                "Blind group": reorder(masked, different, blind_exact),
+            }
+
+
+async def check():
+    chunks = tuple(
+        h.Chunk("local", "a" * 40, "page.md", heading, i, i, "signal AB-12")
+        for i, heading in enumerate(["Dock", "Mast", "Dock"], 1)
+    )
+    probes = ["signal", "Dock", " AB-12 ", "..."]
+    common, name, bare, empty = [row async for row in orders(chunks, probes)]
+    for base in ("SQL", "Morgan", "Blind"):
+        assert common[base] == [0, 1, 2]
+    for grouped in ("SQL group", "Group", "Blind group"):
+        assert common[grouped] == [0, 2, 1]
+    assert name["Morgan"] == [0, 2] and not name["Blind"]
+    assert bare["Group"] == bare["Blind group"] == [0, 1, 2]
+    assert not any(v for k, v in empty.items() if k != "Source")
+    mixed = tuple(
+        replace(c, heading=head, text=body)
+        for c, (head, body) in zip(
+            chunks,
+            [("First", "ship ship ship ship"), ("Ship", "wake"), ("Last", "ship ship ship")],
+            strict=True,
+        )
+    )
+    async for row in orders(mixed, ["Ship ship"]):
+        assert row["Morgan"] == [0, 2, 1] and row["Near"] == row["Overlap"] == [0, 1, 2]
+    tagged = (
+        replace(mixed[0], text="AB-12 ship ship ship ship"),
+        mixed[1],
+        replace(mixed[2], text="AB-12 ship"),
+    )
+    async for row in orders(tagged, ["AB-12 ship"]):
+        assert row["Morgan"] == row["Near"] == row["Overlap"] == [2, 0, 1]
+    long_page = tuple(
+        replace(chunks[0], first_line=i, last_line=i, heading="") for i in range(1, 26)
+    )
+    async for row in orders(long_page, ["signal"]):
+        assert all(hits == list(range(20)) for key, hits in row.items() if key != "Empty")
+    print("Synthetic page controls passed")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    asyncio.run(check())
