@@ -1,0 +1,280 @@
+"""Compare recall width handling from two clean checkouts. Synthetic inputs only."""
+
+import argparse
+import asyncio
+import json
+import os
+import subprocess
+import sys
+from contextlib import chdir, closing, redirect_stderr, redirect_stdout
+from datetime import UTC, datetime
+from functools import partial
+from hashlib import sha256
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from mcp.shared.memory import create_connected_server_and_client_session
+from pydantic import ValidationError
+
+from morgan_brain import composition
+from morgan_brain.config import settings_for
+from morgan_brain.models import Memory, MemoryQuery, TemporalFact
+from morgan_brain.surfaces.cli import commands, payloads
+from morgan_brain.surfaces.cli.__main__ import main
+from morgan_brain.surfaces.mcp_server import build_server
+
+PANELS = (14011, 27397)
+WIDTHS = (-100, -2, -1, 0, 1, 8, 20, 21, 32, 64, 100, None)
+SCOPES = ("project", "include_personal", "all_projects")
+PROJECTS = ("atlas", "personal", "other")
+OPENS = []
+SCRIPT = sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def digest(value):
+    return sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def fixture(seed):
+    held = seed == 27397
+    word = "маршрут" if held else "waypoint"
+    events, facts = [], []
+    for user in ("u", "v"):
+        for project in PROJECTS:
+            prefix = f"{seed}-{user}-{project}-"
+            base = {"project": project, "user_id": user, "author_id": user}
+            for i in range(50 if held else 40):
+                day = 1 if i < 48 else i - 46
+                events.append(
+                    dict(
+                        **base,
+                        id=prefix + str(i),
+                        content=f"{word} {prefix}{i}",
+                        source="user_stated",
+                        created_at=f"2025-05-0{day}T00:00:00+00:00",
+                        revises_event_ids=[prefix + str(i - 48)] if i >= 48 else [],
+                    )
+                )
+            if held and project == "atlas" and user == "u":
+                facts.append(
+                    dict(
+                        **base,
+                        id=prefix + "fact",
+                        subject=word,
+                        predicate="via",
+                        object="мост",
+                        support_event_ids=[prefix + "2"],
+                        source="agent_inferred",
+                    )
+                )
+    return events, facts, word
+
+
+def cases(seed):
+    for scope in SCOPES:
+        for k in WIDTHS:
+            options = {"project": "atlas"}
+            if scope != "project":
+                options[scope] = True
+            if seed == 27397:
+                options["effective_at"] = "2025-05-02T00:00:00+00:00"
+            if k is not None:
+                options["top_k"] = k
+            for surface in ("sdk", "cli", "mcp"):
+                yield f"{scope}/{k}/{surface}", surface, scope, k if k is not None else 8, options
+
+
+def manifest(seed):
+    events, facts, word = fixture(seed)
+    return {
+        "seed": seed,
+        "events": len(events),
+        "facts": len(facts),
+        "cases": len(list(cases(seed))),
+        "sha256": digest([events, facts, word, list(cases(seed))]),
+        "script": SCRIPT,
+    }
+
+
+def cli(word, options):
+    args = ["recall", word, "--json"]
+    for key, value in options.items():
+        args.append("--" + key.replace("_", "-"))
+        if value is not True:
+            args.append(str(value))
+    out, err = StringIO(), StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        try:
+            code = main(args)
+        except SystemExit as exc:
+            code = exc.code
+    data = json.loads(out.getvalue())
+    assert "traceback" not in err.getvalue().lower()
+    if code:
+        message = data["error"].lower().replace("_", "-")
+        assert code in (1, 2) and set(data) == {"error"} and "top-k" in message
+        assert "traceback" not in message and word not in message
+        assert any(s in message for s in ("negative", "0", "zero"))
+    return code, data, data
+
+
+async def observe(surface, word, options, gate, client):
+    if surface == "cli":
+        return await asyncio.to_thread(cli, word, options)
+    if surface == "mcp":
+        result = await client.call_tool("recall", {"query": word, **options})
+        if result.isError:
+            assert not result.structuredContent and "top_k" in result.content[0].text
+        return int(result.isError), result.structuredContent or {}, result.model_dump(mode="json")
+    try:
+        query = MemoryQuery(user_id="u", text=word, **options)
+    except ValidationError as exc:
+        assert [e["loc"] for e in exc.errors()] == [("top_k",)]
+        return 1, {}, exc.errors(include_url=False, include_context=False)
+    outcome = await gate.recall(query)
+    data = payloads.recall_result(outcome, project=query.project, all_projects=query.all_projects)
+    data["effective_at"] = options.get("effective_at")
+    if query.include_personal:
+        data["include_personal"] = True
+    assert all(m.user_id == "u" for m in outcome.memories)
+    return 0, data, [data, [m.model_dump(mode="json") for m in outcome.memories]]
+
+
+def audit(event, args):
+    if event == "sqlite3.connect":
+        OPENS.append(event)
+    if event == "socket.connect":
+        raise AssertionError("offline only")
+
+
+async def panel(seed):
+    events, facts, word = fixture(seed)
+    rows = {}
+    now = datetime(2025, 5, 4, tzinfo=UTC)
+    builder = partial(composition.build_memory_module, clock=lambda: now)
+    with patch.object(composition, "build_memory_module", builder):
+        ctx = composition.build_memory_context(settings_for("cli"))
+    with closing(ctx.conn):
+        gate = ctx.gate
+        for event in events:
+            await gate.store(Memory(**event))
+        for fact in facts:
+            await gate.upsert_fact(TemporalFact(**fact), now=now.replace(day=2))
+        before = gate.data_version(), ctx.conn.total_changes
+        async with create_connected_server_and_client_session(build_server().mcp) as client:
+            for key, surface, scope, k, options in cases(seed):
+                OPENS.clear()
+                with patch.object(
+                    commands, "build_memory_context", wraps=commands.build_memory_context
+                ) as builds:
+                    code, data, raw = await observe(surface, word, options, gate, client)
+                opens = len(OPENS)
+                assert opens == builds.call_count == int(not code and surface != "sdk")
+                hits = data.get("results", [])
+                invalid = not 1 <= k <= 20 if surface == "mcp" else k < 0
+                rows[key] = {
+                    "code": code,
+                    "opens": opens,
+                    "count": len(hits),
+                    "response": digest(raw),
+                }
+                if code:
+                    assert invalid and not hits
+                    continue
+                if surface == "sdk":
+                    expected = data
+                    check(hits, events, facts, scope, k)
+                elif surface == "cli":
+                    assert data == expected
+                else:
+                    compact = [payloads.compact_record(r) for r in expected["results"]]
+                    assert data == {**expected, "results": compact}
+                assert data["abstained"] == (not hits)
+        assert before == (gate.data_version(), ctx.conn.total_changes)
+    return rows
+
+
+def check(hits, events, facts, scope, k):
+    allowed = PROJECTS[: SCOPES.index(scope) + 1]
+    eligible = {
+        r["id"]: r
+        for r in events + facts
+        if r["project"] in allowed
+        and r["user_id"] == "u"
+        and not (facts and r["id"].endswith(("-0", "-49")))
+    }
+    assert len(hits) == len({r["id"] for r in hits})
+    if k >= 0:
+        assert len(hits) == min(k, len(eligible))
+    for row in hits:
+        source = eligible[row["id"]]
+        assert row["project"] == source["project"] and row["source"] == source["source"]
+        if "content" in source:
+            assert row["content"] == source["content"] and row["revision_state"] == "active"
+            assert row["revises_event_ids"] == source["revises_event_ids"]
+        else:
+            assert row["support_event_ids"] == source["support_event_ids"]
+            assert row["support_state"] == "current"
+
+
+def failures(seed, rows):
+    assert len(rows) == 108 and set(rows) == {case[0] for case in cases(seed)}
+    return sum(
+        bool(rows[key]["code"]) != (not 1 <= k <= 20 if arm == "mcp" else k < 0)
+        for key, arm, _, k, _ in cases(seed)
+    )
+
+
+def compare(old, new):
+    seed = new["manifest"]["seed"]
+    assert old["manifest"] == new["manifest"] == manifest(seed)
+    assert old["head"] == "9226100f5596468749b3f58f12690eca59c704ae"
+    for receipt in (old, new):
+        assert receipt["failures"] == failures(seed, receipt["rows"])
+        for row in receipt["rows"].values():
+            if row["code"]:
+                assert row["count"] == row["opens"] == 0
+    assert old["failures"] == 18 and not new["failures"]
+    stable = [key for key, arm, _, k, _ in cases(seed) if k >= 0 or arm == "mcp"]
+    assert len(stable) == 90 and all(old["rows"][k] == new["rows"][k] for k in stable)
+    return {"seed": seed, "head": new["head"], "unchanged": 90, "corrected": 18, "passed": True}
+
+
+def run():
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--manifest", action="store_true")
+    mode.add_argument("--panel", type=int, choices=PANELS)
+    mode.add_argument("--compare", type=Path, nargs=2)
+    args = parser.parse_args()
+    if args.manifest:
+        return [manifest(seed) for seed in PANELS]
+    if args.compare:
+        old, new = (json.loads(path.read_bytes()) for path in args.compare)
+        return compare(old, new)
+    assert Path(composition.__file__).resolve().parents[1] == Path.cwd()
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    sys.addaudithook(audit)
+    with TemporaryDirectory() as root, chdir(root), patch.dict(os.environ, clear=True):
+        os.environ.update(
+            HOME=root,
+            XDG_CONFIG_HOME=root,
+            MORGAN_DATA_DIR=root,
+            MORGAN_EMBEDDING_BACKEND="none",
+            MORGAN_OWNER_USER_ID="u",
+        )
+        rows = asyncio.run(panel(args.panel))
+    return {
+        "head": head,
+        "manifest": manifest(args.panel),
+        "rows": rows,
+        "failures": failures(args.panel, rows),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Checks require assertions")
+    print(json.dumps(run(), separators=(",", ":")))
