@@ -4,6 +4,9 @@ Use this index to find a result and its limits. Each report applies to its recor
 environment and dataset. A later successful run does not erase an earlier failure.
 Synthetic storage checks, live-model quality and deployed-user acceptance are separate evidence.
 
+The [January 1 trade-off review](2027-01-01-evidence-tradeoffs/README.md) links the rejected
+page ranking, history packing and rebuild proposals and the unresolved SQLite integrity check.
+
 ## Reliability and dependencies
 
 | Record | What it establishes | Important limit |
