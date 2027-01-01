@@ -32,8 +32,9 @@ for untrusted binaries or same-account adversaries.
 
 A cycle is 5–120 seconds including the delay, which is 0–60 seconds and shorter than the cycle.
 Each selection is at most 20 seconds or the remaining cycle budget. Native shutdown gets one
-second for TERM, then one second for KILL/reap. The caller waits up to five seconds for guardian
-cleanup. Process startup and cleanup add overhead around these deadlines. Thread/context/weight
+second for TERM, then one second for KILL/reap. The caller gives the guardian five seconds
+after TERM and, if escalation is needed, up to five more to reap it after KILL.
+Process startup and cleanup add overhead around these deadlines. Thread/context/weight
 limits constrain requested resources; they do not enforce a hard RSS or CPU-percentage quota.
 The native process may allocate more RAM than its model-file size.
 
@@ -54,7 +55,9 @@ python -m morgan_brain.local_notes_cli /path/to/private-cycle stop
 The guardian checks it every 50 ms, including while waiting for the scheduled start and while
 inference is in flight. The caller also checks STOP before and after inference. Native TERM is
 followed by KILL if needed, and the owned process is reaped. SIGTERM/SIGINT to the guardian use
-that same cleanup. Caller cancellation requests guardian shutdown. Hard-killing only the caller
+that same cleanup. Caller cancellation waits for any pending launch and for guardian shutdown
+before releasing the supervisor lock and socket directory. Repeated cancellation preserves
+this wait. A launch or shutdown failure remains visible. Hard-killing only the caller
 leaves the guardian alive until its finite expiry; the worker lock prevents overlap meanwhile.
 
 A crash of the model ends the operation. There is no automatic restart or replay of inference.
