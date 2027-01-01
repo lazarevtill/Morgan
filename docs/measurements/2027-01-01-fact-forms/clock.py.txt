@@ -1,11 +1,18 @@
 """Run both original placement tests, recording the elapsed UTC time since the relevant write."""
 
-import asyncio, json, logging, sys, time
+import asyncio
+import json
+import logging
+import sys
+import time
 from contextlib import closing
-from datetime import datetime, UTC
+from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
 import structlog
+
 from morgan_brain.composition import build_memory_module, utcnow
 from morgan_brain.memory.embedder import FakeEmbedder
 from morgan_brain.memory.gate import MemoryGate
@@ -46,7 +53,7 @@ async def trial(test, sql, live):
         at = db.execute(sql).fetchone()
         assert at
         age = (stamps[-1][1] - datetime.fromisoformat(at[0])).total_seconds()
-        back = max((a - b).total_seconds() for (_, a), (_, b) in zip(stamps, stamps[1:]))
+        back = max((a - b).total_seconds() for (_, a), (_, b) in pairwise(stamps))
         return [failed, age, back, len(stamps)]
 
 
@@ -55,14 +62,14 @@ async def measure(n):
     for live in [False, True]:
         for idx, (test, sql) in enumerate(TESTS):
             rows = [await trial(test, sql, live) for _ in range(n)]
-            out[f"{'live' if live else 'fixed'}-{idx}"] = dict(
-                n=n,
-                fail=sum(r[0] for r in rows),
-                reversal=sum(r[2] > 0 for r in rows),
-                unexplained=sum(r[0] != (r[1] < 0) for r in rows),
-                minimum=min(r[1] for r in rows),
-                anomalies=[r for r in rows if r[0] or r[2] > 0],
-            )
+            out[f"{'live' if live else 'fixed'}-{idx}"] = {
+                "n": n,
+                "fail": sum(r[0] for r in rows),
+                "reversal": sum(r[2] > 0 for r in rows),
+                "unexplained": sum(r[0] != (r[1] < 0) for r in rows),
+                "minimum": min(r[1] for r in rows),
+                "anomalies": [r for r in rows if r[0] or r[2] > 0],
+            }
     return out
 
 
