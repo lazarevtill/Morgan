@@ -1,0 +1,35 @@
+{
+  "annotations": {
+    "ambiguous": 8,
+    "figure_only": 94,
+    "mapped": 1281,
+    "missing": 51,
+    "mixed": 118,
+    "no_support": 49,
+    "unanswerable": 163
+  },
+  "counts": {
+    "all_multi": 102,
+    "contributing": 181,
+    "disagreement": 33,
+    "duplicate_citations": 0,
+    "filtered_papers": 94,
+    "mapped_negative": 45,
+    "no_positive": 136,
+    "papers": 281,
+    "paragraphs": 8598,
+    "positive": 517,
+    "questions": 1005,
+    "rejected_doc": 352
+  },
+  "docs": "8992511024d26dfebd1ea3ab8862ab0a58109b08391e60f61c03f3d4683ed5e6",
+  "labels": "5ef46e6fd742993eb8b7cb4071b2a35fcfe924fc71b68e2feddd809485b89eac",
+  "repeats": {
+    "full": 0,
+    "paper": 0,
+    "pid": 0,
+    "qid": 0,
+    "question": 66
+  },
+  "retained": 187
+}

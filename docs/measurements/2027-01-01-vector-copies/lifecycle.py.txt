@@ -1,0 +1,239 @@
+"""Exercise disposable fresh and main-seeded stores. Compare stdout byte for byte."""
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import subprocess
+import sys
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pytest
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.config import Settings
+from morgan_brain.logging_setup import configure_logging
+from morgan_brain.memory import snapshot
+from morgan_brain.memory.embedder import FakeEmbedder, hash_vector
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.reembed import reembed
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.episodic import EventIdentityConflict
+from morgan_brain.memory.store.vectors import SqliteVectorIndex, VectorRecord, pack
+from morgan_brain.models import Memory, MemoryQuery
+
+DIM = 8
+MODEL = FakeEmbedder(dim=DIM)
+SCOPES = [("u", "p"), ("v", "p"), ("u", "q")]
+
+
+def clock():
+    return datetime(2026, 6, 1, tzinfo=UTC)
+
+
+def event(name, owner="u", project="p"):
+    return Memory(
+        id=name,
+        user_id=owner,
+        project=project,
+        source="user_stated",
+        origin_kind="import",
+        author_id=f"person:{owner}",
+        client="test",
+        session_id="one",
+        effective_at=clock().replace(month=2 if name == "new" else 1),
+        revises_event_ids=["old"] if name == "new" else [],
+        content=f'harbor {name} "рейс" 港口 ⛵\n',
+    )
+
+
+ROWS = [event("old"), event("other", "v"), event("new"), event("next", "u", "q"), event("late")]
+
+
+def gate(conn, embedder=MODEL):
+    return MemoryGate(build_memory_module(conn, embedder=embedder, dim=DIM, clock=clock))
+
+
+def payloads(conn):
+    return dict(conn.execute("SELECT id, payload FROM vec_meta"))
+
+
+async def seed(path):
+    await asyncio.to_thread(Path(path).touch, exist_ok=False)
+    with closing(open_db(path)) as conn:
+        writer = gate(conn)
+        for row in ROWS[:2]:
+            assert await writer.store(row) == row.id
+
+
+async def inspect(conn, erased=False):
+    reader = gate(conn)
+    index = SqliteVectorIndex(conn, dim=DIM)
+    result = []
+    ids = [m.id for m in ROWS]
+    expected = [m for m in ROWS if not erased or (m.user_id, m.project) != SCOPES[0]]
+    assert set(payloads(conn)) == {m.id for m in expected}
+    assert conn.execute("SELECT COUNT(*) FROM vec_items").fetchone()[0] == len(expected)
+    for owner, project in SCOPES:
+        scope = {"user_id": owner, "project": project}
+        rows = [m for m in expected if (m.user_id, m.project) == (owner, project)]
+        found = await reader.evidence(**scope, evidence_ids=ids)
+        assert [r.id for r in found.records] == [r.id for r in rows]
+        assert found.missing_ids == [i for i in ids if i not in {r.id for r in rows}]
+        for actual, row in zip(found.records, rows, strict=True):
+            for key in (
+                "content",
+                "project",
+                "user_id",
+                "author_id",
+                "source",
+                "origin_kind",
+                "client",
+                "session_id",
+                "scope",
+                "created_at",
+                "revises_event_ids",
+            ):
+                assert getattr(actual, key) == getattr(row, key)
+            assert actual.recorded_at == clock()
+            assert actual.revision_state == ("inactive" if row.id == "old" else "active")
+            if row.id == "new":
+                assert actual.revision_root_id == "old"
+            result.append(actual.model_dump(mode="json"))
+        for keyword in (True, False):
+            answer = await reader.recall(MemoryQuery(**scope, text="harbor", keyword_only=keyword))
+            assert sorted(m.id for m in answer.memories) == sorted(
+                m.id for m in rows if m.id != "old"
+            )
+            result.append(
+                [
+                    answer.reason,
+                    answer.abstained,
+                    [m.model_dump(mode="json") for m in answer.memories],
+                ]
+            )
+        hits = await index.search(**scope, vector=await MODEL.embed("harbor"), top_k=8)
+        assert sorted(h.id for h in hits) == sorted(m.id for m in rows)
+        assert all(h.payload == json.loads(payloads(conn)[h.id]) for h in hits)
+        result.append([(h.id, h.score) for h in hits])
+    vectors = dict(
+        conn.execute(
+            "SELECT m.id, v.embedding FROM vec_items v JOIN vec_meta m ON v.rowid = m.rowid"
+        )
+    )
+    assert vectors == {m.id: pack(hash_vector(m.content, DIM)) for m in expected}
+    return hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+
+
+class Broken(FakeEmbedder):
+    async def embed(self, text):
+        if text == ROWS[-1].content:
+            raise ValueError("fixture failure")
+        return await super().embed(text)
+
+
+async def exercise(folder, arm, main, mixed):
+    path = str(folder / "test.db")
+
+    def baseline(action):
+        return subprocess.check_output(
+            [sys.executable, "-B", "-P", str(Path(__file__).resolve()), action, path],
+            cwd=main,
+            env=dict(os.environ, PYTHONPATH=str(main)),
+            text=True,
+        ).strip()
+
+    if mixed:
+        baseline("seed")
+    else:
+        await seed(path)
+
+    settings = Settings(embedding_model="fixture", embedding_dim=DIM)
+    with closing(open_db(path)) as conn:
+        original = payloads(conn)
+        writer = gate(conn)
+        for row in ROWS[2:-1]:
+            assert await writer.store(row) == row.id
+        snapshot.take(path, into=folder, reason="register", clock=clock)
+        initial = await reembed(conn, MODEL, settings, everything=False, clock=clock)
+        assert (initial.embedded, initial.kept) == (4, 0)
+        assert await gate(conn, None).store(ROWS[-1]) == "late"
+        assert "late" not in payloads(conn)
+        before = conn.serialize()
+        for row in ROWS:
+            assert await writer.store(row) == row.id
+        with pytest.raises(EventIdentityConflict):
+            await writer.store(ROWS[2].model_copy(update={"content": "changed"}))
+        assert conn.serialize() == before
+        snapshot.take(path, into=folder, reason="before", clock=clock)
+        with pytest.raises(RuntimeError, match="fixture failure"):
+            await reembed(conn, Broken(dim=DIM), settings, everything=True, clock=clock)
+        assert conn.serialize() == before
+        first = await reembed(conn, MODEL, settings, everything=False, clock=clock)
+        assert (first.embedded, first.kept) == (1, 4)
+        now = payloads(conn)
+        for m in ROWS:
+            assert json.loads(now[m.id]) == (
+                {}
+                if arm == "B" and not (mixed and m in ROWS[:2])
+                else {"content": m.content, "user_id": m.user_id}
+            )
+        assert original.items() <= now.items()
+        complete = await inspect(conn)
+        archive = snapshot.take(path, into=folder, reason="mixed", clock=clock)
+        again = await reembed(conn, MODEL, settings, everything=True, clock=clock)
+        assert (again.embedded, again.kept) == (5, 0)
+        assert payloads(conn) == now and await inspect(conn) == complete
+
+    with closing(open_db(path)) as conn:
+        assert payloads(conn) == now and await inspect(conn) == complete
+        snapshot.take(path, into=folder, reason="erase", clock=clock)
+        await gate(conn).forget(user_id="u", project="p")
+        erased = await inspect(conn, True)
+    with closing(open_db(path)) as conn:
+        assert await inspect(conn, True) == erased
+    snapshot.restore(path, source=archive.path, into=folder, clock=clock)
+    with closing(open_db(path)) as conn:
+        assert payloads(conn) == now and await inspect(conn) == complete
+    assert baseline("read") == complete
+    return {"full": complete, "erased": erased}
+
+
+async def run(command, target):
+    if command == "seed":
+        await seed(target)
+    elif command == "read":
+        assert await asyncio.to_thread(Path(target).is_file)
+        with closing(open_db(target)) as conn:
+            print(await inspect(conn))
+    else:
+        assert command in ("A", "B", "C")
+        with TemporaryDirectory() as root:
+            path = str(Path(root) / "explicit.db")
+            vector = await MODEL.embed("custom")
+            for n, text in enumerate(('⛵ 港口 😀\n"\t\\', "Маяк \ud800 lone \udfff")):
+                payload = {"résumé": [n, False, None, {"key": text}]}
+                with closing(open_db(path)) as conn:
+                    index = SqliteVectorIndex(conn, dim=DIM)
+                    await index.upsert(VectorRecord("custom", "u", vector, payload=payload))
+                with closing(open_db(path)) as conn:
+                    index = SqliteVectorIndex(conn, dim=DIM)
+                    [hit] = await index.search(user_id="u", vector=vector, top_k=1)
+                    assert hit.id == "custom" and hit.payload == payload
+        reports = []
+        for mixed in (False, True):
+            with TemporaryDirectory() as root:
+                reports.append(await exercise(Path(root), command, Path(target), mixed))
+        assert reports[0] == reports[1]
+        print(json.dumps({"fresh": reports[0], "mixed": reports[1]}, sort_keys=True))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    configure_logging(logging.ERROR)
+    asyncio.run(run(sys.argv[1], str(Path(sys.argv[2]).resolve())))

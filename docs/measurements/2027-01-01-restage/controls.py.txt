@@ -1,0 +1,297 @@
+"""Two real SQLite connections, deterministic embedding callbacks, no network."""
+
+import asyncio
+import hashlib
+import json
+import logging
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from morgan_brain.composition import bind_evidence_gate, build_memory_module
+from morgan_brain.config import Settings
+from morgan_brain.logging_setup import configure_logging
+from morgan_brain.memory import fingerprint, snapshot
+from morgan_brain.memory.embedder import hash_vector
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.reembed import reembed
+from morgan_brain.memory.store import erasure, spaces, vectors
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import Memory
+
+DIM = 8
+ALPHA = "alpha"
+BRAVO = "bravo"
+
+
+def clock():
+    return datetime(2026, 7, 1, tzinfo=UTC)
+
+
+def event(name, user="u", project="p"):
+    return Memory(
+        id=name,
+        user_id=user,
+        project=project,
+        content=f"harbor {name} 港口",
+        source="user_stated",
+        author_id=f"person:{user}",
+        client="test",
+        session_id="fixture",
+        origin_kind="import",
+        effective_at=clock().replace(month=2 if name == "new" else 1),
+        revises_event_ids=["old"] if name == "new" else [],
+    )
+
+
+ROWS = [event("old"), event("new"), event("other", "v"), event("next", "u", "q"), event("pending")]
+
+
+def gate(conn):
+    return MemoryGate(build_memory_module(conn, embedder=None, dim=DIM, clock=clock))
+
+
+def vector(model, text):
+    value = hash_vector(text, DIM)
+    return value if model == ALPHA else [-x for x in value]
+
+
+class Model:
+    def __init__(self, model, outcome, interrupt):
+        self.name = model
+        self.outcome = outcome
+        self.interrupt = interrupt
+        self.sent = False
+
+    async def embed_batch(self, texts):
+        result = [vector(self.name, t) for t in texts]
+        if texts == list(fingerprint.STRINGS):
+            if self.sent and self.outcome == "drift":
+                return [[-x for x in row] for row in result]
+        elif not self.sent:
+            self.sent = True
+            if self.interrupt:
+                await self.interrupt()
+            if self.outcome == "fail":
+                raise ValueError("fixture failure")
+            if self.outcome == "cancel":
+                raise asyncio.CancelledError
+        return result
+
+
+async def inspect(conn, *, erased=False, pending=False):
+    assert not conn.in_transaction
+    assert conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+    active = spaces.active(conn)
+    assert active.model in (ALPHA, BRAVO) and active.dims == DIM
+    assert active.table_name == "vec_items"
+    assert active.fingerprint == fingerprint.pack(
+        [vector(active.model, text) for text in fingerprint.STRINGS]
+    )
+    rows = ROWS[2:4] if erased else ROWS
+    reader = bind_evidence_gate(conn)
+    records = []
+    for user, project in (("u", "p"), ("v", "p"), ("u", "q")):
+        expected = [m for m in rows if m.user_id == user and m.project == project]
+        found = await reader.evidence(
+            user_id=user, project=project, evidence_ids=[m.id for m in ROWS], effective_at=clock()
+        )
+        assert found.missing_ids == [m.id for m in ROWS if m not in expected]
+        for actual, item in zip(found.records, expected, strict=True):
+            for name in (
+                "id",
+                "content",
+                "user_id",
+                "project",
+                "author_id",
+                "source",
+                "origin_kind",
+                "scope",
+                "client",
+                "session_id",
+                "revises_event_ids",
+                "created_at",
+            ):
+                assert getattr(item, name) == getattr(actual, name)
+            assert actual.recorded_at == clock()
+            assert actual.revision_state == ("inactive" if item.id == "old" else "active")
+            if item.id == "new":
+                assert actual.revision_root_id == "old"
+            records.append(actual.model_dump(mode="json"))
+
+    indexed = rows[:-1] if pending else rows
+    assert conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == len(rows)
+    assert conn.execute("SELECT COUNT(*) FROM vec_meta").fetchone()[0] == len(indexed)
+    assert conn.execute("SELECT COUNT(*) FROM vec_items").fetchone()[0] == len(indexed)
+    raw = conn.execute(
+        "SELECT m.id, m.user_id, m.project, v.user_id, v.project, v.scope, v.status, "
+        "v.author_id, v.embedding FROM vec_meta m JOIN vec_items v ON v.rowid=m.rowid ORDER BY m.id"
+    ).fetchall()
+    items = []
+    for item, row in zip(sorted(indexed, key=lambda x: x.id), raw, strict=True):
+        scope = (item.user_id, item.project)
+        assert tuple(row[:-1]) == (
+            item.id,
+            *scope,
+            *scope,
+            item.scope.value,
+            item.status.value,
+            item.author_id,
+        )
+        assert row[-1] == vectors.pack(vector(active.model, item.content))
+        items.append([item.id, row[-1].hex()])
+    data = [records, items, active.model, active.fingerprint.hex(), erasure.read_generation(conn)]
+    return {
+        "model": active.model,
+        "vectors": len(items),
+        "digest": hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest(),
+    }
+
+
+async def change(conn, model, outcome="ok", interrupt=None, *, allow_refusal=False):
+    fake = Model(model, outcome, interrupt)
+    try:
+        result = await reembed(
+            conn,
+            fake,
+            Settings(embedding_model=model, embedding_dim=DIM),
+            everything=model == BRAVO,
+            clock=clock,
+        )
+    except asyncio.CancelledError:
+        assert outcome == "cancel"
+    except RuntimeError as exc:
+        if outcome == "fail":
+            assert "fixture failure" in str(exc)
+        elif outcome == "drift":
+            assert "different model" in str(exc)
+        elif allow_refusal and outcome == "ok" and str(exc).strip():
+            return {"outcome": "refused", "reason": str(exc)}
+        else:
+            raise
+    else:
+        assert outcome == "ok" and fake.sent
+        assert result.space.dims == DIM
+        return {
+            "outcome": "ok",
+            "model": result.space.model,
+            "embedded": result.embedded,
+            "kept": result.kept,
+        }
+    assert fake.sent
+    return {"outcome": outcome}
+
+
+def valid(result, state, target):
+    if result["outcome"] != "ok":
+        return True
+    consistent = result["model"] == target == state["model"]
+    expected = state["vectors"]
+    return (
+        consistent
+        and result["embedded"] + result["kept"] == expected
+        and (
+            (target == ALPHA and (result["embedded"], result["kept"]) == (1, 4))
+            or (result["embedded"], result["kept"]) == (expected, 0)
+        )
+    )
+
+
+async def exercise(folder, order, outcome):
+    path = str(folder / "memory.db")
+
+    def take(reason):
+        return snapshot.take(path, into=folder, reason=reason, clock=clock).path
+
+    erased = order == "erase"
+    partial = order == "partial"
+    with closing(open_db(path)) as first:
+        writer = gate(first)
+        for item in ROWS[:-1]:
+            assert await writer.store(item) == item.id
+        take("setup")
+        setup = await change(first, ALPHA)
+        assert setup == {"outcome": "ok", "model": ALPHA, "embedded": 4, "kept": 0}
+        assert await writer.store(ROWS[-1]) == "pending"
+        before = await inspect(first, pending=True)
+        assert before["model"] == ALPHA
+        source = take("first")
+        inner = {}
+        middle = {}
+
+        async def interrupt():
+            assert not first.in_transaction and not inner
+            with closing(open_db(path)) as second:
+                take("second")
+                if erased:
+                    await gate(second).forget(user_id="u", project="p")
+                    inner.update(outcome="erased")
+                elif partial:
+                    inner.update(await change(second, BRAVO, outcome))
+                else:
+                    inner.update(await change(second, ALPHA))
+                middle.update(
+                    await inspect(second, erased=erased, pending=partial and outcome != "ok")
+                )
+                if inner["outcome"] == "ok":
+                    assert valid(inner, middle, BRAVO if partial else ALPHA)
+                elif erased:
+                    assert middle["model"] == ALPHA
+                else:
+                    assert middle == before
+
+        target = ALPHA if partial else BRAVO
+        outer = await change(
+            first,
+            target,
+            "ok" if partial else outcome,
+            interrupt,
+            allow_refusal=partial and outcome == "ok",
+        )
+        assert middle and inner
+        final = await inspect(first, erased=erased)
+        if outer["outcome"] != "ok":
+            assert final == middle
+        passed = valid(outer, final, target)
+
+    with closing(open_db(path)) as conn:
+        assert await inspect(conn, erased=erased) == final
+    restored = snapshot.restore(path, source=source, into=folder, clock=clock)
+    with closing(open_db(path)) as conn:
+        assert await inspect(conn, pending=True) == before
+    snapshot.restore(path, source=restored.safety.path, into=folder, clock=clock)
+    with closing(open_db(path)) as conn:
+        assert await inspect(conn, erased=erased) == final
+        if outer["outcome"] == "refused":
+            take("retry")
+            retry = await change(conn, target)
+            assert valid(retry, await inspect(conn), target)
+    return {
+        "order": order,
+        "condition": outcome,
+        "first": outer,
+        "second": inner,
+        "before": before,
+        "intermediate": middle,
+        "final": final,
+        "passed": passed,
+    }
+
+
+async def run():
+    cases = []
+    for order in ("partial", "replacement", "erase"):
+        for outcome in ("ok", "fail", "drift", "cancel"):
+            with TemporaryDirectory() as root:
+                cases.append(await exercise(Path(root), order, outcome))
+    passed = sum(case["passed"] for case in cases)
+    print(json.dumps({"cases": cases, "passed": passed}, sort_keys=True, separators=(",", ":")))
+    return int(passed != len(cases))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    configure_logging(logging.ERROR)
+    raise SystemExit(asyncio.run(run()))
