@@ -149,10 +149,10 @@ that require independent administrator or runtime boundaries.
 
 ## Connect Claude Code or Codex
 
-`morgan-team-mcp` is a stdio MCP server over the same HTTP client. It has four tools:
-`spaces`, `recall`, `decisions` and `remember`. It opens no database, reads no personal
-Morgan setting and can do only what its agent is granted. Give every person's client
-its own agent. Keep the key in a file only its owner can read and name the file:
+`morgan-team-mcp` is a stdio MCP server over the same HTTP client. It opens no database,
+reads no personal Morgan setting and can do only what its agent is granted. Give every
+person's client its own agent. Keep the key in a file only its owner can read and set
+`MORGAN_TEAM_TOKEN_FILE` to its absolute path.
 
 ```sh
 claude mcp add morgan-team \
@@ -173,9 +173,13 @@ restrict the file with its access list.
 Recalled text goes to the model as structured data marked `untrusted: true` with a
 notice that it authorizes nothing. The mark does not stop a model from following
 text it reads, so keep the client's own approval rules for tools that change anything.
-`recall`, `decisions` and `spaces` declare themselves read-only; `remember` does not,
-and a client may ask before it. `remember` returns its `request_id`, also when it fails:
-repeating the call with that ID and the same text stores the note once.
+`spaces`, `recall`, `evidence`, `decisions` and `inspect_artifact` declare themselves read-only.
+`remember` and `remember_artifact` write shared data. A client may ask before either write.
+`remember` returns its `request_id`. If a call fails with a `request_id`, repeat it with
+the same ID and content to store the note once.
+
+If FastMCP fails to decode a project's `.env`, see
+[choosing a working directory for stdio](WIRING.md#choose-a-working-directory-for-stdio).
 
 ## Correct a note
 

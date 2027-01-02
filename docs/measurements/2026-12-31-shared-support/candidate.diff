@@ -1,0 +1,95 @@
+diff --git a/morgan_brain/memory/evidence.py b/morgan_brain/memory/evidence.py
+index 4f55da6..18382dd 100644
+--- a/morgan_brain/memory/evidence.py
++++ b/morgan_brain/memory/evidence.py
+@@ -105,4 +105,5 @@ class ScopedEvidenceReader:
+                 self._episodics, conn=self._conn, at=effective_at or datetime.now(UTC)
+             )
++            states: dict[tuple[str, ...], str] = {}
+             for identity in evidence_ids:
+                 event = self._episodics.get(identity, user_id=user_id, project=project)
+@@ -116,9 +117,12 @@ class ScopedEvidenceReader:
+                     continue
+                 if fact is not None:
+-                    records.append(
+-                        fact_memory(fact).model_copy(
+-                            update={"support_state": resolver.support_state(fact)}
+-                        )
+-                    )
++                    record = fact_memory(fact)
++                    supports = tuple(fact.support_event_ids)
++                    state = states.get(supports)
++                    if state is None:
++                        state = resolver.support_state(fact)
++                        if supports:  # Without supports, the fact's own source decides its state.
++                            states[supports] = state
++                    records.append(record.model_copy(update={"support_state": state}))
+                 else:
+                     missing.append(identity)
+diff --git a/tests/unit/memory/test_durable_evidence.py b/tests/unit/memory/test_durable_evidence.py
+index 4a6ac8e..6ab6a30 100644
+--- a/tests/unit/memory/test_durable_evidence.py
++++ b/tests/unit/memory/test_durable_evidence.py
+@@ -2,4 +2,5 @@
+
+ from datetime import UTC, datetime
++from unittest.mock import patch
+
+ import pytest
+@@ -56,4 +57,56 @@ async def test_fact_default_is_unknown_and_persisted_legacy_source_is_preserved(
+             MemorySource.USER_STATED,
+         ]
++        assert [record.support_state for record in result.records] == ["unsupported", "intrinsic"]
++    finally:
++        conn.close()
++
++
++async def test_only_identical_ordered_supports_share_a_check_within_one_read():
++    conn = open_db(":memory:")
++    gate = build(conn)
++    try:
++
++        def event(identity, parents):
++            return Memory(
++                id=identity,
++                user_id="owner",
++                content=identity,
++                created_at=NOW,
++                source=MemorySource.USER_STATED,
++                author_id="owner",
++                revises_event_ids=parents,
++            )
++
++        await gate.store(event("a", []))
++        await gate.store(event("b", []))
++        supports = {"one": ["a", "b"], "two": ["a", "b"], "reverse": ["b", "a"]}
++        for name, roots in supports.items():
++            await gate.upsert_fact(fact(name, subject=name, support_event_ids=roots))
++
++        request = {
++            "user_id": "owner",
++            "project": "personal",
++            "evidence_ids": [*supports, "missing"],
++        }
++        events, facts = gate._store._episodics, gate._store._temporal
++        with (
++            patch.object(events, "get", wraps=events.get) as get,
++            patch.object(facts, "get_fact", wraps=facts.get_fact) as get_fact,
++        ):
++            result = await gate.evidence(**request)
++        assert [c.args[0] for c in get_fact.await_args_list] == request["evidence_ids"]
++        reads = [c.args[0] for c in get.call_args_list]
++        assert reads == ["one", "a", "b", "two", "reverse", "b", "a", "missing"]
++        assert {r.id: r.support_event_ids for r in result.records} == supports
++        assert [r.support_state for r in result.records] == ["current"] * 3
++
++        await gate.store(event("new", ["a"]))
++        corrected = await gate.evidence(**request)
++        assert [r.support_state for r in corrected.records] == ["inactive_support"] * 3
++
++        conn.execute("UPDATE facts SET confidence=1.5 WHERE id='two'")
++        conn.commit()
++        with pytest.raises(ValueError, match="confidence"):
++            await gate.evidence(**request)
+     finally:
+         conn.close()

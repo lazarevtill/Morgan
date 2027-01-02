@@ -1,0 +1,117 @@
+diff --git a/morgan_brain/team_handbook.py b/morgan_brain/team_handbook.py
+index 31d8ff6aafd27cf98227f3ccb341faaca3cd8820..96cf194a0244e3c93600957602109333f39f1ab8 100644
+--- a/morgan_brain/team_handbook.py
++++ b/morgan_brain/team_handbook.py
+@@ -251,32 +251,45 @@ class _LexicalIndex:
+     """BM25 statistics for only the chunks in this space."""
+
+     def __init__(self, chunks: tuple[Chunk, ...]) -> None:
+-        self.documents = tuple(Counter(_terms(chunk.searchable)) for chunk in chunks)
+-        self.identifiers = tuple(
+-            frozenset(IDENTIFIER.findall(chunk.searchable.casefold())) for chunk in chunks
+-        )
+-        sizes = [sum(doc.values()) for doc in self.documents]
++        self.postings: dict[str, dict[int, int]] = {}
++        sizes = []
++        for i, chunk in enumerate(chunks):
++            terms = _terms(chunk.searchable)
++            sizes.append(len(terms))
++            for term, count in Counter(terms).items():
++                self.postings.setdefault(term, {})[i] = count
+         average = sum(sizes) / max(len(sizes), 1) or 1
+         self.norm = tuple(1.2 * (0.25 + 0.75 * size / average) for size in sizes)
+-        counts = Counter(term for doc in self.documents for term in doc)
+-        self.idf = {
+-            term: math.log1p((len(sizes) - count + 0.5) / (count + 0.5))
+-            for term, count in counts.items()
+-        }
+
+     def rank(self, query: str) -> tuple[list[int], list[int]]:
+-        terms = sorted(set(_terms(query)) & self.idf.keys())
+-        scores = [
+-            sum(
+-                self.idf[term] * (2.2 * count) / (count + norm)
+-                for term in terms
+-                if (count := doc.get(term))
++        size = len(self.norm)
++        exact = [0] * size
++        terms = sorted(set(_terms(query)) & self.postings.keys())
++        if not terms:
++            return [], exact
++
++        hits: set[int] = set()
++        weighted = []
++        for term in terms:
++            posting = self.postings[term]
++            hits.update(posting)
++            frequency = len(posting)
++            idf = math.log1p((size - frequency + 0.5) / (frequency + 0.5))
++            weighted.append((idf, posting))
++            # Only identifier tokens retain a hyphen. Each distinct key counts once.
++            if "-" in term:
++                for i in posting:
++                    exact[i] += 1
++
++        def score(i: int) -> float:
++            norm = self.norm[i]
++            return sum(
++                idf * (2.2 * count) / (count + norm)
++                for idf, posting in weighted
++                if (count := posting.get(i))
+             )
+-            for doc, norm in zip(self.documents, self.norm, strict=True)
+-        ]
+-        identifiers = set(IDENTIFIER.findall(query.casefold()))
+-        exact = [len(keys & identifiers) for keys in self.identifiers]
+-        return _ranks(scores, 0), exact
++
++        return sorted(hits, key=lambda i: (-score(i), i)), exact
+
+
+ def _normal(vector: list[float]) -> tuple[float, ...]:
+diff --git a/tests/unit/test_team_handbook_eval.py b/tests/unit/test_team_handbook_eval.py
+index bed6912d22e0c003fb692195f586c1954917b8cc..62769f7d16d11137aed6aeefa9ea31286c883c7c 100644
+--- a/tests/unit/test_team_handbook_eval.py
++++ b/tests/unit/test_team_handbook_eval.py
+@@ -1,7 +1,7 @@
+ """The benchmark penalizes misses and reports false returns independently."""
+
+ from morgan_brain.eval.team_handbook import Probe, Result, score
+-from morgan_brain.team_handbook import Chunk, _LexicalIndex
++from morgan_brain.team_handbook import Chunk, HandbookIndex, _LexicalIndex
+
+
+ def test_sparse_terms_preserve_ties_and_exact_identifier_counts() -> None:
+@@ -11,6 +11,32 @@ def test_sparse_terms_preserve_ties_and_exact_identifier_counts() -> None:
+     assert index.rank("missing") == ([], [0, 0, 0, 0, 0])
+
+
++def test_lexical_counts_repeated_terms_but_only_distinct_identifiers() -> None:
++    rows = (
++        ("incident.md", "OPS-42", "OPS-42 DB-9 Straße"),
++        ("handbook.md", "ops-42", "DB-9 STRASSE"),
++        ("handbook.md", "db-9", "OPS-420 strasse"),
++        ("other.md", "", "Straße Straße"),
++        ("other.md", "", "Straße Straße"),
++        ("", "", ""),
++    )
++    index = _LexicalIndex(
++        tuple(Chunk("guide", "test", path, title, 1, 1, text) for path, title, text in rows)
++    )
++    assert index.rank("OPS-42 db-9 DB-9") == ([0, 1, 2], [2, 2, 1, 0, 0, 0])
++    assert index.rank("strasse STRAẞE") == ([3, 4, 1, 2, 0], [0] * 6)
++    assert index.rank("incident") == ([0], [0] * 6)
++    assert index.rank("!!!") == ([], [0] * 6)
++
++
++def test_lexical_miss_allows_semantic_hits_except_for_bare_identifiers() -> None:
++    index = _LexicalIndex((Chunk("guide", "test", "", "", 1, 1, "restart"),))
++    for query, expected in (("reboot", [0]), ("OPS-55", [])):
++        lexical, exact = index.rank(query)
++        assert (lexical, exact) == ([], [0])
++        assert HandbookIndex._rank(query, lexical, [0], exact) == expected
++
++
+ def test_scoring_keeps_unanswerable_separate_from_retrieval_quality() -> None:
+     rows = [
+         Result(Probe("a", "exact", "ID", "right"), ("right",), 2),
