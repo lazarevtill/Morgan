@@ -110,6 +110,8 @@ child's directory. With the Python MCP SDK, pass
 Use absolute paths for the executable and directory. Supply the intended server settings in
 `server_env` and keep any configured paths absolute, including those for user configuration,
 data, SQLite, snapshots or the team token file. A relative path can select a different database.
+Python MCP SDK 1.30.0 does not inherit `XDG_CONFIG_HOME` or `XDG_DATA_HOME` by default.
+If you use them, set their intended absolute values explicitly in `server_env`.
 
 See the [stdio startup comparison](measurements/2027-01-02-stdio-launch/README.md)
 for the Python SDK 1.30.0 checks and their limits.
