@@ -37,6 +37,7 @@ make those private artifacts available to a fresh clone.
 | [Recency preference](2026-12-23-recency-preference.md) | Two bounded recency rules on the frozen probes and 72 conversations with two local models; not adopted. |
 | [Team notes on LongMemEval-S](2026-12-22-team-notes-longmemeval.md) | 470 English questions through the note store: keywords alone against three local embedding models, and which survive a restart. |
 | [Keyword evidence on LongMemEval-S](2026-12-24-longmemeval-retrieval.md) | All 500 English questions through the handbook's keyword ranker, and 60 through the note store; finds evidence, does not judge answers. |
+| [Preceding turns on LUFY](2027-01-01-conversation-turns/README.md) | On 230 development questions, equal weighting beat the proposed quarter weight by 4.84 points of participant-averaged Hit@8. Nine participants remained unranked. |
 | [Hindsight-inspired bounded retrieval](2026-12-29-hindsight-style-retrieval.md) | Frozen 32-case public ablation with equal allocated candidate slots and strict serialized context budget; graph proxy loses to hybrid; temporal parser inactive. |
 | [ReLay-inspired HotpotQA evidence](2026-12-30-relay-hotpot-retrieval.md) | Actual Morgan keyword/hybrid vs two fixed local retrieval baselines on 253 held-out queries; no ReLay reader or default change. |
 | [MuSiQue title-link preflight](2026-12-31-title-links/README.md) | Source separation retained 1,685 of 2,417 questions. Substantial loss of longer chains stopped the comparison before ranking. |
