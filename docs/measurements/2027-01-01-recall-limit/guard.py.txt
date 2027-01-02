@@ -1,0 +1,122 @@
+"""Independent recall-limit guards. Pass --baseline on main and --candidate on a fix."""
+
+import argparse
+import asyncio
+import json
+from contextlib import chdir, closing, redirect_stderr, redirect_stdout
+from datetime import UTC, datetime
+from io import StringIO
+from itertools import product
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from pydantic import ValidationError
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.config import Settings
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import Memory, MemoryQuery
+from morgan_brain.surfaces.cli import __main__ as cli
+from morgan_brain.surfaces.cli import commands
+
+AT = datetime(2026, 1, 1, tzinfo=UTC)
+QUERY = dict(user_id="owner", text="needle", keyword_only=True, effective_at=AT)
+
+
+async def counts(baseline):
+    with closing(open_db("five.db")) as conn:
+        gate = MemoryGate(build_memory_module(conn, embedder=None, dim=4, clock=lambda: AT))
+        for i in range(5):
+            item = Memory(id=f"item-{i}", user_id="owner", content=f"needle {i}", effective_at=AT)
+            await gate.store(item)
+        results = {}
+        for k in (-1, 0, 1, 5):
+            try:
+                query = MemoryQuery(**QUERY, top_k=k)
+            except ValidationError as exc:
+                assert [e["loc"] for e in exc.errors()] == [("top_k",)]
+                results[k] = "refused"
+            else:
+                found = await gate.recall(query)
+                results[k] = len(found.memories)
+                assert found.abstained == (k == 0)
+        assert results == {-1: 4 if baseline else "refused", 0: 0, 1: 1, 5: 5}
+        return results
+
+
+async def modified(baseline):
+    query = MemoryQuery(**QUERY)
+    query.top_k = -1
+    store = SimpleNamespace(recall=AsyncMock())
+    try:
+        await MemoryGate(store).recall(query)
+    except ValueError as exc:
+        assert not baseline and "top_k" in str(exc).replace("-", "_")
+    else:
+        assert baseline
+    assert store.recall.call_count == int(baseline)
+    return store.recall.call_count
+
+
+def check_cli(baseline, value, together, before, machine):
+    width = [f"--top-k={value}"] if together else ["--top-k", value]
+    flags = ["--json"] if machine else []
+    args = [*flags, *width, "needle"] if before else ["needle", *width, *flags]
+    stdout, stderr = StringIO(), StringIO()
+    with (
+        redirect_stdout(stdout),
+        redirect_stderr(stderr),
+        patch.object(commands, "build_memory_context", side_effect=ValueError("canary")) as build,
+    ):
+        try:
+            code = cli.main(["recall", *args])
+        except SystemExit as exc:
+            code = exc.code
+    out, err = stdout.getvalue(), stderr.getvalue()
+    assert "Traceback" not in out + err and "needle" not in out + err
+    if value == "bad":
+        assert code == 2 and not out and "--top-k" in err and "invalid int value" in err
+        build.assert_not_called()
+    else:
+        assert code in (1, 2) and build.call_count == int(baseline)
+        if machine:
+            parsed = json.loads(out)
+            assert set(parsed) == {"error"} and not err
+            message = parsed["error"]
+        else:
+            assert not out
+            message = err
+        if baseline:
+            assert "canary" in message
+        else:
+            assert "top_k" in message.replace("-", "_")
+            assert any(s in message.lower() for s in ("negative", "0", "zero"))
+    return build.call_count
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--baseline", action="store_true")
+    mode.add_argument("--candidate", action="store_true")
+    baseline = parser.parse_args().baseline
+    with TemporaryDirectory() as root, chdir(root):
+        with redirect_stdout(StringIO()):  # isolate structlog in the direct gate run
+            result = {"keyword_counts": asyncio.run(counts(baseline))}
+        settings = Settings(_env_file=None, embedding_backend="none", data_dir=root)
+        with patch.object(cli, "settings_for", return_value=settings), patch("sqlite3.connect") as db:
+            result["mutated_dispatches"] = asyncio.run(modified(baseline))
+            for value in ("-1", "bad"):
+                cases = product((True, False), repeat=3)
+                calls = [check_cli(baseline, value, *case) for case in cases]
+                result[value] = {"cases": len(calls), "build_attempts": sum(calls)}
+            db.assert_not_called()
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    main()
