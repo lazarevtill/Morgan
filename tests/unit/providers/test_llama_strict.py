@@ -36,8 +36,9 @@ def backend(handler, **kwargs):
     )
 
 
-def handler_factory(changes=None):
+def handler_factory(changes=None, **message_fields):
     calls = []
+    message = {"role": "assistant", "content": "{}", **message_fields}
 
     def handler(request):
         body = json.loads(request.content) if request.content else None
@@ -49,9 +50,7 @@ def handler_factory(changes=None):
             "/v1/chat/completions": {
                 "model": "ornith15",
                 "usage": {"prompt_tokens": 3, "completion_tokens": 2},
-                "choices": [
-                    {"finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}
-                ],
+                "choices": [{"finish_reason": "stop", "message": message}],
             },
         }[request.url.path]
         if changes and request.url.path in changes:
@@ -62,12 +61,21 @@ def handler_factory(changes=None):
 
 
 @pytest.mark.asyncio
-async def test_count_generation_shape_and_option_binding():
-    handler, calls = handler_factory()
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"refusal": None, "function_call": None, "tool_calls": None},
+        {"refusal": "", "tool_calls": []},
+    ],
+)
+async def test_count_generation_shape_and_option_binding(fields):
+    handler, calls = handler_factory(**fields)
     adapter = backend(handler)
     try:
         count = await adapter.count_request(MESSAGES, request=REQUEST)
         result = await adapter.generate_counted(MESSAGES, request=REQUEST, count=count)
+        assert result.text == "{}"
         assert result.usage.input_tokens == count.input_tokens == 3
         template = calls[1][1]
         generation = calls[3][1]
@@ -155,6 +163,36 @@ async def test_generation_identity_usage_and_truncation_refused(response):
         count = await adapter.count_request(MESSAGES, request=REQUEST)
         with pytest.raises(StrictBackendUnavailable):
             await adapter.generate_counted(MESSAGES, request=REQUEST, count=count)
+    finally:
+        await adapter.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"refusal": "fixture refusal"},
+        {"refusal": " "},
+        {"refusal": False},
+        {"function_call": {"name": "fixture", "arguments": "{}"}},
+        {"function_call": {}},
+        {"function_call": ""},
+        {"tool_calls": [{"id": "fixture"}]},
+        {"tool_calls": {}},
+        {"tool_calls": 0},
+        {"role": "tool"},
+        {"content": []},
+    ],
+)
+async def test_only_assistant_text_completes_generation(fields):
+    handler, calls = handler_factory(**fields)
+    adapter = backend(handler)
+    try:
+        count = await adapter.count_request(MESSAGES, request=REQUEST)
+        with pytest.raises(StrictBackendUnavailable) as caught:
+            await adapter.generate_counted(MESSAGES, request=REQUEST, count=count)
+        assert "fixture" not in str(caught.value)
+        assert len(calls) == 4
     finally:
         await adapter.aclose()
 

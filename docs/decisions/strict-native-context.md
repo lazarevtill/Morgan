@@ -65,9 +65,12 @@ separate release gates.
 
 Counter calls have a 10-second timeout; generation has a 60-second timeout. Reported
 output exceeding the reserved cap fails without persistence. Missing/zero input usage or
-disagreement with the count refuses persistence. Only
-finish_reason=stop without tool calls is accepted. The adapter must validate raw
-usage integers before coercion and enforce its advertised output cap.
+disagreement with the count refuses persistence. The adapter accepts one assistant
+text message with `finish_reason=stop`. A refusal, tool call or legacy function call
+fails the turn before persistence even if the text contains a valid answer. These
+fields may be absent or null. An empty `refusal` string and an empty `tool_calls`
+list are also allowed. The adapter must validate raw usage integers before coercion
+and enforce its advertised output cap.
 Full serialized request bytes (including history, metadata and wrappers) are bounded
 before counter transport; oversized context drops whole history/groups and recounts.
 
