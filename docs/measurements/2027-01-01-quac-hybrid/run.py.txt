@@ -1,0 +1,217 @@
+"""Local QuAC development replay. Run from the pinned Morgan checkout."""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import runpy
+import sqlite3
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+import onnxruntime as ort
+import psutil
+import tokenizers
+
+from morgan_brain.memory.credentials import refuse_credentials
+from tests.benchmarks.quac import supports
+from tests.benchmarks.quac_inputs import labels, partition, windows
+
+HERE = Path(__file__).resolve().parent
+LOADER = Path("examples/team-memory/onnx_eval_server.py")
+SPLIT = Path("docs/measurements/2027-01-01-quac/manifest.json")
+rank_section = runpy.run_path(str(HERE / "rank.py.txt"))["rank_section"]
+policy = runpy.run_path(str(HERE / "policy.py.txt"))
+evaluate = runpy.run_path(str(HERE / "analysis.py.txt"))["evaluate"]
+
+
+def check(path, expected):
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise ValueError(f"Unexpected input {path.name}")
+
+
+def model(directory):
+    path = directory / "tokenizer.json"
+    weights = directory / "model.onnx"
+    assert (path.stat().st_size, weights.stat().st_size) == (466248, 17490869)
+    check(path, "a9576e4dadfe7f78f071a1c00ba6902cc83ec6ed7e9b590ee974950bd4d54393")
+    check(weights, "7b411e18f5974428b388be5667cf76d57c2a52968e1d6b0153a30a8ccfb34204")
+    check(LOADER, "52bfd324d8a70e28e74cddec2518916fa1842c21a375d63d2327a97c5c486436")
+    backend = runpy.run_path(str(LOADER))
+    load, embed = backend["load_model"], backend["embeddings"]
+    tok, session = load(directory, max_length=128, threads=1)
+    assert session.get_providers() == ["CPUExecutionProvider"]
+    full = tokenizers.Tokenizer.from_file(str(path))
+    full.no_padding()
+    full.no_truncation()
+    stats = {key: Counter() for key in ("windows", "current", "context")}
+
+    def encode(kind, texts):
+        assert 1 <= len(texts) <= (16 if kind == "windows" else 1)
+        counts = stats[kind]
+        counts["batches"] += 1
+        for text in texts:
+            refuse_credentials(text)
+            size = len(full.encode(text).ids)
+            counts.update(inputs=1, original=size, retained=min(128, size), truncated=size > 128)
+        rows = embed(tok, session, texts)["data"]
+        assert len(rows) == len(texts)
+        vectors = [r["embedding"] for r in rows]
+        assert all(len(v) == 384 for v in vectors) and np.isfinite(vectors).all()
+        return vectors
+
+    def lengths(text):
+        tokens = len(full.encode(text, add_special_tokens=False).ids)
+        return len(text.split()), len(text.encode()), tokens
+
+    return encode, lengths, stats
+
+
+def predict(dialogues, encoder, measure):
+    digest, rows = hashlib.sha256(), []
+    select = policy["select"]
+    for component, paragraph in dialogues:
+        text, turns = paragraph["context"], paragraph["qas"]
+        refuse_credentials(text)
+        bounds = windows(text)
+        chunks = [text[a:b] for a, b in bounds]
+        sizes = [measure(chunk) for chunk in chunks]
+        assert "".join(chunks) == text and all(0 < n <= 100 for n, _, _ in sizes)
+        orders = rank_section(chunks, [qa["question"] for qa in turns], encoder)
+        digest.update(json.dumps(orders, sort_keys=True).encode() + b"\n")
+        prior = None
+        for qa, rank in zip(turns, orders, strict=True):
+            arms = select(rank["context"], prior, len(chunks))
+            arms.update({"current_" + k: v[:2] for k, v in rank["current"].items()})
+            for key in ("near", "suppress"):
+                assert arms[key][:1] == arms["hybrid"][:1]
+            rows.append((component, qa, text, bounds, sizes, prior is None, arms))
+            prior = rank["current"]
+    ids = [qa["id"] for _, qa, *_ in rows]
+    lengths = [[n for n, _, _ in row[4]] for row in rows]
+    hybrid = [row[-1]["hybrid"] for row in rows]
+    target = sum(sum(n[i] for i in r[-1]["suppress"]) for n, r in zip(lengths, rows, strict=True))
+    thin = policy["thin"]
+    control = thin(ids, lengths, hybrid, target)
+    for row, selected in zip(rows, control, strict=True):
+        row[-1]["thin"] = selected
+    return rows, digest.hexdigest()
+
+
+def observe(rows):
+    """Only this stage sees reference spans. Oracles are local to the scored row."""
+    panels = defaultdict(Counter)
+    hits, costs = defaultdict(list), defaultdict(list)
+    components, positive = [], []
+    for component, qa, text, bounds, sizes, initial, predictions in rows:
+        absent, spans, _, _, invalid = labels(qa, text)
+        gold = supports([] if absent else spans, bounds)
+        assert not invalid and (absent or gold)
+        boundary = min(map(len, gold), default=0) > 1
+        components.append(component)
+        positive.append(not absent)
+
+        def covered(ids, gold=gold):
+            return any(group.issubset(ids) for group in gold)
+
+        arms = predictions.copy()
+        original, other = arms["hybrid"], arms.pop("alternate")
+        baseline = covered(original)
+        arms["oracle_a"] = other if not baseline and covered(other) else original
+        arms["oracle_b"] = original if baseline and not covered(original[:1]) else original[:1]
+        for name, ids in arms.items():
+            assert len(ids) == len(set(ids)) <= 2 and all(0 <= i < len(bounds) for i in ids)
+            first, hit = covered(ids[:1]), covered(ids)
+            words = sum(sizes[i][0] for i in ids)
+            hits[name].append(hit)
+            costs[name].append(words)
+            panels[name].update(
+                hits1=first,
+                hits2=hit,
+                hits_initial=initial and hit,
+                hits_later=not initial and hit,
+                hits_boundary=boundary and hit,
+                correct_abstentions=absent and not ids,
+                false_returns=absent and bool(ids),
+                changed=ids != original,
+                gains=hit and not baseline,
+                losses=baseline and not hit,
+                windows=len(ids),
+                words=words,
+                tokens=sum(sizes[i][2] for i in ids),
+                utf8=sum(sizes[i][1] for i in ids),
+            )
+        panels["population"].update(
+            initial=initial and not absent, later=not initial and not absent, boundary=boundary
+        )
+    counts = panels.pop("population")
+    p = sum(positive)
+    for result in panels.values():
+        result["mrr2"] = (result["hits1"] + result["hits2"]) / (2 * p)
+    counts.update(positives=p, negatives=len(rows) - p)
+    return counts, panels, components, positive, hits, costs
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("data", type=Path)
+    parser.add_argument("model", type=Path)
+    parser.add_argument("cpu", type=int)
+    args = parser.parse_args()
+    proc = psutil.Process()
+    proc.cpu_affinity([args.cpu])
+    assert proc.cpu_affinity() == [args.cpu]
+    assert os.environ["PYTHONHASHSEED"] == "0" and os.environ["TOKENIZERS_PARALLELISM"] == "false"
+    assert platform.python_version() == "3.12.10" and sqlite3.sqlite_version == "3.49.1"
+    assert (ort.__version__, np.__version__, tokenizers.__version__) == (
+        "1.17.3",
+        "1.26.4",
+        "0.22.2",
+    )
+    start = time.perf_counter()
+    manifest, assignment = partition(args.data)
+    assert manifest == json.loads(SPLIT.read_bytes())
+    dev = assignment.pop("dev")
+    del assignment
+    encode, measure, stats = model(args.model)
+    ready = time.perf_counter()
+    rows, digest = predict(dev, encode, measure)
+    ranked = time.perf_counter()
+    counts, arms, groups, positive, hits, words = observe(rows)
+    assert len(rows) == 3679 and sum(positive) == 2927 and len(set(groups)) == 361
+    assert counts["boundary"] == 49 and len(dev) == 498
+    assert [stats[k]["inputs"] for k in ("windows", "current", "context")] == [2516, 3679, 3181]
+    assert arms["lexical"]["hits1"] == 1516 and arms["lexical"]["hits2"] == 2253
+    assert arms["lexical"]["words"] == 700981 and arms["sqlite"]["hits2"] == 2240
+    assert arms["sqlite"]["words"] == 697236
+    assert arms["near"]["hits2"] <= arms["oracle_a"]["hits2"]
+    assert arms["hybrid"]["hits2"] == arms["oracle_b"]["hits2"]
+    estimates = evaluate(groups, positive, hits, words)
+    end = time.perf_counter()
+    peak = proc.memory_info().peak_wset
+    assert peak <= 512 * 1024**2 and end - start < 600
+    result = {
+        "assignment": manifest["assignment_sha256"],
+        "orders": digest,
+        "encodings": stats,
+        "counts": counts,
+        "arms": arms,
+        "estimates": estimates,
+        "resources": {
+            "cpu": args.cpu,
+            "peak_working_set_bytes": peak,
+            "load_s": ready - start,
+            "ranking_s": ranked - ready,
+            "analysis_s": end - ranked,
+        },
+    }
+    print(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    main()
