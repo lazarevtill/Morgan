@@ -35,7 +35,7 @@ received no additional text savings. Token counts apply only to the isolated tex
 
 ## Where CP1 spent time
 
-Performance reviewers can check the [cost driver](../../../tests/benchmarks/mcp_text_cost.py)
+Performance reviewers can check the [cost driver](https://github.com/lazarevtill/Morgan/blob/15cb4a851abc441f62ffa82c1d6c6581b661b3e8/tests/benchmarks/mcp_text_cost.py)
 against both sets of raw blocks. It preloaded the original dictionaries and verified all
 128 pairs of serialized results against the SDK captures. The timer covered SDK conversion,
 the candidate override where applicable, construction of `CallToolResult` and serialization.
