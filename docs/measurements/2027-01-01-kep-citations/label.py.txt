@@ -1,0 +1,108 @@
+"""Freeze one cited paragraph per proposal using a small, independent Markdown subset."""
+
+import re
+from hashlib import sha256
+from unittest import TestCase
+
+_PRIORITY = ("motivation", "summary", "goals")
+_ATX = re.compile(r"^ {0,3}#{1,6}(?=[ \t]|$)(.*)")
+_BLOCK = re.compile(r"^(?: {4}| *\t|\s*(?:[<>|]|[-*+]\s|\d+[.)]\s|:?-+:?\s*\|))")
+_PLACEHOLDER = re.compile(r"\b(?:TODO|TBD|FIXME|XXX)\b|\{\{.*?\}\}", re.IGNORECASE)
+
+
+def _visible(lines):
+    """Hide fenced code and comment lines while retaining original line coordinates."""
+    fence = ""
+    comment = False
+    for line in lines:
+        if fence:
+            if re.fullmatch(r" {0,3}" + fence + fence[0] + r"*[ \t]*", line):
+                fence = ""
+        elif not comment and (match := re.match(r"^ {0,3}(```+|~~~+)", line)):
+            fence = match[1]
+        elif comment or "<!--" in line:
+            for marker in re.findall("<!--|-->", line):
+                comment = marker == "<!--"
+        else:
+            yield line
+            continue
+        yield ""
+
+
+def _paragraph(lines, start, end):
+    first = start
+    for i in range(start, end + 1):
+        if i < end and lines[i].strip():
+            continue
+        block = lines[first:i]
+        if block and not any(_BLOCK.match(line) for line in block):
+            raw = "\n".join(block)
+            words = sum(bool(re.search(r"\w", word)) for word in raw.split())
+            if words >= 8 and not _PLACEHOLDER.search(raw):
+                return {"first": first + 1, "last": i, "sha256": sha256(raw.encode()).hexdigest()}
+        first = i + 1
+    return None
+
+
+def label(text: str) -> dict:
+    """Match a literal TOC link and a unique heading. Lines are one-based and inclusive."""
+    lines = list(_visible(text.replace("\r\n", "\n").split("\n")))
+    headings = []
+    for i, line in enumerate(lines):
+        if match := _ATX.match(line):
+            title = re.sub(r"[ \t]+#+[ \t]*$", "", match[1]).strip().casefold()
+            headings.append((i, title))
+    titles = [title for _, title in headings]
+    ambiguous = [name for name in _PRIORITY if titles.count(name) > 1]
+    reason = "missing_link_or_heading"
+    for name in _PRIORITY:
+        if name not in titles or name in ambiguous:
+            continue
+        pos = titles.index(name)
+        heading = headings[pos][0]
+        link = re.compile(rf"(?<![!`\\])\[{name.title()}\]\(#{name}\)")
+        if not any(link.search(line) for line in lines[:heading]):
+            continue
+        reason = "no_prose"
+        end = headings[pos + 1][0] if pos + 1 < len(headings) else len(lines)
+        if paragraph := _paragraph(lines, heading + 1, end):
+            return {"fragment": name, **paragraph, "ambiguous": ambiguous}
+    return {"unlabelled": reason, "ambiguous": ambiguous}
+
+
+def _check():
+    check = TestCase()
+    toc = "- [Motivation](#motivation)\n- [Summary](#summary)\n"
+    prose = "Eight words here in\nthis short example paragraph."
+    body = toc + "## Summary\n" + prose + "\n  ### MOTIVATION ###\n"
+    hidden = "~~~md\n## Motivation\n~~~\n<!--\n## Motivation\n-->\n"
+    example = body + hidden + prose
+    expected = {
+        "fragment": "motivation",
+        "first": 13,
+        "last": 14,
+        "sha256": sha256(prose.encode()).hexdigest(),
+        "ambiguous": [],
+    }
+    check.assertEqual(label(example.replace("\n", "\r\n")), expected)
+    check.assertEqual(label(example + "\n\n" + prose), expected)
+    duplicate = label(example + "\n# motivation")
+    check.assertEqual(duplicate["ambiguous"], ["motivation"])
+    check.assertEqual(duplicate["fragment"], "summary")
+    for prefix in ("1. ", "- ", "    ", ">", "<p>", "|", "TODO ", "```\n"):
+        check.assertEqual(label(body + prefix + prose)["fragment"], "summary")
+    check.assertEqual(label(body + "Short text\n# Other\n" + prose)["fragment"], "summary")
+    check.assertIn("unlabelled", label("## Goals\n" + prose + "\n[Goals](#goals)"))
+    check.assertEqual(label("[Goals](#goals)\n# Goals\n" + prose)["first"], 3)
+    seven = "only seven words in this short paragraph."
+    check.assertEqual(label(body + seven)["fragment"], "summary")
+    first = label(body + seven + "\n\n" + prose + " café  \n")
+    check.assertEqual(first["first"], 9)
+    check.assertEqual(first["sha256"], sha256((prose + " café  ").encode()).hexdigest())
+    check.assertIn("unlabelled", label("~~~\n" + toc + "~~~\n## Summary\n" + prose))
+    for invalid in ("![Goals](#goals)", "`[Goals](#goals)`", "<!-- [Goals](#goals) -->"):
+        check.assertIn("unlabelled", label(invalid + "\n# Goals\n" + prose))
+
+
+if __name__ == "__main__":
+    _check()
