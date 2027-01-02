@@ -1,0 +1,83 @@
+"""Replay named requests containing the article 'a' in the presence of decision A."""
+
+import asyncio
+import json
+import runpy
+import sys
+from dataclasses import replace
+from hashlib import sha256
+from itertools import permutations, product
+from pathlib import Path
+from unittest.mock import patch
+
+from morgan_brain import team_handbook as h
+
+SCRIPT = Path(__file__).resolve()
+N = runpy.run_path(str(SCRIPT.with_name("named.py.txt")))
+DEV = N["FAMILIES"]["dev"]
+HELD = [
+    ("SABLE MARTEN BADGER OTTER", ("", "0", "01", "02"), "archive snapshots", "STO-291"),
+    ("ONYX JADE AGATE TOPAZ", ("", "0", "0", "12"), "catalog refresh", "IDX-174"),
+]
+
+
+def witness():
+    case = N["build"](DEV[0], ("ORCHID", "CEDAR", "BEECH"), False, False, True)
+    index, (meta, docs), records, root, opening, queries = case
+    meta["files"].append("e.md")
+    text = (
+        "---\ndecision: A\nstatus: accepted\neffective: 2025-01-04\n"
+        "supersedes: []\n---\n# A\nOther notes\n"
+    )
+    docs.append(("e.md", text))
+    chunks = h._chunks(h.HandbookSource(**meta), "e.md", text)
+    decision = h.read_decision(text)
+    extra = tuple(replace(c, decision=decision) for c in chunks)
+    row = {"decision": "A", "effective": "2025-01-04", "status": "accepted", "superseded_by": []}
+    records.extend(c.payload() | row for c in extra)
+    combined = h.HandbookIndex(index.chunks + extra, object())
+    return combined, [meta, docs], records, root, opening, queries
+
+
+async def check(case, streams):
+    case[-1]["named"] = "a " + case[-1]["named"]
+    return await N["check"](case, "named", streams)
+
+
+async def run(panel):
+    streams = N["streams"]()
+    scores = []
+    for family in DEV if panel == "dev" else HELD:
+        orders = permutations(family[0].split())
+        for order, split, tied in product(orders, (False, True), (False, True)):
+            pair, _ = await check(N["build"](family, order, split, tied), streams)
+            scores.extend(pair)
+    assert len(scores) == (48 if panel == "dev" else 384)
+    result = {
+        "panel": panel,
+        "requests": len(scores),
+        "correct": sum(scores),
+        "correct_at_one": sum(scores[::2]),
+        "failed_indices": [i for i, ok in enumerate(scores) if not ok],
+        "sha256": {k: d.hexdigest() for k, d in streams.items()},
+    }
+    if panel == "dev":
+        separate = N["streams"]()
+        pair, lead = await check(witness(), separate)
+        result["counterexample"] = {
+            "correct": all(pair),
+            "lead": lead,
+            "sha256": {k: d.hexdigest() for k, d in separate.items()},
+        }
+    return result
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 2 or sys.argv[1] not in ("dev", "held"):
+        raise SystemExit("Use python -B family.py.txt dev|held with assertions enabled")
+    assert Path(h.__file__).resolve().parents[1] == Path.cwd()
+    with patch.object(h, "datetime", N["M"]["Clock"]):
+        output = asyncio.run(run(sys.argv[1]))
+    files = (SCRIPT, N["SCRIPT"])
+    output["scripts"] = [sha256(p.read_bytes()).hexdigest() for p in files] + [N["M"]["SCRIPT"]]
+    print(json.dumps(output, separators=(",", ":")))
