@@ -1,0 +1,68 @@
+{
+  "ru": {
+    "topics": [
+      108525,
+      "91a7c3b6d21f79a12b5330f0a62811962f9370a0bf539cba8b3fecaa095f0616"
+    ],
+    "labels": [
+      255921,
+      "f877b43c7f53b76aab25e406e5a607ef1c5adba4ffaa11e1b252a4326735a19b"
+    ],
+    "bm25": [
+      13268092,
+      "fbc55cd520cd8cae834498aee8ba5a7b20aa445c168ea0a4fac0822c8c8db3c6"
+    ],
+    "mdpr": [
+      14588217,
+      "6d985d4bb7248f2d104b3bb0dd5f12b3d4e4021d4fa5d5075f4e18792dae9bf8"
+    ],
+    "hybrid": [
+      15184517,
+      "710bd6f5294812ee48aaefee27aff40a9407f2c703c0936bfc905128dbee6094"
+    ]
+  },
+  "fi": {
+    "topics": [
+      58112,
+      "71766986e9bef80118d60b989bdbd3ed965a845db6986847cbfd791fa00990b3"
+    ],
+    "bm25": [
+      12456164,
+      "1ef17728a12a0dffa37c668b41ecdebc43b4b0c0f61d5bfc0f16ea63cd1f42a4"
+    ],
+    "mdpr": [
+      14403351,
+      "107243877f1d9f849f47615aec381520f9f254c661807d0820191f313be54976"
+    ],
+    "hybrid": [
+      14954311,
+      "672cfb32094ed92d00cd0b663d7a038b2bb1b9b40712819591447c56495fc029"
+    ],
+    "labels": [
+      226188,
+      "4e534e96878729bd2566233d7499c991463052d91d34738dfe84d79f110255cd"
+    ]
+  },
+  "ja": {
+    "topics": [
+      50019,
+      "1904b9bf0fc52e1b684daa7539b2bcfdd90122e603ffbcf6b5065a0e210525b0"
+    ],
+    "bm25": [
+      8993616,
+      "8806304dc5549f502c4dfe11fc1070a06008789ff100ce0e8af2536556ad974b"
+    ],
+    "mdpr": [
+      9950787,
+      "a99a9635ec23f86303cfeecd77c4162abd0269cd28c84e3a29104d3f5b8aa8e6"
+    ],
+    "hybrid": [
+      10375692,
+      "31a9b56f713d27c02bc14d588f4d54c992c4f3639b49874e06a6946dcf247089"
+    ],
+    "labels": [
+      160882,
+      "1e2a60ba96b889bd076adea950e7e83a2d083f671955a5ab3e9bdc332b492e5f"
+    ]
+  }
+}
