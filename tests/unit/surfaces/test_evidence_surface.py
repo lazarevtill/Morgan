@@ -52,6 +52,71 @@ def test_evidence_cli_parser_and_deduplication():
     assert evidence_ids(args.ids) == ["a", "b"]
 
 
+def test_evidence_displays_fact_interval_and_quoted_successor_in_request_order():
+    payload = {
+        "project": "p",
+        "version": "morgan.evidence.v1",
+        "effective_at": "2026-03-01T09:00:00.000001+02:00",
+        "results": [
+            {
+                "id": "z",
+                "kind": "semantic",
+                "content": "prefers tea",
+                "support_state": "inactive_support",
+                "valid_from": "2026-01-01T00:00:00+00:00",
+                "valid_to": "2026-04-01T01:02:03.456789+03:00",
+                "superseded_by": 'next"\n\x1b\u202e東京',
+            },
+            {"id": "a", "kind": "episodic", "content": "tea", "revision_state": "inactive"},
+        ],
+        "missing_ids": ["y", "b"],
+    }
+    assert RENDERERS["evidence"](payload).splitlines() == [
+        "Evidence in p (morgan.evidence.v1) effective_at=2026-03-01T09:00:00.000001+02:00",
+        "[z] prefers tea (support=inactive_support) valid_from=2026-01-01T00:00:00+00:00 "
+        'valid_to=2026-04-01T01:02:03.456789+03:00 superseded_by="next\\"\\n\\u001b\\u202e東京"',
+        "[a] tea (revision=inactive)",
+        "Missing IDs: y, b",
+    ]
+
+
+@pytest.mark.parametrize("successor", ["next-\U000e0061", "next-\ue0061"])
+def test_evidence_quoted_successor_round_trips_nonprinting_unicode(successor):
+    payload = {
+        "project": "p",
+        "version": "morgan.evidence.v1",
+        "results": [{"id": "f", "kind": "semantic", "content": "tea", "superseded_by": successor}],
+        "missing_ids": [],
+    }
+    quoted = RENDERERS["evidence"](payload).split(" superseded_by=")[1]
+    assert json.loads(quoted) == successor
+    assert quoted == json.dumps(successor)
+
+
+def test_evidence_omits_missing_or_null_validity_fields():
+    payload = {
+        "project": "p",
+        "version": "morgan.evidence.v1",
+        "results": [
+            {"id": "old", "kind": "semantic", "content": "legacy"},
+            {
+                "id": "f",
+                "kind": "semantic",
+                "content": "closed",
+                "valid_from": None,
+                "valid_to": "2026-01-02T00:00:00+00:00",
+                "superseded_by": None,
+            },
+        ],
+        "missing_ids": [],
+    }
+    assert RENDERERS["evidence"](payload).splitlines() == [
+        "Evidence in p (morgan.evidence.v1)",
+        "[old] legacy",
+        "[f] closed valid_to=2026-01-02T00:00:00+00:00",
+    ]
+
+
 async def test_facts_surface_preserves_durable_provenance_and_validity(settings_for_tmp):
     ctx = build_memory_context(settings_for_tmp)
     effective = datetime(2026, 1, 1, tzinfo=UTC)
@@ -198,6 +263,9 @@ async def test_evidence_wire_contract_scope_and_model_independence(settings_for_
         assert event["id"] == "support" and event["source"] == "user_stated"
         assert event["author_id"] == "speaker"
         assert event["created_at"] == now.isoformat() and event["recorded_at"]
+        assert RENDERERS["evidence"](roots.structuredContent) == (
+            "Evidence in p (morgan.evidence.v1)\n[support] Synthetic direct statement"
+        )
     assert "fact" in RENDERERS["evidence"](data)
 
 
