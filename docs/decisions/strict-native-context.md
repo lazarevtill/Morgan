@@ -12,6 +12,11 @@ model, template identity and canonical request fingerprint, including the respon
 Accept only positive integer counts (excluding bool) and exact=true. Count final serialized
 messages, including all history and JSON wrappers. At most four counter calls; remove whole
 history turns and then whole evidence groups, never fragments. Refuse oversized base input.
+Overlapping groups can leave the full request unchanged after trimming. Within one turn,
+skip a consecutive repeat of a [verified oversized request][repeated-count]. Count the
+final request afresh and report only actual counter calls.
+
+[repeated-count]: ../measurements/2026-12-31-strict-counts/README.md
 
 Only fixed policy occupies SYSTEM. Memory and historical roles become JSON data in USER
 messages. Preserve durable IDs, provenance, applicability/access labels, effective/recorded
