@@ -1,0 +1,82 @@
+[
+  {
+    "branch": "research/team-recall-time",
+    "bytes": 1915,
+    "commit": "9f57209ed4667abce996164120d35c98f47e8142",
+    "name": "time-dev-a.json",
+    "path": "docs/measurements/2027-01-01-team-time/dev-a.json",
+    "sha256": "a286f8ed0aa49789371f98cc666b41ef2fff2125c821d5e72f06caea35ad7507"
+  },
+  {
+    "branch": "research/team-recall-time",
+    "bytes": 1920,
+    "commit": "9f57209ed4667abce996164120d35c98f47e8142",
+    "name": "time-dev-b.json",
+    "path": "docs/measurements/2027-01-01-team-time/dev-b.json",
+    "sha256": "c727b91a2d8bb331a491c72d86675466918262603ebf2b60ce4cb4f9f5e4baf8"
+  },
+  {
+    "branch": "research/team-recall-time",
+    "bytes": 2075,
+    "commit": "9f57209ed4667abce996164120d35c98f47e8142",
+    "name": "time-confirm-a.json",
+    "path": "docs/measurements/2027-01-01-team-time/confirm-a.json",
+    "sha256": "f0e536b97aa3780b5c42292a4f073e8d2aaa4866f77f4b61d895178a51d8966b"
+  },
+  {
+    "branch": "research/team-recall-time",
+    "bytes": 2080,
+    "commit": "9f57209ed4667abce996164120d35c98f47e8142",
+    "name": "time-confirm-b.json",
+    "path": "docs/measurements/2027-01-01-team-time/confirm-b.json",
+    "sha256": "3b671c3a0223801e3109a6b46966a7b10dbfa961b4442f8c2f18433b4bb0df5d"
+  },
+  {
+    "branch": "research/fact-forms",
+    "bytes": 10752,
+    "commit": "9e41bf1ee85874aa67c1fbf46482360c5dc7eb24",
+    "name": "form-dev-score.json",
+    "path": "docs/measurements/2027-01-01-fact-forms/dev-score.json",
+    "sha256": "7c2373933ec5070c7785ae87af130e7d6b2cb2f647fb5cc67d05a0ab2aac24f0"
+  },
+  {
+    "branch": "research/fact-forms",
+    "bytes": 11140,
+    "commit": "9e41bf1ee85874aa67c1fbf46482360c5dc7eb24",
+    "name": "form-confirm-score.json",
+    "path": "docs/measurements/2027-01-01-fact-forms/confirm-score.json",
+    "sha256": "bd9a03e18fa45afede03a9bd8a9aab01793c12528b89b355792de16ef4396d30"
+  },
+  {
+    "branch": "research/team-recall-time",
+    "bytes": 397,
+    "commit": "9f57209ed4667abce996164120d35c98f47e8142",
+    "name": "time-controls-a.json",
+    "path": "docs/measurements/2027-01-01-team-time/controls-a.json",
+    "sha256": "6c15fc7c71f0d17504176a034cc82ab0ba166ded16b314a4036d995d90a42f0e"
+  },
+  {
+    "branch": "research/team-recall-time",
+    "bytes": 411,
+    "commit": "9f57209ed4667abce996164120d35c98f47e8142",
+    "name": "time-controls-b.json",
+    "path": "docs/measurements/2027-01-01-team-time/controls-b.json",
+    "sha256": "a791a8e8c4492db60821661aa823a05ce416c9c681af241f7e989ca155d64b20"
+  },
+  {
+    "branch": "research/fact-forms",
+    "bytes": 950,
+    "commit": "9e41bf1ee85874aa67c1fbf46482360c5dc7eb24",
+    "name": "form-controls-a.json",
+    "path": "docs/measurements/2027-01-01-fact-forms/controls-a.json",
+    "sha256": "2ff593409c24c8e0a5bd2d1292ad76a6a486efa83b1f9732e3d10adfe38664a5"
+  },
+  {
+    "branch": "research/fact-forms",
+    "bytes": 1042,
+    "commit": "9e41bf1ee85874aa67c1fbf46482360c5dc7eb24",
+    "name": "form-controls-b.json",
+    "path": "docs/measurements/2027-01-01-fact-forms/controls-b.json",
+    "sha256": "e00daebbe0841905416bd43965e9a18b1318d5d43d368a806b106f90a2270df6"
+  }
+]
