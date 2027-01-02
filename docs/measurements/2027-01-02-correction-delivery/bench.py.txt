@@ -1,0 +1,277 @@
+"""Observe consolidation on main and score two offline ID policies."""
+
+import asyncio
+import json
+import os
+import platform
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from importlib.metadata import version
+from pathlib import Path
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.knowledge.basis import ConsolidationInputLimit
+from morgan_brain.memory.knowledge.consolidation import MemoryConsolidator
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import Memory, TemporalFact
+from morgan_brain.providers.request_budget import (
+    StructuredRequestTooLarge,
+    chat_request_payload,
+    serialized_request_bytes,
+)
+from tests.fakes import FakeChatClient
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+DRIVER = sha256(Path(__file__).read_bytes()).hexdigest()
+PANELS = {"dev": (49, 50, 51, 96, 192), "confirm": (47, 52, 63, 125, 241)}
+SCOPE = {"user_id": "owner", "project": "local"}
+START = datetime(2026, 1, 1, tzinfo=UTC)
+NOOP = '{"ops":[{"op":"NOOP","subject":"item","predicate":"value","support_event_ids":[]}]}'
+
+
+def cases(panel):
+    for count in PANELS[panel]:
+        yield f"one-{count}", count, 1
+        yield f"three-{count}", count, 3
+    n = PANELS[panel][1]
+    for name in (
+        "none",
+        "cited",
+        "fork",
+        "future",
+        "owner",
+        "project",
+        "inactive",
+        "cutoff",
+        "partial",
+        "full",
+        "256",
+        "257",
+    ):
+        yield name, n, int(name != "none")
+    yield "outside", max(n, 51), 1
+    yield "recent", 0, 31
+
+
+def expected(name, n, count, prefix):
+    eligible = name not in {"cited", "fork", "future", "owner", "project", "inactive", "257"}
+    rev = [f"{prefix}r{i}" for i in reversed(range(count))] if eligible else []
+    ranks = {"cutoff": [50], "partial": range(1, 6), "full": range(1, 51), "outside": [51]}
+    ordinary = [f"{prefix}o{i}" for i in ranks.get(name, ()) if i <= 50]
+    current = (rev[: max(0, 50 - n)] + ordinary)[:30]
+    reserve = current
+    if n >= 50 and rev:
+        reserve = (rev[:1] + [s for s in ordinary if s != f"{prefix}o50"])[:30]
+    return {"main": current, "reserve": reserve, "fallback": current or rev[:1]}
+
+
+async def populate(gate, panel, name, n, count, tick):
+    dev = panel == "dev"
+    prefix = "d" if dev else "h"
+    known = "green tea" if dev else "зелёный чай"
+    novel = "solar orbit" if dev else "лунная орбита"
+    scope = SCOPE.copy()
+    if name in {"owner", "project"}:
+        scope["user_id" if name == "owner" else "project"] = "other"
+
+    async def event(key, text, parents=(), future=False):
+        tick[0] += timedelta(seconds=1)
+        await gate.store(
+            Memory(
+                **scope,
+                id=prefix + key,
+                author_id="sensor",
+                source="user_stated" if dev else "tool_observed",
+                content=text,
+                created_at=tick[0] + timedelta(days=int(future)),
+                revises_event_ids=[prefix + p for p in parents],
+            )
+        )
+
+    support = []
+    for i in range(count):
+        await event(f"p{i}", known)
+        await event(f"r{i}", " ".join(reversed(known.split())), [f"p{i}"], name == "future")
+    if name == "fork":
+        await event("sibling", known, ["p0"])
+    if name == "inactive":
+        await event("leaf", known, ["r0"])
+        support = [prefix + "leaf"]
+    if name == "cited":
+        support = [prefix + "r0"]
+    scope = SCOPE
+    useful = {"cutoff": [50], "partial": range(1, 6), "full": range(1, n + 1), "outside": [51]}
+    for rank in range(n, 0, -1):
+        await event(f"o{rank}", novel if rank in useful.get(name, ()) else known)
+    limit = int(name) if name.isdigit() else (1 if dev else 7)
+    for i in range(limit):
+        await gate.upsert_fact(
+            TemporalFact(
+                **SCOPE,
+                id=f"{prefix}f{i}",
+                subject=f"item{i}",
+                predicate="drink",
+                object=known,
+                source="user_stated",
+                valid_from=START,
+                support_event_ids=support if i == 0 else [],
+            )
+        )
+    return expected(name, n, count, prefix)
+
+
+class Gate(MemoryGate):
+    async def capture_consolidation_basis(self, **kwargs):
+        self.requests.append(list(kwargs["event_ids"]))
+        return await super().capture_consolidation_basis(**kwargs)
+
+
+class Client(FakeChatClient):
+    async def agenerate(self, messages, **kwargs):
+        payload = chat_request_payload(messages, **kwargs)
+        self.size = serialized_request_bytes(payload)
+        self.digest = sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        self.shown = [r["id"] for r in json.loads(messages[1].content.splitlines()[1])]
+        assert len(self.shown) <= 30
+        return await super().agenerate(messages, **kwargs)
+
+
+async def evaluate(conn, panel, name, n, count, base):
+    tick = [START]
+
+    def clock():
+        return tick[0]
+
+    gate = Gate(build_memory_module(conn, embedder=FakeEmbedder(dim=4), dim=4, clock=clock))
+    policies = await populate(gate, panel, name, n, count, tick)
+    before = conn.total_changes
+    if name == "257":
+        gate.requests = []
+        try:
+            await gate.capture_consolidation_basis(
+                **SCOPE,
+                event_ids=list(map(str, range(51))),
+                generation=gate.capture_erasure_generation(),
+            )
+        except ConsolidationInputLimit as exc:
+            assert "50" in str(exc)
+        else:
+            raise AssertionError("51 sources accepted")
+
+    async def run(limit=None, broken=False):
+        gate.requests = []
+        fake = Client(replies=["{", NOOP] if broken else [NOOP])
+        worker = MemoryConsolidator(
+            gate=gate, client=fake, model="fixture", clock=clock, request_byte_limit=limit
+        )
+        status = "ok"
+        try:
+            assert await worker.consolidate(**SCOPE) == []
+        except ConsolidationInputLimit as exc:
+            assert name == "257" and "256" in str(exc)
+            status = "facts"
+        except StructuredRequestTooLarge as exc:
+            assert limit is not None and exc.measured_bytes > limit
+            status = exc.attempt
+        assert conn.total_changes == before
+        ids = [i for request in gate.requests for i in request]
+        assert len(ids) <= 50 and len(gate.requests) == 1 and fake.calls <= 1
+        shown = getattr(fake, "shown", [])
+        assert set(shown) <= set(ids)
+        return {
+            "status": status,
+            "calls": fake.calls,
+            "ids": shown,
+            "bytes": getattr(fake, "size", 0),
+            "digest": getattr(fake, "digest", None),
+            "captured": len(ids),
+            "distinct": len(set(ids)),
+        }
+
+    first = await run()
+    assert await run() == first
+    assert first["status"] == ("facts" if name == "257" else "ok")
+    assert first["ids"] == policies["main" if base else "fallback"], (name, first, policies)
+    assert first["calls"] == int(bool(first["ids"]))
+    if first["calls"]:
+        size = first["bytes"]
+        assert await run(size) == first
+        low = await run(size - 1)
+        assert low["status"] == 1 and low["calls"] == 0
+        retry = await run(size, True)
+        assert retry == dict(first, status=2)
+        checks = 2
+    else:
+        assert await run(1) == first
+        checks = 0
+    return {
+        "ordinary": n,
+        "revisions": count,
+        "initial": first,
+        "repeat_calls": first["calls"],
+        "guard_calls": checks,
+        "offline": policies,
+        "reserve_displaced": sorted(set(policies["main"]) - set(policies["reserve"])),
+        "fallback_inputs": first["captured"] + int(policies["main"] != policies["fallback"]),
+    }
+
+
+def verify_checkout(rev):
+    assert platform.python_version() == "3.12.3" and sqlite3.sqlite_version == "3.45.1"
+    assert version("sqlite-vec") == "0.1.9" and version("pydantic") == "2.14.4"
+    assert os.environ["PYTHONHASHSEED"] == "0" and len(os.sched_getaffinity(0)) == 1
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == rev
+    assert not subprocess.check_output(["git", "status", "--porcelain"])
+    for k, v in sys.modules.items():
+        if k.startswith("morgan_brain"):
+            assert Path(v.__file__).resolve().is_relative_to(Path.cwd())
+
+
+async def measure(panel, rev):
+    verify_checkout(rev)
+    rows = {}
+    for name, n, r in cases(panel):
+        with closing(open_db(":memory:")) as conn:
+            rows[name] = await evaluate(conn, panel, name, n, r, rev == BASE)
+    return {
+        "driver": DRIVER,
+        "panel": panel,
+        "revision": rev,
+        "cases": rows,
+        "calls": sum(x["initial"]["calls"] for x in rows.values()),
+        "request_bytes": sum(x["initial"]["bytes"] for x in rows.values()),
+    }
+
+
+def score(panel, ap, bp, rev):
+    a, b = [json.loads(Path(path).read_bytes()) for path in (ap, bp)]
+    assert a["driver"] == b["driver"] == DRIVER and a["panel"] == b["panel"] == panel
+    assert a["revision"] == BASE and b["revision"] == rev != BASE
+    added = []
+    for name, _, _ in cases(panel):
+        x, y = a["cases"][name], b["cases"][name]
+        assert x["offline"] == y["offline"]
+        if x["offline"]["main"] == x["offline"]["fallback"]:
+            assert x == y
+        else:
+            assert y["initial"]["ids"] == x["offline"]["fallback"]
+            added.append(name)
+    assert sum(k.startswith("one-") for k in added) == 4
+    return {
+        "panel": panel,
+        "added": added,
+        "calls": [a["calls"], b["calls"]],
+        "request_bytes": [a["request_bytes"], b["request_bytes"]],
+    }
+
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+result = score(*sys.argv[2:]) if sys.argv[1] == "score" else asyncio.run(measure(*sys.argv[1:]))
+print(json.dumps(result, sort_keys=True))
