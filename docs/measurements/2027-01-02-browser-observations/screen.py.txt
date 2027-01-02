@@ -79,7 +79,7 @@ def sources(root):
             rows[version, name] = dict(records(json.loads(data)["api"]))
         catalog[version] = {
             "commit": commit,
-            "api_tree": tree,
+            "directory_oid": tree,
             "manifest_sha256": digest("".join(hashes).encode()),
             "bytes": sum(files[version][name]["size"] for name in names),
         }

@@ -87,3 +87,31 @@ python -I -B screen.py.txt screen "$corpus" > "$corpus/receipt.json"
 [s6]: https://github.com/mdn/browser-compat-data/blob/ebfbddeb6b7afb4c0d958dddb61ac5473917c3c7/schemas/compat-data-schema.md
 [abort5]: https://github.com/mdn/browser-compat-data/blob/8d93d14c547c275e74132925ff7889f6e32e6d73/api/AbortSignal.json
 [abort6]: https://github.com/mdn/browser-compat-data/blob/ebfbddeb6b7afb4c0d958dddb61ac5473917c3c7/api/AbortSignal.json
+
+## Admission result
+
+Benchmark maintainers can **admit** this structured sample for a separate protocol.
+The [frozen rules and reader][rules] preceded this [aggregate receipt](admission.json).
+No Morgan query ran. Counts below give observations and, in parentheses, components.
+A component can appear in multiple categories. Seven of 160 had no eligible case.
+
+| Panel | Components with prior | Changed | Unchanged | Absent earlier |
+| --- | ---: | ---: | ---: | ---: |
+| Development | 77 of 77 | 50 (17) | 688 (76) | 15 (4) |
+| Confirmation | 76 of 76 | 90 (25) | 658 (76) | 51 (9) |
+
+Of 2,535 newer record-browser pairs, 1,552 survived. Exclusions covered 312 ambiguous
+or missing URLs, 333 unmatched identities, 129 uncertain absences, 163 ineligible newer
+statements and 46 ineligible older ones. The unchanged majority and sparse absence
+groups limit generalization. Exact identifiers could make a simple lookup sufficient.
+
+Both offline runs matched byte for byte on WSL2, Python 3.12.3, logical CPU 9 of a
+Ryzen AI Max+ 395. The first took 0.10 seconds and 25,600 KiB peak RSS after fetching
+2,185,821 data bytes. Compare the replay using `cmp "$corpus/receipt.json" admission.json`.
+
+The published reader labels the two public Git tree IDs `directory_oid`. This
+replaces the original `api_tree` field name that triggered the repository scanner.
+Both values match the source trees above. The sample, admission rules, counts and
+all other receipt fields are unchanged.
+
+[rules]: https://github.com/lazarevtill/Morgan/commit/554fabbd9df79112ddae7c66c99402d259b2ae34
