@@ -31,6 +31,7 @@ make those private artifacts available to a fresh clone.
 | [Withdrawal admission negative control](2026-12-29-withdrawal-admission-negative-control.jsonl) | Synthetic raw observation receipt for [the admission decision](../decisions/team-withdrawal-admission-negative-control.md); not enforced withdrawal. |
 | [Morgan end-to-end scale checks](2026-12-morgan-end-to-end-scale.md) | Team HTTP at 512 Git chunks plus 1,025 notes; core CLI/MCP lifecycle at 10,000 seeded notes. |
 | [Handbook lexical search cost](2026-12-31-handbook-cost/README.md) | A change to BM25 scoring saved 37.76% on independent short synthetic query blocks. Includes longer public queries and two slower groups. |
+| [Kubernetes proposal citations](2027-01-01-kep-citations/README.md) | Reordering could recover 16 of 52 paragraphs under literal priority. The earliest matching line reached 51 but dropped a correct citation. Both changes stopped on development. |
 | [Handbook retrieval tuning](2026-12-22-handbook-retrieval-tuning.md) | Fusion constant, embedding models and an optional reranker on four public test sets; records deviations and post-hoc runs. |
 | [Authenticated handbook requests](2026-12-31-handbook-requests/README.md) | The paired time saving of 18.15% missed the service gate. Morgan and SQLite both recovered 37 of 40 labelled sources at eight slots. |
 | [Why handbook postings stayed experimental](2026-12-31-handbook-postings/README.md) | The fastest index doubled retained memory on distinct terms. A compact alternative saved 14.39% and 15.64% against a 20% target. |
@@ -41,6 +42,7 @@ make those private artifacts available to a fresh clone.
 | [ReLay-inspired HotpotQA evidence](2026-12-30-relay-hotpot-retrieval.md) | Actual Morgan keyword/hybrid vs two fixed local retrieval baselines on 253 held-out queries; no ReLay reader or default change. |
 | [MuSiQue title-link preflight](2026-12-31-title-links/README.md) | Source separation retained 1,685 of 2,417 questions. Substantial loss of longer chains stopped the comparison before ranking. |
 | [Explicit entity expansion](2026-12-29-explicit-entity-expansion.md) | Same-budget 60-case public LongMemEval comparison: no evidence gain, higher cost; research archive, not adopted. |
+| [QASC evidence capacity](2026-12-31-qasc-pairs/README.md) | The full labelled union falls 521 statements and seven independent groups short of the planned two-panel minimum. No ranking ran. |
 | [FTS5 query quality](2026-12-25-fts-query-quality.md) | 3,904 public queries; long-query and fixed-vector fusion ablations; retain the default compiler. |
 | [Accented keyword queries](2026-12-31-accented-queries/README.md) | Decomposed Spanish and Turkish exact names improved from 452 to 534 first hits in 534 searches. Direct SQLite tied. All 539 word-boundary checks passed. |
 | [Keyword evidence on SciFact](2026-12-scifact-keyword-retrieval.md) | 158 scientific claims against 4,401 abstracts; keyword recall equals plain SQLite FTS5. |
