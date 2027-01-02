@@ -1,0 +1,43 @@
+"""Verify this archive and the 55 input revisions using the combined Git history."""
+
+import json
+import re
+import subprocess
+from hashlib import sha256
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args]).decode().strip()
+
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+
+records = json.loads((HERE / "manifest.json").read_bytes())
+assert len(records) == len({r["name"] for r in records}) == 19
+for row in records:
+    assert re.fullmatch("[a-z0-9-]+[.]json", row["name"])
+    data = (HERE / row["name"]).read_bytes()
+    assert len(data) == row["bytes"] and sha256(data).hexdigest() == row["sha256"]
+    json.loads(data)
+print("19 receipts match")
+
+report = json.loads((HERE / "combined.json").read_bytes())
+head, base = report["commit"], report["base"]
+assert all(re.fullmatch("[a-f0-9]{40}", x) for x in [head, base])
+parents = git("rev-list", "--parents", "--first-parent", "--reverse", base + ".." + head)
+lines = parents.splitlines()
+assert len(lines) == len(report["heads"]) == 55
+previous = base
+for number, line in zip(sorted(report["heads"], key=int), lines, strict=True):
+    commit, parent, change = line.split()
+    assert (parent, change) == (previous, report["heads"][number])
+    previous = commit
+assert previous == head
+assert git("rev-parse", head + "^{tree}") == report["tree"]
+assert git("rev-parse", head + ":morgan_brain") == report["package"]
+assert git("rev-parse", head + ":tests") == report["tests"]
+print("55 heads and the three Git trees match")

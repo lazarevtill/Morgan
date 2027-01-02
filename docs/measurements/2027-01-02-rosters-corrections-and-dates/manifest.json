@@ -1,0 +1,154 @@
+[
+  {
+    "branch": "research/roster-input-peak",
+    "bytes": 1808,
+    "commit": "99a7d97e53c6232d1a79f30f9efe4f93911821de",
+    "name": "roster-primary-dev-score.json",
+    "path": "docs/measurements/2027-01-02-roster-input/primary-dev-score.json",
+    "sha256": "ddc63b6ba63879c8e2125448b9e3aa6e09be58b145b9b7826a2226d43540dc3e"
+  },
+  {
+    "branch": "research/roster-input-peak",
+    "bytes": 1818,
+    "commit": "99a7d97e53c6232d1a79f30f9efe4f93911821de",
+    "name": "roster-primary-confirm-score.json",
+    "path": "docs/measurements/2027-01-02-roster-input/primary-confirm-score.json",
+    "sha256": "4ec749b17a6b2904991253bad879bd452b42f3d873295bc09ee5b0c58d846f3f"
+  },
+  {
+    "branch": "research/roster-input-peak",
+    "bytes": 1812,
+    "commit": "99a7d97e53c6232d1a79f30f9efe4f93911821de",
+    "name": "roster-replica-dev-score.json",
+    "path": "docs/measurements/2027-01-02-roster-input/replica-dev-score.json",
+    "sha256": "6d42d6a29a6d5660baaf1e313059f27390305854d843507d392e1ce2b609d28b"
+  },
+  {
+    "branch": "research/roster-input-peak",
+    "bytes": 1814,
+    "commit": "99a7d97e53c6232d1a79f30f9efe4f93911821de",
+    "name": "roster-replica-confirm-score.json",
+    "path": "docs/measurements/2027-01-02-roster-input/replica-confirm-score.json",
+    "sha256": "c498558bfe275da840148da8d46805250b1281c8198e1bd31e74ce03f61d168a"
+  },
+  {
+    "branch": "research/roster-input-peak",
+    "bytes": 3955,
+    "commit": "99a7d97e53c6232d1a79f30f9efe4f93911821de",
+    "name": "roster-controls-main.json",
+    "path": "docs/measurements/2027-01-02-roster-input/controls-main.json",
+    "sha256": "ac56e2d9a8351f481cf4047909263dee34c27266d72e423f60393be5ff6e5388"
+  },
+  {
+    "branch": "research/roster-input-peak",
+    "bytes": 3955,
+    "commit": "99a7d97e53c6232d1a79f30f9efe4f93911821de",
+    "name": "roster-controls-candidate.json",
+    "path": "docs/measurements/2027-01-02-roster-input/controls-candidate.json",
+    "sha256": "620fcdcbae23102d4586c04bee18ef7cbc8ed94d46fb78edd2f39431a7fc7d3d"
+  },
+  {
+    "branch": "research/roster-input-peak",
+    "bytes": 1340,
+    "commit": "99a7d97e53c6232d1a79f30f9efe4f93911821de",
+    "name": "roster-address-a.json",
+    "path": "docs/measurements/2027-01-02-roster-input/address-a.json",
+    "sha256": "a741b54d4c9c900860374433cab2ef2cae97dd244d037ac67073d2558d53f4f9"
+  },
+  {
+    "branch": "research/roster-input-peak",
+    "bytes": 1332,
+    "commit": "99a7d97e53c6232d1a79f30f9efe4f93911821de",
+    "name": "roster-address-b.json",
+    "path": "docs/measurements/2027-01-02-roster-input/address-b.json",
+    "sha256": "049ba704887e463c0b3f31d63b08c46f5dd2bdadd89fcd32143586122c994028"
+  },
+  {
+    "branch": "research/roster-input-peak",
+    "bytes": 1554,
+    "commit": "99a7d97e53c6232d1a79f30f9efe4f93911821de",
+    "name": "roster-handbook-dev-score.json",
+    "path": "docs/measurements/2027-01-02-roster-input/handbook-dev-score.json",
+    "sha256": "ae92fe082e4c5e17f8c50a025b82aad3c5ff81740a5fb927470f86e721f526b8"
+  },
+  {
+    "branch": "research/handbook-reload",
+    "bytes": 1535,
+    "commit": "6b47c858b63dee784c13b626f96b57cf099d7bc5",
+    "name": "reuse-primary-dev-score.json",
+    "path": "docs/measurements/2027-01-02-handbook-reload/primary-dev-score.json",
+    "sha256": "6296801543016c9874c09faf39c0a8eb4244c8c547228347990959dd41170879"
+  },
+  {
+    "branch": "research/handbook-reload",
+    "bytes": 1535,
+    "commit": "6b47c858b63dee784c13b626f96b57cf099d7bc5",
+    "name": "reuse-replica-dev-score.json",
+    "path": "docs/measurements/2027-01-02-handbook-reload/replica-dev-score.json",
+    "sha256": "46c026ae882a46567ccfd5e97b82b7e9f3733ad270d5a41e84769c9343e00f47"
+  },
+  {
+    "branch": "research/handbook-reload",
+    "bytes": 676,
+    "commit": "6b47c858b63dee784c13b626f96b57cf099d7bc5",
+    "name": "reuse-controls-candidate.json",
+    "path": "docs/measurements/2027-01-02-handbook-reload/controls-candidate.json",
+    "sha256": "49d2db4a1bf1cc9ba7d0337cd772270b5ea8b744a7f8aadb988ec1439798f460"
+  },
+  {
+    "branch": "research/correction-delivery",
+    "bytes": 9869,
+    "commit": "abcd068bc0c2d448a543d3981d022559bcb38641",
+    "name": "correction-dev.json",
+    "path": "docs/measurements/2027-01-02-correction-delivery/dev-a.json",
+    "sha256": "ebe27a62e72727b7d635d97d007ea885009792fcfcec87060dabd6918c73ade3"
+  },
+  {
+    "branch": "research/deprecation-handoff",
+    "bytes": 3537,
+    "commit": "3cdea98868e78a9e2e5512c2958219e2911095bd",
+    "name": "node-screen.json",
+    "path": "docs/measurements/2027-01-02-deprecation-handoff/admission.json",
+    "sha256": "6c6e212b5f301a57a23c5f4e3ed0e74187a5e9d9043cdb60a1752809beacb311"
+  },
+  {
+    "branch": "research/dated-browser-observations",
+    "bytes": 1388,
+    "commit": "f400fb6c814ce1ccf2907ac9d615290cb9535552",
+    "name": "browser-screen.json",
+    "path": "docs/measurements/2027-01-02-browser-observations/admission.json",
+    "sha256": "0aa8180a18e29d426242ad0d71912e006a0f0a1729fb742ea15e453c78310094"
+  },
+  {
+    "branch": "research/dated-browser-observations",
+    "bytes": 3621,
+    "commit": "f400fb6c814ce1ccf2907ac9d615290cb9535552",
+    "name": "browser-primary-dev.json",
+    "path": "docs/measurements/2027-01-02-browser-observations/primary-dev.json",
+    "sha256": "de3472e3df27b02ec188a92c85bb1982dfb8e3867016707ab0eb0ace6ea843c0"
+  },
+  {
+    "branch": "research/dated-browser-observations",
+    "bytes": 3624,
+    "commit": "f400fb6c814ce1ccf2907ac9d615290cb9535552",
+    "name": "browser-primary-confirm.json",
+    "path": "docs/measurements/2027-01-02-browser-observations/primary-confirm.json",
+    "sha256": "9dab74e2dda05e87e9da43700c968bd457a4ebffa205bae68878f246ad34faf4"
+  },
+  {
+    "branch": "research/dated-browser-observations",
+    "bytes": 3618,
+    "commit": "f400fb6c814ce1ccf2907ac9d615290cb9535552",
+    "name": "browser-replica-dev.json",
+    "path": "docs/measurements/2027-01-02-browser-observations/replica-dev.json",
+    "sha256": "0462202e88b014259ba6fe9d5f9fa0e9028306a83c0cc134f4637ae28cded87c"
+  },
+  {
+    "branch": "research/dated-browser-observations",
+    "bytes": 3623,
+    "commit": "f400fb6c814ce1ccf2907ac9d615290cb9535552",
+    "name": "browser-replica-confirm.json",
+    "path": "docs/measurements/2027-01-02-browser-observations/replica-confirm.json",
+    "sha256": "536ad96c3aba0cc61409c5cfcb6acadfb190bd579eca88875ca0d2245f91b344"
+  }
+]
