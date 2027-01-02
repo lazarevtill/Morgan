@@ -470,16 +470,40 @@ class HandbookIndex:
         A question that names the old decision, or an incident key it holds, is about that one.
         """
         best: dict[Decision, int] = {}
+        named: set[Decision] = set()
+        successors: dict[Decision, list[Decision]] = {}
         for i in hits:
-            if (decision := self.chunks[i].decision) is not None:
-                best.setdefault(decision, i)
+            decision = self.chunks[i].decision
+            if decision is None:
+                continue
+            if decision not in best:
+                best[decision] = i
+                if _names(query, decision.id):
+                    named.add(decision)
+            if not exact[i] and decision not in successors and decision not in named:
+                successors[decision] = self.log.newer(decision, today)
+
+        # Choose openings before ordering: another matched branch may need its own
+        # replacement ahead of a shared ancestor. A matching passage always wins.
+        id_counts = Counter(d.id.casefold() for d in self._sections) if named else Counter()
+        for newer in successors.values():
+            if newer and newer[0] not in best:
+                best[newer[0]] = self._opening(newer[0])
+            # Only names in this family compete, but IDs must be unambiguous in the space.
+            family_names = named.intersection(newer)
+            if len(family_names) == 1:
+                requested = family_names.pop()
+                if id_counts[requested.id.casefold()] == 1:
+                    newer.remove(requested)
+                    newer.insert(0, requested)
+
         ordered: dict[int, None] = {}
         for i in hits:
             decision = self.chunks[i].decision
-            if decision is not None and not exact[i] and not _names(query, decision.id):
-                for step, new in enumerate(self.log.newer(decision, today)):
-                    if new in best or step == 0:
-                        ordered.setdefault(best.get(new, self._opening(new)))
+            if decision is not None and not exact[i]:
+                for new in successors.get(decision, ()):
+                    if new in best:
+                        ordered.setdefault(best[new])
             ordered.setdefault(i)
         return list(ordered)
 

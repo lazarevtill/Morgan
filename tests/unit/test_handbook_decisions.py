@@ -140,10 +140,83 @@ def test_a_replaced_decision_comes_after_its_successors() -> None:
     assert paths(search("timeout", limit=1)) == ["ADR-3.md"]
 
 
+@pytest.mark.parametrize("same_day", [False, True])
+async def test_replacement_can_supersede_both_a_decision_and_its_successor(same_day: bool) -> None:
+    a = adr("A", "2025-01-01")
+    b = adr("B", "2025-01-01" if same_day else "2025-02-01", "A")
+    c = adr("C", "2025-01-01" if same_day else "2025-03-01", "A", "B")
+    book = HandbookIndex(
+        (
+            Chunk("guide", "c", "a.md", "Original", 1, 2, "timeout", a),
+            Chunk("guide", "c", "c.md", "Current", 1, 2, "today", c),
+            Chunk("guide", "c", "b.md", "Middle", 1, 2, "yesterday", b),
+        ),
+        _Same(),
+    )
+    assert paths(await book.search("timeout", 1)) == ["c.md"]
+    assert paths(await book.search("timeout", 8)) == ["c.md", "a.md"]
+    assert book.log.newer(a, date(2025, 3, 1)) == [c, b]
+
+
+async def test_each_matched_branch_keeps_its_own_replacement_ahead_of_the_match() -> None:
+    a = adr("A", "2025-01-01")
+    b = adr("B", "2025-02-01", "A")
+    c = adr("C", "2025-03-01", "B")
+    d = adr("D", "2025-04-01", "A")
+    book = HandbookIndex(
+        (
+            Chunk("guide", "c", "a.md", "Original", 1, 2, "timeout timeout delay", a),
+            Chunk("guide", "c", "b.md", "Opening", 1, 2, "details", b),
+            Chunk("guide", "c", "b.md", "Retries", 3, 4, "limits on timeout", b),
+            Chunk("guide", "c", "c.md", "Current", 1, 2, "updated", c),
+            Chunk("guide", "c", "d.md", "Latest", 1, 2, "other branch", d),
+        ),
+        _Same(),
+    )
+    assert paths(await book.search("delay", 8)) == ["d.md", "a.md"]
+    result = await book.search("timeout", 8)
+    assert paths(result) == ["d.md", "c.md", "b.md", "a.md"]
+    matches = result["matches"]
+    assert isinstance(matches, list) and matches[2]["heading"] == "Retries"
+
+
 def test_a_question_naming_the_old_decision_or_its_incident_gets_it_first() -> None:
     assert paths(search("timeout in adr-1"))[0] == "ADR-1.md"
     assert paths(search("timeout after OPS-7"))[0] == "ADR-1.md"
     assert paths(search("OPS-7")) == ["ADR-1.md"]
+
+
+async def test_named_intermediate_keeps_its_matching_section_ahead_of_its_replacement() -> None:
+    old = adr("ORCHID", "2025-01-01")
+    middle = adr("BEECH", "2025-01-02", "ORCHID")
+    latest = adr("CEDAR", "2025-01-03", "ORCHID", "BEECH")
+    chunks = (
+        Chunk("g", "c", "a.md", "ORCHID", 1, 2, "timeout retry procedure", old),
+        Chunk("g", "c", "c.md", "CEDAR", 1, 2, "Current rules", latest),
+        Chunk("g", "c", "b.md", "Opening", 1, 2, "Introduction", middle),
+        Chunk("g", "c", "b.md", "BEECH", 3, 4, "Intermediate rules", middle),
+    )
+    book = HandbookIndex(chunks, _Same())
+    query = "timeout retry in Beech"
+    result = await book.search(query, 8)
+    assert paths(result) == ["b.md", "c.md", "a.md"]
+    matches = result["matches"]
+    assert isinstance(matches, list) and matches[0]["first_line"] == 3
+    assert paths(await book.search(query, 1)) == ["b.md"]
+    assert paths(await book.search(query + " and Cedar", 1)) == ["c.md"]
+    assert paths(await book.search("timeout retry Beech-like", 1)) == ["c.md"]
+
+    unmatched = HandbookIndex(chunks[:-1], _Same())
+    assert paths(await unmatched.search(query, 8)) == ["c.md", "a.md"]
+    alias = Chunk("g", "c", "d.md", "Other", 1, 2, "notes", adr("beech", "2024-01-01"))
+    ambiguous = HandbookIndex((*chunks, alias), _Same())
+    assert paths(await ambiguous.search(query, 1)) == ["c.md"]
+    article = Chunk("g", "c", "e.md", "A", 1, 2, "other notes", adr("A", "2024-01-01"))
+    unrelated = HandbookIndex((*chunks, article), _Same())
+    assert paths(await unrelated.search("timeout retry in a", 8)) == ["c.md", "a.md", "e.md"]
+    combined = "a timeout retry in Beech"
+    hits = [paths(await unrelated.search(combined, limit)) for limit in (1, 8)]
+    assert hits == [["b.md"], ["b.md", "c.md", "a.md", "e.md"]]
 
 
 def test_a_past_question_gets_only_what_was_provably_in_force() -> None:
