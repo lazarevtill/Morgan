@@ -1,0 +1,140 @@
+"""Independent reduced-cap preview controls. Run from the candidate checkout with PYTHONPATH=."""
+
+import io
+import json
+import os
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+import pytest
+
+from morgan_brain.app import chatgpt_import as preview
+from morgan_brain.surfaces.cli import __main__ as cli
+from tests.integration.test_import_preview import _conversation
+
+BLOCK = 65536
+LIMIT = "Export exceeds the preview size limit"
+ERROR = "Cannot preview export: invalid format, unreadable file or preview size limit."
+EXPECTED = {
+    "schema_version": "morgan.import-preview.v1",
+    "preview_only": True,
+    "projects": {
+        "archive/chatgpt": {
+            "conversations": 1,
+            "eligible_turns": 1,
+            "filtered_turns": 1,
+            "candidate_chunks": 1,
+            "unresolved_user_turns": 1,
+            "credential_refused_turns": 1,
+        },
+        "archive/chatgpt-holdout": {
+            "conversations": 1,
+            "eligible_turns": 1,
+            "filtered_turns": 0,
+            "candidate_chunks": 2,
+            "unresolved_user_turns": 0,
+            "credential_refused_turns": 0,
+        },
+    },
+}
+
+
+class Fragments(io.BytesIO):
+    """Expose successive fragments, including bytes arriving after a complete prefix."""
+
+    def __init__(self, parts, cap):
+        super().__init__()
+        self.parts = iter(parts)
+        self.pending = b""
+        self.seen = 0
+        self.cap = cap
+
+    def read(self, size=-1):
+        assert 0 < size <= min(BLOCK, self.cap + 1 - self.seen)
+        if not self.pending:
+            self.pending = next(self.parts, b"")
+            if isinstance(self.pending, OSError):
+                raise self.pending
+        out, self.pending = self.pending[:size], self.pending[size:]
+        self.seen += len(out)
+        return out
+
+
+def check_stream(parts, cap, error=None):
+    stream = Fragments(parts, cap)
+    path = Mock(spec=Path)
+    path.open.return_value = stream
+    available = sum(len(part) for part in parts if isinstance(part, bytes))
+    with patch.object(preview, "MAX_PREVIEW_BYTES", cap):
+        if error is None:
+            assert preview.preview_chatgpt(path) == EXPECTED
+        else:
+            with pytest.raises(error) as caught:
+                preview.preview_chatgpt(path)
+            assert type(caught.value) is error
+            if available > cap:
+                assert str(caught.value) == LIMIT
+    path.open.assert_called_once_with("rb")
+    assert stream.closed and stream.seen == min(available, cap + 1)
+
+
+def check_cli(path, payload, cap, success=False):
+    if payload is not None:
+        path.write_bytes(payload)
+    for flags in [["--json"]] if success else [["--json"], []]:
+        out, err = io.StringIO(), io.StringIO()
+        reduced = patch.object(preview, "MAX_PREVIEW_BYTES", cap)
+        with reduced, redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["import", str(path), "--preview", *flags])
+        assert code == (0 if success else 1)
+        if flags:
+            assert json.loads(out.getvalue()) == (EXPECTED if success else {"error": ERROR})
+            assert not err.getvalue()
+        else:
+            assert not out.getvalue() and err.getvalue() == ERROR + "\n"
+        assert (path.read_bytes() if path.exists() else None) == payload
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    assert Path(preview.__file__).resolve().is_relative_to(Path.cwd().resolve())
+    marker = "x" * 5990 + "sk-" + "proj-" + "f" * 36
+    data = [
+        _conversation("abc", [("user", "🧭"), ("tool", "ignore"), ("user", marker)]),
+        _conversation("case-8", [("assistant", "a" * 6001)]),
+    ]
+    body = json.dumps(data, ensure_ascii=False).encode()
+    raw = b" " * (BLOCK - 1 - body.index("🧭".encode())) + body
+    cap = len(raw)
+    streams = [
+        ([raw], cap),
+        ([raw[:3], raw[3:BLOCK], raw[BLOCK:]], cap + 1),
+        ([raw, b" ", OSError()], cap, ValueError),
+        ([raw], cap - 1, ValueError),
+        ([b"\xff", b"012345"], 3, ValueError),
+        ([b"[", b"\xf0\x9f"], 3, UnicodeDecodeError),
+        ([b"["], 3, json.JSONDecodeError),
+        ([b"[", OSError()], 3, OSError),
+    ]
+    failures = [(raw, cap - 1), (b"\xff", 1), (b"private", 7), (b"[{}]", 4), (None, 2)]
+    with (
+        TemporaryDirectory() as tmp,
+        patch.dict(os.environ, {"MORGAN_DATA_DIR": str(Path(tmp) / "unused")}),
+        patch.object(cli, "settings_for", side_effect=AssertionError),
+        patch("sqlite3.connect", side_effect=AssertionError),
+        patch("socket.socket.connect", side_effect=AssertionError),
+    ):
+        for case in streams:
+            check_stream(*case)
+        check_cli(Path(tmp) / "synthetic.json", raw, cap, True)
+        for i, (payload, limit) in enumerate(failures):
+            check_cli(Path(tmp) / str(i), payload, limit)
+        assert not (Path(tmp) / "unused").exists()
+    print(json.dumps({"streams": len(streams), "cli": 1 + 2 * len(failures), "passed": True}))
+
+
+if __name__ == "__main__":
+    main()
