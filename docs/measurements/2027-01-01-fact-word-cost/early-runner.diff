@@ -1,0 +1,210 @@
+diff --git a/tests/benchmarks/fact_word_collisions.py b/tests/benchmarks/fact_word_collisions.py
+index da85a2288f3d931e6ea267d92d1665a9959e6eb9..a395fb015a6ec67dd4c5d47135a00f3e85febc3f 100644
+--- a/tests/benchmarks/fact_word_collisions.py
++++ b/tests/benchmarks/fact_word_collisions.py
+@@ -21,10 +21,10 @@ if __package__:
+ else:
+     import fact_words as fw
+
+-C = "1978f0c7b97fac6f51b9a10d61297c57d815d593"
++C = "6ed58628df38266c8f2ffb025b3a95746f2cedca"
+ TREES = {
+     "A": "5748509d27dc91e2bedda633afb2a0568148e0f2",
+-    "C": "554244d8ffa61f69baf35d1b7fa55e7528a0c2a8",
++    "C": fw.D_TREE,
+ }
+ CASES = ((0, 128), (1, 1), (1, 64), (1, 128), (16, 128))
+ SCHEDULE = tuple(itertools.product((0, 301, 0, 301), ("AC", "CA")))
+@@ -48,6 +48,8 @@ async def worker(cases, clock):
+             "facts": [[f"id{i}", f"subject{i}", "lists", identifiers] for i in range(count)],
+             "queries": [("stem", "user"), ("mixed", "user profile"), ("exact", identifiers)],
+         }
++        if (count, size) == (16, 128):
++            fixture["queries"].append(("partial", "user userzzzz"))
+         with closing(open_db(":memory:")) as conn:
+             gate = MemoryGate(
+                 build_memory_module(conn, embedder=None, dim=16, clock=lambda: fw.NOW)
+@@ -78,6 +80,7 @@ async def worker(cases, clock):
+ def score(blocks):
+     assert [(r["seed"], r["order"]) for r in blocks] == list(SCHEDULE)
+     cells = set(blocks[0]["A"]["ns"])
++    assert len(cells) == 16 and "16/128/partial" in cells
+     for block in blocks:
+         for arm in "AC":
+             timings = block[arm]["ns"]
+@@ -105,6 +108,7 @@ def combine(receipts):
+         assert a[field] == b[field]
+     for r in receipts:
+         expected = {f"{n}/{s}/{k}" for n, s in CASES for k in ("stem", "mixed", "exact")}
++        expected.add("16/128/partial")
+         assert r["answers"].keys() == r["blocks"][0]["A"]["ns"].keys() == expected
+         assert r["trees"] == TREES and r["score"] == score(r["blocks"])
+     both = sorted(set(a["score"]["failures"]) & set(b["score"]["failures"]))
+@@ -161,6 +165,7 @@ def run():
+         "cpu": cpu,
+         "versions": versions,
+         "heads": heads,
++        "candidate_in_slot_C": "D",
+         "trees": TREES,
+         "code": {
+             p.name: fw.sha(p.read_bytes())
+diff --git a/tests/benchmarks/fact_words.py b/tests/benchmarks/fact_words.py
+index 93e3b293190e3451edb3867f22adf9b2b8bda734..0d4b08d537db853e4825707147763640c03351b5 100644
+--- a/tests/benchmarks/fact_words.py
++++ b/tests/benchmarks/fact_words.py
+@@ -1,4 +1,4 @@
+-"""Linux recall replay. Use --dev FIXTURE or --holdout DEV4 DEV9, then A B C roots."""
++"""Linux recall replay. Use --dev FIXTURE or --holdout DEV4 DEV9, [--fresh FILE]. C runs D."""
+
+ # ruff: noqa: S311 -- seeded fixtures, schedules and bootstrap
+ import argparse
+@@ -36,7 +36,14 @@ BASE = "9226100f5596468749b3f58f12690eca59c704ae"
+ PUBLIC = "9fe8dd1b68d6d5efa69a584d68002da78534e2218fc6bf560d9e7aed86b6c250"
+ QUESTIONS = "deb2dfe9a42384f09d777932d430f7b5bcb82c79c2c8bd2f1d4599f895ffab2d"
+ SCRIPT = Path(__file__).resolve()
+-DEV, HELD = 4199, 10957
++DEV, HELD = 4199, 19793
++D_TREE = "defb78e10f4133ec0f134f17503ac06487197527"
++ORIGINAL = {
++    "primary": "9e8486989f918780bcc8aa6606cdb260747e67b963bdb30dd28e81c958d155db",
++    "control": "d3b2c4afe2e45d35b7e22b8bd33549ef7b919f18ba5fa752fa108cece1c22ca8",
++}
++FRESH = "f61818a00eb55be3a48461e292a30a8513257d17cc2e46e27a93af40fdb67320"
++NEW_Q = "bf6edc0210aa1d49398ed779fc096b400e98e901764d525782fb05af36a58bb5"
+ NOW = datetime(2025, 1, 1, tzinfo=UTC)
+ SCOPE = {"user_id": "synthetic", "project": "trivia"}
+ PANELS = {"primary": 48, "control": 24}
+@@ -259,7 +266,8 @@ def comparison(base, candidate, increment=False):
+
+
+ def score(blocks, selected=None):
+-    arms = "AB" if selected == "B" else "ABC"
++    assert selected in (None, "D")
++    arms = "ABC"
+     ns, peaks, tails = {}, {}, {}
+     assert len(blocks) == 12
+     for panel, n in PANELS.items():
+@@ -289,7 +297,7 @@ def score(blocks, selected=None):
+             guards["increment"] = result["increment"]["passed"]
+         result["guards"] = guards
+         result["passed"] &= all(guards.values())
+-    choice = next((a for a in (selected or "CB") if results[a]["passed"]), None)
++    choice = "D" if results["C"]["passed"] else None
+     return {"selected": choice, "results": results, "p50_p95_p99_ns": tails}
+
+
+@@ -301,21 +309,21 @@ def identity(roots, heads):
+         trees[arm] = subprocess.check_output(
+             ["git", "rev-parse", "HEAD:morgan_brain"], cwd=root, text=True
+         ).strip()
+-    assert len(set(trees.values())) == 3
++    assert trees["C"] == D_TREE and trees["B"] == "b7dd69fd9ac103829baacf51f0bcfd9ac89ebfd7"
+     files = [SCRIPT, Path(fp.__file__), Path(sr.__file__), Path(ss.__file__)]
+     return {"heads": heads, "trees": trees, "code": {p.name: sha(p.read_bytes()) for p in files}}
+
+
+ def prior(paths, manifest):
+     selected = None
+-    answers = None
++    answers = ORIGINAL
+     for path, cpu in zip(paths, (4, 9), strict=True):
+         dev = json.loads(path.read_bytes())
+         assert dev["identity"] == manifest and dev["seed"] == DEV and dev["cpu"] == cpu
+         assert dev["fixture"]["input"] == PUBLIC
+         assert dev["fixture"]["queries"] == QUESTIONS
+         assert [(b["hashseed"], b["order"]) for b in dev["blocks"]] == schedule("ABC")
+-        assert answers is None or answers == dev["answers"]
++        assert answers == dev["answers"]
+         answers = dev["answers"]
+         check = score(dev["blocks"])
+         assert check == dev["score"] and check["selected"]
+@@ -334,7 +342,10 @@ def run():
+     parser.add_argument("--b-sha", required=True)
+     parser.add_argument("--c-sha", required=True)
+     parser.add_argument("roots", nargs=3, type=Path)
++    parser.add_argument("--fresh", type=Path)
+     args = parser.parse_args()
++    if args.dev and args.fresh:
++        parser.error("--fresh requires --holdout")
+     roots = {a: p.resolve() for a, p in zip("ABC", args.roots, strict=True)}
+     heads = {"A": BASE, "B": args.b_sha, "C": args.c_sha}
+     manifest = identity(roots, heads)
+@@ -348,8 +359,13 @@ def run():
+         assert sha(encode(json.loads(blob)["queries"])) == QUESTIONS
+     else:
+         seed, selected = HELD, prior(args.holdout, manifest)
+-        blob = encode(synthetic(seed))
+-    plan = schedule("AB" if selected == "B" else "ABC")
++        if args.fresh:
++            blob = args.fresh.read_bytes()
++            assert len(blob) == 131506 and sha(blob) == FRESH
++            assert sha(encode(json.loads(blob)["queries"])) == NEW_Q
++        else:
++            blob = encode(synthetic(seed))
++    plan = schedule("ABC")
+     blocks, answers = [], {}
+     start = time.monotonic()
+     with tempfile.TemporaryDirectory() as directory:
+@@ -381,6 +397,7 @@ def run():
+                 block[arm] = row
+             blocks.append(block)
+     assert identity(roots, heads) == manifest
++    assert not args.dev or answers == ORIGINAL
+     hardware = next(
+         line.split(":", 1)[1].strip()
+         for line in Path("/proc/cpuinfo").read_text().splitlines()
+@@ -388,6 +405,7 @@ def run():
+     )
+     return {
+         "identity": manifest,
++        "candidate_in_slot_C": "D",
+         "cpu": cpu,
+         "hardware": hardware,
+         "platform": platform.platform(),
+diff --git a/tests/unit/test_fact_word_collisions.py b/tests/unit/test_fact_word_collisions.py
+index d726bbdb5d61cfa387d953135957d1fcf26c01de..99b9105177313dcfa33306167dc0f6c544c68cc7 100644
+--- a/tests/unit/test_fact_word_collisions.py
++++ b/tests/unit/test_fact_word_collisions.py
+@@ -19,6 +19,8 @@ async def test_unmeasured_workers():
+ def receipt(cpu, original, increment):
+     cells = {f"{n}/{s}/{k}" for n, s in fc.CASES for k in ("stem", "mixed", "exact")}
+
++    cells.add("16/128/partial")
++
+     def samples(t):
+         return {"ns": {c: [t if c == "0/128/stem" else original] * 24 for c in cells}}
+
+diff --git a/tests/unit/test_fact_words.py b/tests/unit/test_fact_words.py
+index f685976841b0b42dcca6d0fa7f9ce70c134e1580..effbaa25536691777ca101904f924903a13e9559 100644
+--- a/tests/unit/test_fact_words.py
++++ b/tests/unit/test_fact_words.py
+@@ -50,7 +50,7 @@ def sample(value, peak=100, control=100):
+
+
+ @pytest.mark.parametrize(
+-    ("peak", "control", "winner"), [(110, 110, "C"), (111, 110, "B"), (110, 111, "B")]
++    ("peak", "control", "winner"), [(110, 110, "D"), (111, 110, None), (110, 111, None)]
+ )
+ def test_inclusive_thresholds_and_no_reselection(peak, control, winner):
+     blocks = [
+@@ -59,8 +59,9 @@ def test_inclusive_thresholds_and_no_reselection(peak, control, winner):
+     result = fw.score(blocks)
+     assert result["selected"] == winner
+     assert result["results"]["B"]["passed"]
+-    assert fw.score(blocks, "C")["selected"] == ("C" if winner == "C" else None)
+-    assert fw.score(blocks, "B")["selected"] == "B"
++    assert fw.score(blocks, "D")["selected"] == winner
++    with pytest.raises(AssertionError):
++        fw.score(blocks, "B")
+
+
+ def test_development_guard_rejects_inconsistent_choice(tmp_path):
+@@ -77,7 +78,7 @@ def test_development_guard_rejects_inconsistent_choice(tmp_path):
+                     "seed": fw.DEV,
+                     "cpu": cpu,
+                     "fixture": {"input": fw.PUBLIC, "queries": fw.QUESTIONS},
+-                    "answers": {},
++                    "answers": fw.ORIGINAL,
+                     "blocks": blocks,
+                     "score": fw.score(blocks),
+                 }

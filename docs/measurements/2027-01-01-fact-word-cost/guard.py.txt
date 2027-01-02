@@ -1,0 +1,71 @@
+import asyncio, hashlib, json, logging, tempfile
+from pathlib import Path
+from contextlib import closing
+from datetime import datetime, timedelta, UTC
+from morgan_brain.memory import snapshot
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.models import Memory, MemoryQuery, TemporalFact
+
+import structlog
+structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+t = datetime(2024, 5, 1, tzinfo=UTC)
+edge = t + timedelta(days=1)
+scopes = [('u','p'), ('u','q'), ('v','p')]
+def check(condition):
+    if not condition:
+        raise ValueError('guard failed')
+
+async def seed(g):
+    for i,(u,p) in enumerate(scopes):
+        kw = dict(user_id=u,project=p,author_id=u,source='user_stated')
+        async def event(name, at, parents):
+            await g.store(Memory(**kw,id=name,content='signal '+name,created_at=at,revises_event_ids=parents))
+        if not i:
+            await event('root',t,[])
+            await event('left',t,['root'])
+        for j,text in enumerate(['signal orchard orchids','signal orchard','singular','abc','Glacier','\u043c\u0430\u044f\u043a\u0438','shadow']):
+            if i and j==6:
+                continue
+            await g.upsert_fact(TemporalFact(**kw,id=f'{i}-{j}',subject='fixture',predicate=f'key{j}',
+                object=text,valid_from=t,support_event_ids=['left'] if j==6 else []),now=t)
+        if not i:
+            await event('right',edge,['root'])
+
+async def panel(g, erased):
+    out = []
+    for i,(u,p) in enumerate(scopes):
+        for at in (edge-timedelta(microseconds=1),edge):
+            for text in ('signal orchard orchard','shadow','glac','singing','abc','abcd','\u043c\u0430\u044f\u043a','?!'):
+                for n in (1,2,8):
+                    result = await g.recall(MemoryQuery(user_id=u,project=p,text=text,top_k=n,
+                        keyword_only=True,effective_at=at,include_personal=False))
+                    rows = result.memories
+                    present = text in ('signal orchard orchard','glac','abc','\u043c\u0430\u044f\u043a') or (text=='shadow' and not i and at<edge)
+                    check(bool(rows)==(present and (i!=0 or not erased)))
+                    check(result.abstained==(not rows))
+                    check(len(rows)<=n and all((r.user_id,r.project)==(u,p) for r in rows))
+                    out.append([result.reason,result.abstained,[r.model_dump(mode='json') for r in rows]])
+    return hashlib.sha256(json.dumps(out,ensure_ascii=False).encode()).hexdigest()
+
+async def main(tmp):
+    path=str(Path(tmp)/'morgan.db')
+    history=[]
+    for step in range(3):
+        with closing(open_db(path)) as conn:
+            g=MemoryGate(build_memory_module(conn,embedder=None,dim=16,clock=lambda:edge))
+            if step==0:
+                await seed(g)
+            if step==1:
+                check(await panel(g,False)==history[0])
+                snapshot.take(path,into=Path(tmp)/'copies',reason='guard',clock=lambda:edge)
+                await g.forget(user_id='u',project='p')
+            history.append(await panel(g,step>0))
+    check(history[0]!=history[1]==history[2])
+    check(history[0]=='bd292dda986451a5bd02b74193b5e9eff631b481570c2a7eb5a2e0598d52b2da')
+    check(history[1]=='0d4ca791395c403d78d3110419db7aaeb6637084061e4aefa0aabd510d219beb')
+    print(json.dumps(dict(before=history[0],after=history[1],calls=576)))
+
+with tempfile.TemporaryDirectory() as tmp:
+    asyncio.run(main(tmp))

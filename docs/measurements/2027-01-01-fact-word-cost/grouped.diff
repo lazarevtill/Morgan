@@ -1,0 +1,109 @@
+diff --git a/morgan_brain/memory/knowledge/extract.py b/morgan_brain/memory/knowledge/extract.py
+index 40f7b7c1035034d89bf2dffcc215a41b57c66f2f..2b938843c65576d54bc99238147950b7fd1dd936 100644
+--- a/morgan_brain/memory/knowledge/extract.py
++++ b/morgan_brain/memory/knowledge/extract.py
+@@ -22,6 +22,7 @@ and the floor is honest about where it ends.
+ from __future__ import annotations
+
+ import re
++from collections.abc import Callable
+
+ #: A word is a run of letters, digits, and the joiners that appear inside real names
+ #: (``kube-proxy``, ``O'Neill``, ``asyncio_bus``). Punctuation ends a word.
+@@ -260,13 +261,25 @@ def content_words(text: str) -> set[str]:
+
+ def shared_words(terms: set[str], text: str) -> int:
+     """How many of *terms* (from ``content_words``) *text* mentions, endings aside."""
+-    mentioned = content_words(text)
+-    return sum(any(_same_word(term, word) for word in mentioned) for term in terms)
++    return word_scorer(terms)(text)
+
+
+-def _same_word(a: str, b: str) -> bool:
+-    shorter, longer = sorted((a, b), key=len)
+-    return a == b or (len(shorter) >= _MIN_STEM and longer.startswith(shorter))
++def word_scorer(terms: set[str]) -> Callable[[str], int]:
++    """Group one query's terms once for scoring successive facts."""
++    groups: dict[str, list[str]] = {}
++    for term in terms:
++        groups.setdefault(term[:_MIN_STEM], []).append(term)
++
++    def score(text: str) -> int:
++        matched: set[str] = set()
++        for word in content_words(text):
++            # Short keys can only coincide for identical words.
++            for term in groups.get(word[:_MIN_STEM], ()):
++                if word == term or word.startswith(term) or term.startswith(word):
++                    matched.add(term)
++        return len(matched)
++
++    return score
+
+
+ def _words_with_position(text: str) -> list[tuple[str, bool]]:
+diff --git a/morgan_brain/memory/module.py b/morgan_brain/memory/module.py
+index be0970fc555a101a0ce40b40fba8c2a66314b3f7..c42500ca00e3527de5bc44d8f610a67a4d30a2ef 100644
+--- a/morgan_brain/memory/module.py
++++ b/morgan_brain/memory/module.py
+@@ -54,7 +54,7 @@ from morgan_brain.memory.knowledge.basis import (
+ from morgan_brain.memory.knowledge.extract import (
+     content_words,
+     extract_entity_names,
+-    shared_words,
++    word_scorer,
+     words,
+ )
+ from morgan_brain.memory.recall import language
+@@ -568,15 +568,13 @@ class MemoryModule:
+         """Currently-valid facts that share a content word with the query, the ones
+         sharing most first. A fact has no vector, so its words are the only evidence that it is
+         about the question; without any it would take a place from a memory that ranked."""
+-        terms = content_words(query.text)
++        score_text = word_scorer(content_words(query.text))
+         current: list[TemporalFact] = []
+         for project in query.scopes() or (None,):
+             current += await self._temporal.current_facts(
+                 user_id=query.user_id, project=project, at=resolver.at
+             )
+-        matched = [
+-            (score, fact) for fact in current if (score := shared_words(terms, fact_text(fact)))
+-        ]
++        matched = [(score, fact) for fact in current if (score := score_text(fact_text(fact)))]
+         matched.sort(key=lambda row: -row[0])
+         facts: list[tuple[TemporalFact, str]] = []
+         for _, fact in matched:
+diff --git a/tests/unit/memory/knowledge/test_shared_words.py b/tests/unit/memory/knowledge/test_shared_words.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f209b0187703217f5fe8407624db1ad4eb466891
+--- /dev/null
++++ b/tests/unit/memory/knowledge/test_shared_words.py
+@@ -0,0 +1,29 @@
++"""Compare fact ranking against the original sorted-pair rule."""
++
++from itertools import product
++
++from morgan_brain.memory.knowledge.extract import content_words, shared_words
++
++
++def _matches(term, word):
++    shorter, longer = sorted((term, word), key=len)
++    return term == word or (len(shorter) >= 4 and longer.startswith(shorter))
++
++
++def test_shared_words_counts_each_query_term_once():
++    phrases = (
++        "",
++        "the and is",
++        "cat 猫熊虎",
++        "cats 猫熊虎豹",
++        "work work worker",
++        "workers worked working",
++        "workshop workplace",
++        "Берлин Straße café 𐐨abc",
++        "БЕРЛИНЕ Straßen cafés 𐐨abcde",
++    )
++    for query, text in product(phrases, repeat=2):
++        terms = content_words(query)
++        mentioned = content_words(text)
++        expected = sum(any(_matches(term, word) for word in mentioned) for term in terms)
++        assert shared_words(terms, text) == expected, (query, text)
