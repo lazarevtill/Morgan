@@ -46,7 +46,7 @@ that changed later and the CLI refuses before opening the database.
 Benchmark engineers should use Bash on Linux with the full Git history
 and an activated development environment. We ran Python 3.12.3, Pydantic
 2.14.4, MCP 1.30.0, SQLite 3.45.1 and sqlite-vec 0.1.9 under WSL2 on a
-Ryzen AI MAX+ 395. Run from the root of this report. Use a CPU available
+Ryzen AI MAX+ 395. Run from the repository root. Use a CPU available
 on your host. The runs used logical CPUs 4 and 9 with separate checkouts
 and no live model or external provider.
 
