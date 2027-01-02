@@ -1,0 +1,201 @@
+"""Measure annotation cost from the frozen family study checkout. Use --check for fake inputs."""
+
+import asyncio
+import json
+import subprocess
+import sys
+from collections import Counter
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+from random import Random
+from statistics import mean, median
+from tempfile import TemporaryDirectory
+from time import CLOCK_BOOTTIME, clock_gettime_ns
+from unittest.mock import patch
+
+from tests.benchmarks import family_cost as f
+
+ROOT = "8b867cdcc733e386f52f1ce27e914e1a5bf7dfc6"
+REFERENCE = Path("docs/measurements/2027-01-01-recall-attribution/cpu-4.json")
+SCRIPT = Path(__file__).resolve()
+ARMS = ("plain", "instrumented")
+
+
+def probe(_roots, fee, stats):
+    """Adapt measure's misses/eligible counters to all/tail annotations, renamed on output."""
+    original = f.RevisionResolver.annotate
+
+    def timed(resolver, event):
+        position = getattr(resolver, "_annotation_number", 0) + 1
+        resolver._annotation_number = position
+        start = f.tick()
+        result = original(resolver, event)
+        raw = f.tick() - start
+        corrected = max(0, raw - fee)
+        stats["misses"] += 1
+        stats["all_ns"] += corrected
+        stats["eligible"] += position > 8
+        stats["eligible_ns"] += corrected if position > 8 else 0
+        return result
+
+    return patch.object(f.RevisionResolver, "annotate", timed)
+
+
+def worker(stage, directory):
+    with patch.object(f, "probe", probe):
+        cells = asyncio.run(f.worker(directory, stage))
+    if stage == "instrumented":
+        for cell in cells.values():
+            b = cell["block"]
+            b["all_count"] = b.pop("misses")
+            b["tail_count"] = b.pop("eligible")
+            b["tail_ns"] = b.pop("eligible_ns")
+            b["tail_by_call_ns"] = b.pop("eligible_by_call_ns")
+    return cells
+
+
+def bootstrap(matrix):
+    """One common set of sampled block indices for all four cells in each draw."""
+    assert len(matrix) == 4 and all(len(row) == f.PAIRS for row in matrix)
+    rng = Random(301)  # noqa: S311 - paired bootstrap
+    draws = []
+    for _ in range(10_000):
+        indices = rng.choices(range(f.PAIRS), k=f.PAIRS)
+        draws.append(mean(median(row[i] for i in indices) for row in matrix))
+    return {
+        "mean": mean(map(median, matrix)),
+        "ci95": [f.sr.percentile(draws, p) for p in (0.025, 0.975)],
+    }
+
+
+def latency(blocks):
+    times = [ns for block in blocks for ns in block]
+    return [median(times), f.sr.percentile(times, 0.95), f.sr.percentile(times, 0.99)]
+
+
+def summarize(cells):
+    primary = {"all": [], "tail": []}
+    summary, failed = {}, []
+    for name, cell in cells.items():
+        observed = cell["instrumented"]
+        assert all(len(cell[arm]) == f.PAIRS for arm in ARMS)
+        a, b = [[block["ns"] for block in cell[arm]] for arm in ARMS]
+        assert all(len(t) == 16 * f.PASSES and min(t) > 0 for t in a + b)
+        assert len({(r["all_count"], r["tail_count"]) for r in observed}) == 1
+        for r in observed:
+            assert 0 <= r["tail_count"] <= r["all_count"]
+            assert sum(r["tail_by_call_ns"]) == r["tail_ns"] <= r["all_ns"] <= sum(r["ns"])
+            assert all(0 <= x <= t for x, t in zip(r["tail_by_call_ns"], r["ns"], strict=True))
+        if not f.sr.median_total_within(a, b):
+            failed.append(name + "_total")
+        if not f.sr.median_p95_within(a, b):
+            failed.append(name + "_p95")
+        tails = [median(f.sr.percentile(t, 0.95) for t in blocks) for blocks in (a, b)]
+        summary[name] = {
+            "p50_p95_p99_ns": [latency(a), latency(b)],
+            "total_ratio": median(map(sum, b)) / median(map(sum, a)),
+            "p95_ratio": tails[1] / tails[0],
+        }
+        for kind, matrix in primary.items():
+            shares = [Fraction(r[kind + "_ns"], sum(r["ns"])) for r in observed]
+            summary[name][kind + "_share"] = median(shares)
+            summary[name][kind + "_count"] = sum(r[kind + "_count"] for r in observed)
+            if cell["n"] in (64, 512):
+                matrix.append(shares)
+    all_calls, tail = bootstrap(primary["all"]), bootstrap(primary["tail"])
+    return {
+        "summary": summary,
+        "overhead_failures": failed,
+        "primary_all": all_calls,
+        "primary_tail": tail,
+        "below_ceiling": not failed and all_calls["ci95"][1] < Fraction(1, 5),
+        "tail_gate": not failed
+        and tail["mean"] >= Fraction(1, 4)
+        and all(median(row) >= Fraction(1, 5) for row in primary["tail"]),
+    }
+
+
+def screen(directory, source):
+    start = clock_gettime_ns(CLOCK_BOOTTIME)
+    previous = json.loads(REFERENCE.read_bytes())
+    assert previous["seed"] == f.SEED
+    for key in ("tree", "runner_sha256", "scoped_recall_sha256"):
+        assert previous[key] == source[key]
+    cells = asyncio.run(f.worker(directory, "prepare"))
+    assert cells.keys() == previous["cells"].keys()
+    for name, meta in cells.items():
+        old = previous["cells"][name]
+        assert meta == {k: v for k, v in old.items() if k not in ARMS}
+    for pair in range(f.PAIRS):
+        for stage in ARMS[::-1] if pair % 2 else ARMS:
+            measured = json.loads(
+                subprocess.check_output([sys.executable, "-B", SCRIPT, stage, directory])
+            )
+            assert cells.keys() == measured.keys()
+            for name, item in measured.items():
+                block = item.pop("block")
+                cell = cells[name]
+                assert item == {k: v for k, v in cell.items() if k not in ARMS}
+                expected = previous["cells"][name]["plain"][0]["answer_sha256"]
+                assert block["answer_sha256"] == expected
+                cell.setdefault(stage, []).append(block)
+    assert f.identity() == source
+    result = summarize(cells)
+    return {
+        **source,
+        "seed": f.SEED,
+        "script_sha256": sha256(SCRIPT.read_bytes()).hexdigest(),
+        "uptime_ns": [start, clock_gettime_ns(CLOCK_BOOTTIME)],
+        "pairs": f.PAIRS,
+        "passes": f.PASSES,
+        "warmups_per_cell": f.sr.WARMUP,
+        "measured_calls": f.PAIRS * 2 * len(cells) * 16 * f.PASSES,
+        "top_k": 8,
+        "cells": cells,
+        **result,
+    }
+
+
+def check():
+    """Fake clock, two resolvers, no database. Check warmups, fee floor and block pairing."""
+    stats = Counter()
+    clock = iter([0, 1] + [0, 7] * 10 + [0, 1])
+    cls = f.RevisionResolver
+    with (
+        patch.object(cls, "annotate", lambda _, event: event),
+        patch.object(f, "tick", lambda: next(clock)),
+        probe(None, 2, stats),
+    ):
+        cls.__new__(cls).annotate(0)
+        stats.clear()
+        first, second = cls.__new__(cls), cls.__new__(cls)
+        for i in range(9):
+            assert first.annotate(i) == i
+        second.annotate(9)
+        first.annotate(10)
+    assert stats == {"misses": 11, "eligible": 2, "all_ns": 50, "eligible_ns": 5}
+    rising = [Fraction(i, 10) for i in range(8)]
+    result = bootstrap([rising, rising[::-1]] * 2)
+    assert result["ci95"] == [result["mean"]] * 2 == [Fraction(7, 20)] * 2
+    return {"checked": True}
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("checks require assertions")
+    if sys.argv[1:] == ["--check"]:
+        return check()
+    source = f.identity()
+    assert source["head"] == ROOT
+    assert all(Path(m.__file__).resolve().is_relative_to(Path.cwd()) for m in (f, f.sr))
+    if len(sys.argv) == 3 and sys.argv[1] in ARMS:
+        return worker(sys.argv[1], Path(sys.argv[2]))
+    if len(sys.argv) != 1:
+        raise SystemExit(__doc__)
+    with TemporaryDirectory() as tmp:
+        return screen(Path(tmp), source)
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(), separators=(",", ":"), default=float, allow_nan=False))
