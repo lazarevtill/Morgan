@@ -243,9 +243,10 @@ class MemoryModule:
         if self._conn.in_transaction:
             raise ValueError("Event preparation requires no active transaction")
         with read_transaction(self._conn):
-            generation = erasure_store.read_generation(self._conn)
-            if expected_generation is not None:
-                erasure_store.require_generation(self._conn, expected_generation)
+            if expected_generation is None:
+                generation = erasure_store.read_generation(self._conn)
+            else:
+                generation = erasure_store.require_generation(self._conn, expected_generation)
             original = memory.model_copy(deep=True)
             original.revises_event_ids = sorted(original.revises_event_ids)
             original.revision_root_id = RevisionResolver(
