@@ -1,0 +1,111 @@
+{
+  "fixture": "tests/integration/test_owner_loop.py::test_inflight_cleanup_keeps_shared_locks_and_stop_semantics",
+  "timeout_s": 8,
+  "runner": "CPython 3.12.3 on WSL2, CPU 6",
+  "runs": {
+    "main": {
+      "revision": "d046439ec52519357627ae08ec51989b933b0056",
+      "attempts": [
+        {
+          "trial": 1,
+          "exit": 0,
+          "stop": "passed",
+          "shutdown": "passed",
+          "expiry": "passed",
+          "seconds": 1.54
+        },
+        {
+          "trial": 2,
+          "exit": 1,
+          "stop": "BlockingIOError at line 87",
+          "shutdown": "passed",
+          "expiry": "passed",
+          "seconds": 1.46
+        },
+        {
+          "trial": 3,
+          "exit": 1,
+          "stop": "BlockingIOError at line 87",
+          "shutdown": "passed",
+          "expiry": "passed",
+          "seconds": 1.38
+        },
+        {
+          "trial": 4,
+          "exit": 1,
+          "stop": "BlockingIOError at line 87",
+          "shutdown": "passed",
+          "expiry": "passed",
+          "seconds": 1.41
+        },
+        {
+          "trial": 5,
+          "exit": 0,
+          "stop": "passed",
+          "shutdown": "passed",
+          "expiry": "passed",
+          "seconds": 1.31
+        }
+      ]
+    },
+    "candidate": {
+      "revision": "092ef34cdf938562733c96fdc4c4d5cb58ae1762",
+      "attempts": [
+        {
+          "trial": 1,
+          "exit": 0,
+          "stop": "passed",
+          "shutdown": "passed",
+          "expiry": "passed",
+          "seconds": 1.35
+        },
+        {
+          "trial": 2,
+          "exit": 0,
+          "stop": "passed",
+          "shutdown": "passed",
+          "expiry": "passed",
+          "seconds": 1.39
+        },
+        {
+          "trial": 3,
+          "exit": 0,
+          "stop": "passed",
+          "shutdown": "passed",
+          "expiry": "passed",
+          "seconds": 1.37
+        },
+        {
+          "trial": 4,
+          "exit": 0,
+          "stop": "passed",
+          "shutdown": "passed",
+          "expiry": "passed",
+          "seconds": 1.31
+        },
+        {
+          "trial": 5,
+          "exit": 0,
+          "stop": "passed",
+          "shutdown": "passed",
+          "expiry": "passed",
+          "seconds": 1.34
+        }
+      ]
+    }
+  },
+  "candidate_suite": {
+    "passed": 68,
+    "files": [
+      "tests/integration/test_model_cycle.py",
+      "tests/integration/test_owner_loop.py",
+      "tests/integration/test_owner_model.py",
+      "tests/unit/test_owner_loop_expiry.py"
+    ]
+  },
+  "independent_candidate_stop": {
+    "cpu": 9,
+    "passes": 5,
+    "attempts": 5
+  }
+}

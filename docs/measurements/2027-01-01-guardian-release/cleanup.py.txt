@@ -1,0 +1,217 @@
+"""CPython 3.12 POSIX controls for managed_model. Run with python -B from the product root."""
+
+import asyncio
+import json
+import os
+import sys
+from contextlib import ExitStack, closing
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from morgan_brain import local_notes, local_supervisor
+from morgan_brain import model_cycle as cycle
+
+# L = launch outstanding, R = readiness outstanding, S = shutdown outstanding.
+CASES = {
+    "normal": ("", "S", "SS", "L", "LL", "LS", "R", "RS"),
+    "body_error": ("", "S", "SS"),
+    "stop": ("", "S"),
+    "exited": ("",),
+    "launch_error": ("", "L"),
+    "shutdown_error": ("", "S"),
+}
+
+
+class Fault(Exception):
+    """An injected failure identified by its stage."""
+
+
+def busy(workspace, supervisor):
+    try:
+        with workspace.locked(supervisor=supervisor):
+            return False
+    except BlockingIOError:
+        return True
+
+
+async def trial(workspace, worker, kind, cancels):
+    # The guardian double takes a real, independently opened worker lock.
+    entered = asyncio.Queue()
+    release = {k: asyncio.Event() for k in "LRS"}
+    child = SimpleNamespace(returncode=None)
+    config = SimpleNamespace(server="unused", model="unused", threads=1, seconds=10, delay=0)
+    issues, detached, events = [], [], []
+    directory = None
+    start_tasks = asyncio.all_tasks()
+
+    async def block(key):
+        events.append(key)
+        entered.put_nowait(key)
+        await release[key].wait()
+
+    async def launch(*args, **kwargs):
+        nonlocal directory
+        directory = Path(args[-4]).parent
+        await block("L")
+        if kind == "launch_error":
+            raise Fault(kind)
+        worker.enter_context(workspace.locked())
+        events.append("launched")
+        return child
+
+    async def ready(proc, session):
+        assert proc is child and session.socket.parent == directory
+        await block("R")
+
+    async def shutdown(proc, grace):
+        assert proc is child and grace == 5
+        assert (proc.returncode is not None) == (kind == "exited")
+        await block("S")
+        worker.close()
+        events.append("reaped")
+        if kind == "shutdown_error":
+            raise Fault(kind)
+        return False
+
+    def body():
+        events.append("body")
+        if kind == "body_error":
+            raise Fault(kind)
+        if kind == "stop":
+            workspace.stop()
+            workspace.check_stop()
+        if kind == "exited":
+            child.returncode = 0
+            worker.close()
+
+    async def client():
+        try:
+            async with cycle.managed_model(workspace, config):
+                body()
+        except (asyncio.CancelledError, Fault, local_notes.StopRequested) as exc:
+            # Read the exception chain here, before Task.result() can lose cancellation context.
+            events.append(type(exc).__name__)
+            seen = set()
+            while exc is not None and id(exc) not in seen:
+                seen.add(id(exc))
+                if isinstance(exc, Fault):
+                    events.append(str(exc))
+                exc = exc.__cause__ or exc.__context__
+            raise
+        else:
+            events.append("returned")
+        finally:
+            if busy(workspace, True) or busy(workspace, False):
+                issues.append("lock_at_exit")
+            if directory is not None and directory.exists():
+                issues.append("directory_at_exit")
+            detached.extend(asyncio.all_tasks() - start_tasks - {asyncio.current_task()})
+            if detached:
+                issues.append("detached")
+            entered.put_nowait(None)
+
+    def checkpoint():
+        if caller.done():
+            issues.append("early_exit")
+        if not busy(workspace, True):
+            issues.append("supervisor_free")
+        if directory is None or not directory.is_dir():
+            issues.append("directory_missing")
+        if "launched" in events and kind != "exited" and not busy(workspace, False):
+            issues.append("worker_free")
+
+    with (
+        patch.object(asyncio, "create_subprocess_exec", launch),
+        patch.object(cycle, "_ready", ready),
+        patch.object(cycle, "_shutdown", shutdown),
+    ):
+        caller = asyncio.create_task(client())
+        try:
+            while (stage := await entered.get()) is not None:
+                checkpoint()
+                for _ in range(cancels.count(stage)):
+                    if not caller.cancel():
+                        issues.append("missed_cancel")
+                    # Separate cancellation deliveries, without a wall-clock delay.
+                    for _ in range(4):
+                        await asyncio.sleep(0)
+                    checkpoint()
+                release[stage].set()
+            await asyncio.wait({caller})
+        finally:
+            # A failed ownership check must not abandon the simulated guardian.
+            for gate in release.values():
+                gate.set()
+            outcomes = await asyncio.gather(caller, *detached, return_exceptions=True)
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException) and not isinstance(
+                    outcome, (asyncio.CancelledError, local_notes.StopRequested, Fault)
+                ):
+                    raise outcome
+    expected = {
+        "stop": local_notes.StopRequested,
+        "body_error": Fault,
+        "launch_error": Fault,
+        "shutdown_error": Fault,
+    }.get(kind, type(None))
+    if cancels and kind not in ("launch_error", "shutdown_error"):
+        expected = asyncio.CancelledError
+    if any(stage not in events for stage in cancels):
+        issues.append("missed_cancel")
+    if type(outcomes[0]) is not expected:
+        issues.append("terminal")
+    if kind.endswith("_error") and kind not in events:
+        issues.append("lost_error")
+    if (workspace.path / "STOP").exists() != (kind == "stop"):
+        issues.append("stop_changed")
+    success = int(kind != "launch_error")
+    if events.count("L") != 1 or events.count("launched") != success:
+        issues.append("launch")
+    if events.count("S") != success or events.count("reaped") != success:
+        issues.append("cleanup")
+    if events.count("body") != int(success and "L" not in cancels and "R" not in cancels):
+        issues.append("body")
+    assert asyncio.all_tasks() == start_tasks
+    return {"events": events, "failures": sorted(set(issues)), "passed": not issues}
+
+
+async def run():
+    results = {}
+    for kind, sequences in CASES.items():
+        for sequence in sequences:
+            with (
+                TemporaryDirectory() as folder,
+                closing(local_notes.NoteWorkspace(Path(folder))) as workspace,
+                ExitStack() as worker,
+            ):
+                async with asyncio.timeout(5):
+                    results[f"{kind}/{sequence or '-'}"] = await trial(
+                        workspace, worker, kind, sequence
+                    )
+    return results
+
+
+def main():
+    if not __debug__ or sys.version_info[:2] != (3, 12) or os.name != "posix":
+        raise RuntimeError("Use CPython 3.12 on POSIX with assertions enabled")
+    sources = {}
+    for module in (cycle, local_notes, local_supervisor):
+        path = Path(module.__file__).resolve()
+        assert path.parent == Path.cwd() / "morgan_brain"
+        sources[path.name] = sha256(path.read_bytes()).hexdigest()
+    results = asyncio.run(run())
+    report = {
+        "harness_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "sources_sha256": sources,
+        "cases": results,
+        "passed": sum(row["passed"] for row in results.values()),
+        "total": len(results),
+    }
+    print(json.dumps(report, sort_keys=True, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()
