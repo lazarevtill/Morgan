@@ -1,0 +1,120 @@
+{
+  "accepted_bullets": 79,
+  "bullet_accounting": {
+    "extra_titles": 38,
+    "identifier_or_link": 2,
+    "linked_bullets": 277,
+    "multiple_notices": 5,
+    "no_next_snapshot_link": 1,
+    "outside_window_or_undated": 32,
+    "repeated_title_bullets": 118,
+    "shared_title_bullets": 2
+  },
+  "decision": "defer",
+  "driver": "dceb2cc30b889d8f394745505dc982dce23e8d80acb750671db37f8b3bdd118e",
+  "files": {
+    "v14.0.0/LICENSE": {
+      "bytes": 77130,
+      "sha256": "4d4a71189466b5a6bba3b6f4d3bbe99e3eacd520f621247d97aff844f5bf18ab"
+    },
+    "v14.0.0/deprecations.md": {
+      "bytes": 81338,
+      "sha256": "512556ffb8c4b50ade25750c3cf50ea1c196428d28f3720facf3bd74558cef30"
+    },
+    "v18.0.0/LICENSE": {
+      "bytes": 95386,
+      "sha256": "b7f9cbbef5a8154d7d51a0764bea9f4c671c575d9cce50d3cb81ea9c97072006"
+    },
+    "v18.0.0/deprecations.md": {
+      "bytes": 93654,
+      "sha256": "4b22a3eec5d5afb4a5d339173592fdd6b6329dac6a4a0a3905a3a16076ed202c"
+    },
+    "v22.14.0/CHANGELOG_V14.md": {
+      "bytes": 690431,
+      "sha256": "1d205d6e18fa0418295678a1862c142ce53b02acd19a692404fae7cb1831bba9"
+    },
+    "v22.14.0/CHANGELOG_V15.md": {
+      "bytes": 339432,
+      "sha256": "50f6cf9faadcde64d36524fb4d0a4f31adbd228e62f4c65b67c6cd388e2aba4c"
+    },
+    "v22.14.0/CHANGELOG_V16.md": {
+      "bytes": 720180,
+      "sha256": "a632a8fdf7f9df09f97acd99aeedae755878be4653ac524cbb7defb4c2eb0440"
+    },
+    "v22.14.0/CHANGELOG_V17.md": {
+      "bytes": 258342,
+      "sha256": "231849748f1af9ada208ed65fae80912674f39d3c56f9a22c2e1377be0f850ee"
+    },
+    "v22.14.0/CHANGELOG_V18.md": {
+      "bytes": 709975,
+      "sha256": "a1021e4a04f76396090eb5c8558402a2dd568b9dbc57d29158312edd8c6aec93"
+    },
+    "v22.14.0/CHANGELOG_V19.md": {
+      "bytes": 271875,
+      "sha256": "195a53984418b7dbe0c4cdb08db0309c02a4c58aa99af8f73de771c29ed5d245"
+    },
+    "v22.14.0/CHANGELOG_V20.md": {
+      "bytes": 451598,
+      "sha256": "92f66acde6895fbdbbaf6ddf4debe54c27334bbe7dab09d60b022959d388cce2"
+    },
+    "v22.14.0/CHANGELOG_V21.md": {
+      "bytes": 223391,
+      "sha256": "1c85673b87d9373e899f33236f82054a17178fd936f776e0cb9a383f773ee94e"
+    },
+    "v22.14.0/CHANGELOG_V22.md": {
+      "bytes": 497527,
+      "sha256": "b287c0c8e7712e8e8ce4d41b387540ff01bc8ab55d0651b91fa9c3d3825e90b4"
+    },
+    "v22.14.0/LICENSE": {
+      "bytes": 140396,
+      "sha256": "1474fea5eff88dc92763acca3ca1f54b51fa153be1529eae74ace35957aea9ce"
+    },
+    "v22.14.0/deprecations.md": {
+      "bytes": 112916,
+      "sha256": "9941153041dce57bc02ca284972fd5be9d523c3a2660bcdc1187858cdfe83240"
+    }
+  },
+  "linked_prs": 241,
+  "panels": {
+    "confirm": {
+      "categories": {
+        "absent": 31,
+        "changed": 8,
+        "same": 0
+      },
+      "components_by_category": {
+        "absent": 20,
+        "changed": 8,
+        "same": 0
+      },
+      "groups": 26,
+      "passes": false,
+      "queries": 39,
+      "split_sha256": "cc1b59dafcbd19f686273b556cba9ce2e0acab8a8b597aba7cf4d97828aa8b4f",
+      "with_prior": 8
+    },
+    "dev": {
+      "categories": {
+        "absent": 34,
+        "changed": 5,
+        "same": 1
+      },
+      "components_by_category": {
+        "absent": 24,
+        "changed": 5,
+        "same": 1
+      },
+      "groups": 27,
+      "passes": false,
+      "queries": 40,
+      "split_sha256": "79dec2af096d8140af11bcc3df37a44ecfd026aebf8fdb6ef03467a004a4e0d2",
+      "with_prior": 5
+    }
+  },
+  "python": "3.12.3",
+  "snapshots": {
+    "v14.0.0": 137,
+    "v18.0.0": 160,
+    "v22.14.0": 186
+  }
+}

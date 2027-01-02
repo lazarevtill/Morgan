@@ -1,0 +1,59 @@
+{
+  "components": 160,
+  "confirm": {
+    "events": {
+      "absent": 51,
+      "changed": 90,
+      "unchanged": 658
+    },
+    "groups": {
+      "absent": 9,
+      "all": 76,
+      "changed": 25,
+      "prior": 76,
+      "unchanged": 76
+    },
+    "pass": true
+  },
+  "decision": "ADMIT",
+  "dev": {
+    "events": {
+      "absent": 15,
+      "changed": 50,
+      "unchanged": 688
+    },
+    "groups": {
+      "absent": 4,
+      "all": 77,
+      "changed": 17,
+      "prior": 77,
+      "unchanged": 76
+    },
+    "pass": true
+  },
+  "excluded": {
+    "ambiguous_or_missing_url": 312,
+    "excluded_current": 163,
+    "excluded_prior": 46,
+    "uncertain_absence": 129,
+    "unmatched_identity": 333
+  },
+  "inputs": {
+    "5": {
+      "bytes": 1099269,
+      "commit": "8d93d14c547c275e74132925ff7889f6e32e6d73",
+      "directory_oid": "c621c4ac8a21d5afe69a0d539472b6e006a277e8",
+      "manifest_sha256": "308edc327a801c88f830e2e56965cc3f8269093f9e61d96f660907d6b7b3a1c2"
+    },
+    "6": {
+      "bytes": 1086552,
+      "commit": "ebfbddeb6b7afb4c0d958dddb61ac5473917c3c7",
+      "directory_oid": "e5fd5beca9bdb1e824a87638775c0be877720dda",
+      "manifest_sha256": "3b412cee27b4739f081b2b2f146d87c4713ab5281358c2b30bae6324f7309b47"
+    },
+    "files": 160,
+    "license_sha256": "36ffd9dc085d529a7e60e1276d73ae5a030b020313e6c5408593a6ae2af39673",
+    "pool": 766
+  },
+  "no_cases": 7
+}

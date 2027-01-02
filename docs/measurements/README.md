@@ -10,6 +10,7 @@ Synthetic storage checks, live-model quality and deployed-user acceptance are se
 | --- | --- | --- |
 | [November reliability recheck](2026-11-reliability-recheck.md) | Reproduced defects, regression fixes, full CI and synthetic/live-provider checks for PR #129. | No independent consumer acceptance, physical delivery or production deployment. |
 | [November dependency audit](2026-11-dependency-audit.md) | Compatible dependency/tool updates, tested graphs and scan applicability. | Residual OS/tooling findings remain; results are dated. |
+| [Roster reads, correction delivery and dated evidence](2027-01-02-rosters-corrections-and-dates/README.md) | Full reload allocations, a 50-source limit, a public lookup comparison and a 55-branch check. | The roster change preserves the cap. Exact SQL won the keyed lookup. |
 | [Codacy backlog audit](2026-12-codacy-backlog-audit.md) | Every issue open on `main` after #134, what was fixed and which findings are kept on purpose. | A local scan; an issue count is not a demonstrated vulnerability. |
 | [Advisory inventory](2026-11-dependency-findings.json) | Sanitized advisory identifiers and package matches supporting that audit. | A scanner match is not proof of a reachable exploit. |
 
