@@ -86,6 +86,17 @@ take precedence.
 This does not reconcile previously overlapping historical rows, change open-ended backdated
 writes, or partition current facts by author/scope.
 
+### Future-ended fact assertions
+
+SDK writers should submit a finite fact only when its end is later than its effective
+start. For an omitted start the store may advance the captured write clock to a
+predecessor's start under the write lock. If that leaves no positive interval, or if
+an explicit start is at or after the end, the store raises `ValueError` before changing
+the predecessor. Earlier source, support and scheduled-head checks retain precedence.
+This rule applies to new assertions. Explicitly cancelling a future fact with
+`close_fact` can still leave an empty interval. Existing rows are unchanged.
+See the [duration and atomicity checks](measurements/2027-01-01-finite-validity/README.md).
+
 ### Fact source protection
 
 An unknown or inferred fact cannot close a user statement selected as a predecessor, overlap
