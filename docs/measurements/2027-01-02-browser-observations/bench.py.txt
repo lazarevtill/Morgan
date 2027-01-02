@@ -1,0 +1,283 @@
+"""Offline paired citation benchmark. Run python -B -P bench.py.txt dev CORPUS."""
+
+import asyncio
+import io
+import json
+import logging
+import os
+import random
+import resource
+import runpy
+import socket
+import sqlite3
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from contextlib import closing, redirect_stdout
+from datetime import datetime
+from hashlib import sha256
+from importlib.metadata import version
+from itertools import product
+from math import ceil
+from pathlib import Path
+from statistics import mean
+from time import perf_counter_ns
+from unittest.mock import patch
+
+import structlog
+
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.fts import to_match_query
+from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind
+
+HERE = Path(__file__).resolve().parent
+DRIVER = sha256(Path(__file__).read_bytes()).hexdigest()
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+ARMS = ["empty", "key", "fts", "dated", "morgan"]
+CUTS = [datetime.fromisoformat(t) for t in ("2022-05-31T13:21:11Z", "2025-03-25T14:04:52Z")]
+SCOPE = {"user_id": "observer", "project": "browser"}
+
+
+def digest(obj):
+    return sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def prepare(panel, corpus):
+    path = HERE / "screen.py.txt"
+    assert (
+        sha256(path.read_bytes()).hexdigest()
+        == "36ecd2d075263ccfb20c016c80667f2625c05c21aa94995d6a71be2c10ce186d"
+    )
+    with (
+        redirect_stdout(io.StringIO()) as out,
+        patch.object(sys, "argv", [str(path), "screen", corpus]),
+    ):
+        s = runpy.run_path(str(path))
+    receipt = out.getvalue().encode()
+    assert receipt == (HERE / "admission.json").read_bytes()
+    assert (
+        sha256(receipt).hexdigest()
+        == "0aa8180a18e29d426242ad0d71912e006a0f0a1729fb742ea15e453c78310094"
+    )
+    names, rows = s["names"], s["rows"]
+    counts = {v: Counter(u for n in names for u, _ in rows[v, n].values()) for v in ("5", "6")}
+    groups = []
+    for files, _ in s["components"](names, rows):
+        group = []
+        for f in sorted(files):
+            old, new = rows["5", f], rows["6", f]
+            pairs = product(new, s["BROWSERS"])
+            for (path, browser), kind in zip(pairs, s["events"](old, new, counts), strict=True):
+                if kind in ("changed", "unchanged", "absent"):
+                    group.append((f, path, browser, kind))
+        if group:
+            groups.append(group)
+    chosen = groups[int(panel == "confirm") :: 2]
+    admitted = json.loads(receipt)[panel]
+    assert len(chosen) == admitted["groups"]["all"] and admitted["pass"]
+    cases, docs = {}, {}
+    for group, items in enumerate(chosen):
+        for f, path, browser, kind in items:
+            key = ".".join(path) + " " + browser
+            assert key not in cases
+            targets = []
+            for i, v in enumerate(("5", "6")):
+                if i == 0 and kind == "absent":
+                    targets.append(None)
+                    continue
+                val = s["statement"](rows[v, f][path][1][browser])
+                assert val is not None
+                identity = digest([s["RELEASES"][v][0], f, path, browser])
+                assert identity not in docs
+                docs[identity] = (key, i, key + " " + json.dumps(val), targets[0] if i else None)
+                targets.append(identity)
+            cases[key] = (group, kind, targets)
+    assert Counter(k for _, k, _ in cases.values()) == admitted["events"]
+    assert len(docs) == 2 * len(cases) - admitted["events"]["absent"]
+    return cases, docs
+
+
+async def populate(sql, gate, docs):
+    sql.executescript("""
+    CREATE TABLE bykey(k, published, id, content, parent, PRIMARY KEY(k, published));
+    CREATE VIRTUAL TABLE lookup USING fts5(
+        content, id UNINDEXED, parent UNINDEXED, published UNINDEXED, until UNINDEXED,
+        tokenize='unicode61 remove_diacritics 2');
+    """)
+    for identity, (key, i, body, parent) in sorted(docs.items(), key=lambda p: (p[1][1], p[1][0])):
+        when = int(CUTS[i].timestamp())
+        until = int(CUTS[1].timestamp()) if i == 0 else None
+        sql.execute("INSERT INTO bykey VALUES (?,?,?,?,?)", (key, when, identity, body, parent))
+        sql.execute("INSERT INTO lookup VALUES (?,?,?,?,?)", (body, identity, parent, when, until))
+        item = Memory(
+            id=identity,
+            **SCOPE,
+            created_at=CUTS[i],
+            content=body,
+            author_id="mdn",
+            source=MemorySource.TOOL_OBSERVED,
+            origin_kind=OriginKind.IMPORT,
+            revises_event_ids=[parent] if parent else [],
+        )
+        assert await gate.store(item) == identity
+    sql.commit()
+
+
+async def lookup(arm, key, cut, sql, gate):
+    if arm == "empty":
+        return None
+    when = int(cut.timestamp())
+    if arm == "morgan":
+        response = await gate.recall(
+            MemoryQuery(**SCOPE, text=key, keyword_only=True, effective_at=cut, top_k=1)
+        )
+        assert len(response.memories) <= 1 and response.abstained == (not response.memories)
+        if not response.memories:
+            return None
+        hit = response.memories[0]
+        assert hit.user_id == SCOPE["user_id"] and hit.project == SCOPE["project"]
+        assert hit.author_id == "mdn" and hit.source == MemorySource.TOOL_OBSERVED
+        assert len(hit.revises_event_ids) <= 1
+        return (
+            hit.id,
+            hit.content,
+            next(iter(hit.revises_event_ids), None),
+            hit.created_at.timestamp(),
+        )
+    if arm == "key":
+        return sql.execute(
+            "SELECT id,content,parent,published FROM bykey WHERE k=? AND published<=? "
+            "ORDER BY published DESC LIMIT 1",
+            (key, when),
+        ).fetchone()
+    assert arm in ("fts", "dated")
+    query = "SELECT id,content,parent,published FROM lookup WHERE lookup MATCH ?"
+    params = [to_match_query(key)]
+    if arm == "dated":
+        query += " AND published<=? AND (until IS NULL OR until>?)"
+        params.extend([when, when])
+    return sql.execute(query + " ORDER BY rank LIMIT 1", params).fetchone()
+
+
+def summarize(cases, docs, hits):
+    counts = Counter()
+    groups = defaultdict(lambda: defaultdict(list))
+    adverse = set()
+    for key, (group, kind, targets) in cases.items():
+        got = hits[key]
+        for label in ("all", kind):
+            groups[label][group].append(got == targets)
+        for i, (expected, found) in enumerate(zip(targets, got, strict=True)):
+            if expected is None and found is not None:
+                adverse.add((key, i))
+                counts["false_return"] += 1
+            if found == expected:
+                counts["correct_absence" if found is None else "citation"] += 1
+            elif found is None:
+                counts["empty_on_present"] += 1
+            elif docs[found][0] != key:
+                counts["wrong_key"] += 1
+            else:
+                assert docs[found][1] != i
+                counts["stale" if i else "future"] += 1
+                adverse.add((key, i))
+    pairs = {}
+    for kind, buckets in groups.items():
+        values = list(buckets.values())
+        pairs[kind] = {
+            "components": len(values),
+            "cases": sum(map(len, values)),
+            "correct": sum(map(sum, values)),
+            "weighted": mean(map(mean, values)),
+        }
+    scores = [mean(groups["all"][g]) for g in range(len(groups["all"]))]
+    return {"output": digest(hits), "lookups": counts, "pairs": pairs}, scores, adverse
+
+
+def contrast(reference, other):
+    diff = [a - b for a, b in zip(reference[1], other[1], strict=True)]
+    rng = random.Random(9381)
+    n = len(diff)
+    boot = sorted(sum(rng.choices(diff, k=n)) / n for _ in range(10000))
+    extra = len(reference[2] - other[2])
+    return {
+        "delta": mean(diff),
+        "ci95": [boot[249], boot[9749]],
+        "additional_errors": extra,
+        "clears": mean(diff) >= 0.05 and boot[249] > 0 and extra == 0,
+    }
+
+
+async def run(panel, corpus, sql, conn):
+    cases, docs = prepare(panel, corpus)
+    gate = MemoryGate(build_memory_module(conn, embedder=None, dim=4, clock=lambda: CUTS[1]))
+    await populate(sql, gate, docs)
+    timings = {a: [] for a in ARMS}
+    hits = {}
+    for order in [ARMS, list(reversed(ARMS))]:
+        for arm in order:
+            results = {key: [] for key in sorted(cases)}
+            for key, found in results.items():
+                for i, cut in enumerate(CUTS):
+                    before = perf_counter_ns()
+                    row = await lookup(arm, key, cut, sql, gate)
+                    timings[arm].append(perf_counter_ns() - before)
+                    if row is None:
+                        found.append(None)
+                        continue
+                    identity = row[0]
+                    original, j, body, parent = docs[identity]
+                    assert row == (identity, body, parent, CUTS[j].timestamp())
+                    if arm in {"dated", "morgan", "key"}:
+                        assert cases[original][2][i] == identity
+                    found.append(identity)
+            assert hits.setdefault(arm, results) == results
+    stats = {arm: summarize(cases, docs, hits[arm]) for arm in ARMS}
+    assert all(hits["key"][k] == v[2] for k, v in cases.items())
+    assert stats["empty"][0]["pairs"]["all"]["correct"] == 0
+    costs = {}
+    for arm, times in timings.items():
+        times.sort()
+        costs[arm] = {f"p{p}": times[ceil(len(times) * p / 100) - 1] for p in (50, 95, 99)}
+    return {
+        "revision": BASE,
+        "driver": DRIVER,
+        "panel": panel,
+        "cases": len(cases),
+        "cases_sha256": digest(cases),
+        "rows": len(docs),
+        "corpus_sha256": digest(docs),
+        "results": {a: v[0] for a, v in stats.items()},
+        "morgan_minus": {a: contrast(stats["morgan"], stats[a]) for a in ARMS[:-1]},
+        "measurement": {
+            "cpu": list(os.sched_getaffinity(0)),
+            "ns": costs,
+            "per_arm": 4 * len(cases),
+            "rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+        },
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 3 or sys.argv[1] not in ("dev", "confirm"):
+        raise SystemExit("Use dev|confirm CORPUS with assertions enabled")
+    assert sys.version_info[:3] == (3, 12, 3) and sqlite3.sqlite_version == "3.45.1"
+    assert version("sqlite-vec") == "0.1.9" and version("pydantic") == "2.14.4"
+    assert len(os.sched_getaffinity(0)) == 1 and os.environ["PYTHONHASHSEED"] == "0"
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == BASE
+    assert not subprocess.check_output(["git", "status", "--porcelain"])
+    for name, module in sys.modules.items():
+        if name.startswith("morgan_brain"):
+            assert Path(module.__file__).resolve().is_relative_to(Path.cwd())
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
+    with (
+        patch.object(socket.socket, "connect", side_effect=AssertionError) as blocked,
+        closing(sqlite3.connect(":memory:")) as sql,
+        closing(open_db(":memory:")) as conn,
+    ):
+        receipt = asyncio.run(run(*sys.argv[1:], sql, conn))
+        blocked.assert_not_called()
+    assert receipt["measurement"]["rss_kib"] <= 550 * 1024
+    print(json.dumps(receipt, sort_keys=True))
