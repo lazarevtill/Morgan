@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -94,6 +95,20 @@ async def test_a_correction_replaces_the_note_and_as_of_returns_the_old_one(api:
 
     before = await api.recall(as_of=between.isoformat())
     assert [row["text"] for row in before] == [OLD]
+
+
+async def test_as_of_shows_the_recording_time_at_the_one_minute_boundary(api: Api) -> None:
+    recorded = datetime(2026, 3, 1, 12, 1, tzinfo=UTC)
+    with patch("morgan_brain.composition.datetime") as clock:
+        clock.now.return_value = recorded
+        saved = await api.remember("SLACK", {"text": OLD, "effective_at": "2026-03-01T12:00:00Z"})
+    assert saved.status_code == 201
+
+    (current,) = await api.recall()
+    assert "recorded_at" not in current
+    assert await api.recall(as_of=None) == [current]
+    for cutoff in ("2026-03-01T12:00:30Z", recorded.isoformat()):
+        assert await api.recall(as_of=cutoff) == [current | {"recorded_at": recorded.isoformat()}]
 
 
 async def test_a_reviewed_older_note_holds_from_its_own_date(api: Api) -> None:

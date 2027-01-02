@@ -186,11 +186,15 @@ If FastMCP fails to decode a project's `.env`, see
 Send `revises` with the IDs of the notes the new text replaces (at most eight).
 Later recalls return the correction instead of them. Every recalled note carries
 `effective_at`, the time from which it holds, and `revises`; Slack shows the date.
-`effective_at` is the time of writing unless the writer names one: a time with a
-zone, not in the future, for a reviewed older note. Such a note also carries
-`recorded_at`. A correction cannot take effect before the note it corrects.
-Recall with `as_of`, an ISO time with a zone, returns the notes
-in force at that moment. Nothing is deleted.
+`effective_at` defaults to the time of writing. For a reviewed older note, the writer
+can specify a past time with a zone. A correction cannot take effect before the note
+it corrects. Nothing is deleted.
+
+Use `as_of`, an ISO time with a zone, to recall notes in force at that moment.
+Each returned note includes `recorded_at`, when Morgan stored it, or `null` if unknown.
+A correction can take effect before the cutoff even if Morgan recorded it later.
+Without a cutoff, recall includes `recorded_at` only for notes recorded more than
+one minute after they took effect.
 
 ```sh
 printf '%s' 'Timeout is now 10 seconds' | \
