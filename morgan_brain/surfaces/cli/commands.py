@@ -254,6 +254,8 @@ async def cmd_recall(args: argparse.Namespace, settings: Settings, project: str)
     include_personal = getattr(args, "include_personal", False)
     if include_personal and args.all_projects:
         raise ValueError("include_personal adds one project; all_projects already covers it")
+    if args.top_k < 0:
+        raise ValueError("--top-k must be 0 or greater")
     ctx = build_memory_context(settings)
     try:
         outcome = await ctx.gate.recall(
@@ -351,6 +353,7 @@ async def cmd_evidence(
 
 
 async def cmd_facts(args: argparse.Namespace, settings: Settings, project: str) -> dict[str, Any]:
+    effective_at = effective_time(getattr(args, "effective_at", None))
     ctx = build_memory_context(settings)
     try:
         facts = await ctx.gate.current_facts(
@@ -358,14 +361,18 @@ async def cmd_facts(args: argparse.Namespace, settings: Settings, project: str) 
             subject=args.subject,
             project=project,
             all_projects=args.all_projects,
+            effective_at=effective_at,
         )
     finally:
         ctx.conn.close()
-    return {
+    result = {
         "project": project,
         "all_projects": args.all_projects,
         "facts": [fact_to_dict(f) for f in facts],
     }
+    if effective_at is not None:
+        result["effective_at"] = effective_at.isoformat()
+    return result
 
 
 async def cmd_forget(args: argparse.Namespace, settings: Settings, project: str) -> dict[str, Any]:

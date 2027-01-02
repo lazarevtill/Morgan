@@ -50,12 +50,12 @@ def _render_recall(data: dict[str, Any]) -> str:
 
 
 def _render_facts(data: dict[str, Any]) -> str:
+    cutoff = data.get("effective_at")
     if not data["facts"]:
-        return (
-            f"No currently-valid facts "
-            f"(project={data['project']!r}, all_projects={data['all_projects']})."
-        )
-    return "\n".join(
+        label = f"facts valid at {cutoff}" if cutoff else "currently-valid facts"
+        return f"No {label} (project={data['project']!r}, all_projects={data['all_projects']})."
+    header = f"Facts valid at {cutoff}\n" if cutoff else ""
+    return header + "\n".join(
         f"{f['subject']} {f['predicate']} {f['object']} (confidence={f['confidence']:.2f}, "
         f"project={f['project']}){_revision_note(f)}"
         for f in data["facts"]

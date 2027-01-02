@@ -36,8 +36,10 @@ Outside a repository the project is `personal`, and so is an MCP call that names
   Do not paste unrelated agent instructions or chat history. For distinct topics, make
   distinct recall calls in their appropriate contexts.
 - Before a design decision, and before working out something that may already be known.
-- `morgan facts --json` or `facts(project)` lists currently valid stored facts; inspect their source
-  and support labels.
+- `morgan facts --json` or `facts(project)` lists currently valid stored facts. Inspect their source
+  and support labels. For another date use `--effective-at` or MCP `effective_at` with a timezone.
+  Check that the server advertises the argument and echoes the requested instant. Older servers
+  may ignore it. Later corrections can change past results.
 - For general preferences, people, relationships or goals, recall `personal` explicitly:
   `morgan recall "<topic>" --project personal --json` or `recall(query, project="personal")`.
 - To search a repository's memory and `personal` together, add `--include-personal` or

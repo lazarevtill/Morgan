@@ -191,7 +191,7 @@ class MemoryQuery(BaseModel):
     #: Search ``personal`` beside *project*; each result keeps the project it belongs to.
     include_personal: bool = False
     text: str
-    top_k: int = 8
+    top_k: int = Field(default=8, ge=0)
     kinds: list[MemoryKind] | None = None
     include_superseded: bool = False
     effective_at: datetime | None = None
