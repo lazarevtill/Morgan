@@ -1,0 +1,193 @@
+"""Label-informed development bounds. Run directly for synthetic checks only."""
+
+import json
+import math
+from itertools import groupby
+
+import numpy as np
+
+MIN_HITS = (2298, 1923)
+SCORES = ("margin", "boost", "c1", "gap2", "gap3", "bm25", "turn")
+TEXT = ("hybrid_current", "hybrid_combined", "rrf_current", "rrf_combined")
+FIXED = (*TEXT, "hybrid_new", "rrf_new")
+READERS = ("hybrid", "rrf")
+
+
+def _fit(scores, credit, floor):
+    """Dropping a nonempty result can lose a hit, lose a later hit, or gain an abstention."""
+    eligible = sorted((float(s), i) for i, s in enumerate(scores) if s is not None)
+    if not all(math.isfinite(s) for s, _ in eligible):
+        raise ValueError("Expected finite scores")
+    allowance = credit[:, :2].sum(axis=0) - floor
+    best, threshold = (0, 0, 0), None
+    changes = np.zeros(4, dtype=np.int64)
+    for value, tied in groupby(eligible, key=lambda row: row[0]):
+        for _, i in tied:
+            changes += credit[i]
+        # A stricter threshold cannot recover a lost positive.
+        if np.any(changes[:2] > allowance):
+            break
+        lost, _, gained, suppressed = changes
+        key = (gained, -lost, -suppressed)
+        if key > best:
+            best, threshold = key, math.nextafter(value, math.inf)
+    keep = [s is None or threshold is None or float(s) >= threshold for s in scores]
+    return threshold, keep
+
+
+def _decision(name, arms):
+    rivals = (*READERS, *TEXT)
+    if name == "hybrid_new":
+        rivals += ("rrf_new",)
+    else:
+        rivals += ("c1", "gap2", "gap3", "bm25", "turn", "rrf_c1")
+    eligible = {k: arms[k]["abstentions"] for k in rivals if arms[k]["feasible"]}
+    best = max(eligible.values())
+    result = arms[name]
+    gain = result["abstentions"] - best
+    gates = {
+        "recovery": result["feasible"],
+        "abstentions": result["abstentions"] >= 77,
+        "gain": gain >= 38,
+    }
+    return {
+        "best": [k for k, value in eligible.items() if value == best],
+        "gain": gain,
+        "gates": gates,
+        "passed": all(gates.values()),
+    }
+
+
+def _paired(groups, positive, outcomes, resample):
+    columns = [positive, ~positive, *(v for pair in outcomes.values() for v in pair)]
+    pos, neg, *data = resample(groups, columns)
+    if np.any(pos <= 0) or np.any(neg <= 0):
+        raise ValueError("Undefined paired rate")
+
+    def estimate(delta, total):
+        rates = delta / total
+        return {"delta": float(rates[0]), "ci95": np.percentile(rates[1:], [2.5, 97.5]).tolist()}
+
+    return {
+        k: {
+            "recovery": estimate(data[2 * i] - data[0], pos),
+            "specificity": estimate(data[2 * i + 1] - data[1], neg),
+        }
+        for i, k in enumerate(outcomes)
+    }
+
+
+def analyze(signals, groups, positive, initial, hits, resample):
+    """Return keep masks and the fixed-threshold paired estimates against ungated hybrid."""
+    if not signals or len(groups) != len(signals):
+        raise ValueError("Missing groups or turns")
+
+    def flags(values):
+        a = np.asarray(values)
+        if a.shape != (len(signals),) or a.dtype.kind != "b":
+            raise ValueError("Expected aligned Boolean values")
+        return a
+
+    positive, first = flags(positive), flags(initial)
+    masks, arms, outcomes = {}, {}, {}
+    for reader in READERS:
+        hit, empty = flags(hits[reader]), flags(hits["empty_" + reader])
+        if np.any(hit & (~positive | empty)):
+            raise ValueError("Contradictory hit")
+        credit = np.column_stack((hit, hit & ~first, ~positive & ~empty, ~empty))
+        names = SCORES if reader == "hybrid" else ("rrf_c1",)
+        for name in (reader, *names, *(k for k in FIXED if k.startswith(reader + "_"))):
+            threshold, missing = None, 0
+            if name == reader:
+                keep = [True] * len(signals)
+            elif name in FIXED:
+                keep = flags([s[name] for s in signals]).tolist()
+            else:
+                values = [s["c1" if name == "rrf_c1" else name] for s in signals]
+                missing = sum(s is None for s in values)
+                threshold, keep = _fit(values, credit, MIN_HITS)
+            kept = flags(keep)
+            good, absent = hit & kept, ~positive & (empty | ~kept)
+            total, later = int(good.sum()), int((good & ~first).sum())
+            outcomes[name] = good, absent
+            arms[name] = {
+                "threshold": threshold,
+                "undefined": missing,
+                "hits": total,
+                "later": later,
+                "abstentions": int(absent.sum()),
+                "suppressed": int((~empty & ~kept).sum()),
+                "feasible": total >= MIN_HITS[0] and later >= MIN_HITS[1],
+            }
+            if name != reader:
+                masks[name] = reader, keep
+    return masks, {
+        "arms": arms,
+        "decisions": {k: _decision(k, arms) for k in ("margin", "boost", "hybrid_new")},
+        "paired": _paired(groups, positive, outcomes, resample),
+    }
+
+
+def _check():
+    # Independent full recount for every threshold including all ties and no eligible scores.
+    rng = np.random.default_rng(539)
+    for _ in range(200):
+        hit, first, negative, empty = rng.integers(2, size=(4, 15)).astype(bool)
+        hit &= ~negative & ~empty
+        scores = [None if v == 0 else int(v) for v in rng.integers(5, size=len(hit))]
+        floor = tuple(rng.integers(1 + count) for count in (hit.sum(), (hit & ~first).sum()))
+        credit = np.column_stack((hit, hit & ~first, negative & ~empty, ~empty))
+        _, keep = _fit(scores, credit, floor)
+        choices = {}
+        for t in range(1, 6):
+            chosen = np.array([v is None or v >= t for v in scores])
+            recovered = hit & chosen
+            if recovered.sum() >= floor[0] and (recovered & ~first).sum() >= floor[1]:
+                key = (
+                    (negative & (empty | ~chosen)).sum(),
+                    recovered.sum(),
+                    (chosen & ~empty).sum(),
+                )
+                choices.setdefault(key, chosen.tolist())
+        if keep != choices[max(choices)]:
+            raise ValueError("Threshold differs from exhaustive recount")
+
+    # Force a tie across the later-hit limit, with an ineligible negative.
+    credit = np.array([[0, 0, 1, 1], [0, 0, 1, 1], [1, 1, 0, 1]])
+    if _fit([None, 0, 0], credit, (0, 1)) != (None, [True] * 3):
+        raise ValueError("Split tie")
+    if _fit([None] * 3, credit, (0, 0)) != (None, [True] * 3):
+        raise ValueError("Suppressed undefined scores")
+
+    def repeat(groups, columns):
+        return np.repeat(np.sum(columns, axis=1)[:, None], 3, axis=1)
+
+    pos = [True] * 2298 + [False] * 77
+    raw = dict.fromkeys(READERS, pos) | {"empty_" + k: [False] * len(pos) for k in READERS}
+    rows = [dict.fromkeys(SCORES, 1) | dict.fromkeys(FIXED, True) for _ in pos]
+    for row in rows[-77:]:
+        row["margin"] = 0
+        row["hybrid_new"] = False
+    for row in rows[-39:]:
+        row["rrf_new"] = False
+    rows[0]["hybrid_current"] = False
+    masks, report = analyze(rows, list(range(len(pos))), pos, [False] * len(pos), raw, repeat)
+    json.dumps(report, allow_nan=False)
+    decisions = report["decisions"]
+    if not (
+        len(masks) == 14
+        and masks["margin"] == ("hybrid", pos)
+        and decisions["margin"]["passed"]
+        and decisions["margin"]["gain"] == 77
+        and decisions["hybrid_new"]["gain"] == 38
+        and decisions["hybrid_new"]["passed"]
+        and not decisions["boost"]["passed"]
+        and not report["arms"]["hybrid_current"]["feasible"]
+        and report["paired"]["margin"]["specificity"]["ci95"] == [1, 1]
+    ):
+        raise ValueError("Synthetic gate failed")
+
+
+if __name__ == "__main__":
+    _check()
+    print("Synthetic frontier checks passed")
