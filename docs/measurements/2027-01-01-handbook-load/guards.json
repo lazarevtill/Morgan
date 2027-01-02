@@ -1,0 +1,69 @@
+{
+  "guards": {
+    "verify.py": "811a8e38106db5fb25e11b591d7ddb485cbdd0d40bf63a19f4eaebb27c10bce0",
+    "boundary.py": "0f0c4cb7690847453766e2c4a9d733aaa2e9c83f5ff356b2b5fbbcd0b983ee1a"
+  },
+  "9226100f5596468749b3f58f12690eca59c704ae": {
+    "verify.py": {
+      "refusals": {
+        "directory_diagnostics": [
+          "nonregular",
+          "nonregular",
+          "nonregular",
+          "nonregular",
+          "overlong"
+        ],
+        "priority": 8
+      },
+      "reloads": 4,
+      "requests": 24,
+      "sha256": "f3cbf753652cae3b68e836fa9f1093ad05a7c57dcbfe2d49a916f7727595eee1"
+    },
+    "boundary.py": {
+      "refusals": 6,
+      "calls": 72,
+      "ordered": "ccdc2e74402e5dc61ea579fdc2266f26d555486c7675da5c0e7df1b5a9b3dcf6"
+    },
+    "tests": [
+      "tests/unit/test_handbook_decisions.py",
+      "tests/integration/test_team_catalog.py::test_catalog_reports_only_visible_handbook_and_reload_revokes",
+      "tests/integration/test_team_handbook.py::test_snapshot_does_not_accept_globs_traversal_or_missing_paths",
+      "tests/integration/test_team_handbook.py::test_snapshot_rejects_nonregular_file_and_mutable_ref",
+      "tests/integration/test_team_handbook.py::test_git_citations_count_only_lf",
+      "tests/integration/test_team_handbook.py::test_code_fences_do_not_create_citation_headings"
+    ],
+    "passed": 31
+  },
+  "2241f01704cf9f04e4c357c4d459ed3e0ee1ee23": {
+    "verify.py": {
+      "refusals": {
+        "directory_diagnostics": [
+          "nonregular",
+          "nonregular",
+          "nonregular",
+          "nonregular",
+          "overlong"
+        ],
+        "priority": 8
+      },
+      "reloads": 4,
+      "requests": 24,
+      "sha256": "f3cbf753652cae3b68e836fa9f1093ad05a7c57dcbfe2d49a916f7727595eee1"
+    },
+    "boundary.py": {
+      "refusals": 6,
+      "calls": 72,
+      "ordered": "ccdc2e74402e5dc61ea579fdc2266f26d555486c7675da5c0e7df1b5a9b3dcf6"
+    },
+    "tests": [
+      "tests/unit/test_handbook_decisions.py",
+      "tests/integration/test_team_catalog.py::test_catalog_reports_only_visible_handbook_and_reload_revokes",
+      "tests/integration/test_team_handbook.py::test_snapshot_does_not_accept_globs_traversal_or_missing_paths",
+      "tests/integration/test_team_handbook.py::test_snapshot_rejects_nonregular_file_and_mutable_ref",
+      "tests/integration/test_team_handbook.py::test_git_citations_count_only_lf",
+      "tests/integration/test_team_handbook.py::test_code_fences_do_not_create_citation_headings",
+      "tests/unit/test_handbook_snapshot_paths.py"
+    ],
+    "passed": 42
+  }
+}
