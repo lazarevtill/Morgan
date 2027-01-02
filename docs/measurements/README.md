@@ -23,6 +23,7 @@ make those private artifacts available to a fresh clone.
 | --- | --- |
 | [Recall cost and explicit revision controls](2026-12-31-recall-cost/README.md) | Independent replication and rejection decisions for scoped eligibility. Explicit edges tied simple parent exclusion on a synthetic control. |
 | [Git handbook retrieval comparison](2026-12-team-handbook-retrieval.md) | Synthetic BM25 and hybrid comparison with two pinned local models; includes per-query misses and false returns. |
+| [Hybrid retrieval on QuAC](2027-01-01-quac-hybrid/README.md) | At two windows Morgan recovered 92 more complete spans than its lexical reader and 11 fewer than SQLite plus uncut cosine. Both history rules failed development. |
 | [Public ArguAna handbook ranking](2026-12-team-handbook-public-arguana.md) | Controlled comparison on 96 real labelled queries and 496 candidates; not a leaderboard or production holdout. |
 | [Full public handbook retrieval corpora](2026-12-team-handbook-full-corpora.md) | Full public ArguAna and FiQA corpora; offline ranking, not a service-cap expansion. |
 | [Team shared-memory acceptance](2026-12-team-shared-memory-acceptance.md) | Scoped context switches, declared lineage, concurrent replay and corrections after restart. |
@@ -35,8 +36,10 @@ make those private artifacts available to a fresh clone.
 | [Why handbook postings stayed experimental](2026-12-31-handbook-postings/README.md) | The fastest index doubled retained memory on distinct terms. A compact alternative saved 14.39% and 15.64% against a 20% target. |
 | [Recency preference](2026-12-23-recency-preference.md) | Two bounded recency rules on the frozen probes and 72 conversations with two local models; not adopted. |
 | [Team notes on LongMemEval-S](2026-12-22-team-notes-longmemeval.md) | 470 English questions through the note store: keywords alone against three local embedding models, and which survive a restart. |
+| [Withholding QuAC passages](2027-01-01-quac-abstention/README.md) | The score margin caught 24 of 752 negatives. A follow-up term rule caught 207 and lost 513 complete positive hits. Both stopped before confirmation. |
 | [Keyword evidence on LongMemEval-S](2026-12-24-longmemeval-retrieval.md) | All 500 English questions through the handbook's keyword ranker, and 60 through the note store; finds evidence, does not judge answers. |
 | [Hindsight-inspired bounded retrieval](2026-12-29-hindsight-style-retrieval.md) | Frozen 32-case public ablation with equal allocated candidate slots and strict serialized context budget; graph proxy loses to hybrid; temporal parser inactive. |
+| [When lexical readers should abstain](2027-01-01-quac/README.md) | IDF coverage tied a simple score cutoff on 2,204 positive hits and correctly withheld one fewer result on QuAC development. |
 | [ReLay-inspired HotpotQA evidence](2026-12-30-relay-hotpot-retrieval.md) | Actual Morgan keyword/hybrid vs two fixed local retrieval baselines on 253 held-out queries; no ReLay reader or default change. |
 | [MuSiQue title-link preflight](2026-12-31-title-links/README.md) | Source separation retained 1,685 of 2,417 questions. Substantial loss of longer chains stopped the comparison before ranking. |
 | [Explicit entity expansion](2026-12-29-explicit-entity-expansion.md) | Same-budget 60-case public LongMemEval comparison: no evidence gain, higher cost; research archive, not adopted. |
