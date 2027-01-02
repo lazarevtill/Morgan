@@ -1,0 +1,237 @@
+"""Budgeted Doc2Dial development screen. Run from the clean baseline checkout."""
+
+import asyncio
+import json
+import math
+import platform
+import random
+import runpy
+import sqlite3
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from functools import cache
+from hashlib import sha256
+from pathlib import Path
+from statistics import fmean
+
+import tokenizers
+from tokenizers import Tokenizer
+
+from morgan_brain import team_handbook
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+WORDPIECE_SHA256 = "a9576e4dadfe7f78f071a1c00ba6902cc83ec6ed7e9b590ee974950bd4d54393"
+HERE = Path(__file__).resolve().parent
+ARMS = (
+    "Empty",
+    "Source",
+    "SQL",
+    "SQL group",
+    "Morgan",
+    "Near",
+    "Overlap",
+    "Group",
+    "Blind",
+    "Blind group",
+)
+BUDGET = 3600
+K = 3
+
+
+def encoded(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def size(order, costs):
+    return 2 + sum(costs[i] for i in order) + max(0, len(order) - 1)
+
+
+def pack(order, costs):
+    selected = []
+    for i in order:
+        if size([*selected, i], costs) <= BUDGET:
+            selected.append(i)
+            if len(selected) == K:
+                break
+    return tuple(selected)
+
+
+def dcg(hits):
+    return sum(hit / math.log2(rank + 2) for rank, hit in enumerate(hits))
+
+
+def quality(picks, spans):
+    relevant = set().union(*spans)
+    hits = [i in relevant for i in picks]
+    complete = sum(bool(span) and span.issubset(picks) for span in spans)
+    ideal = dcg([True] * min(K, len(relevant)))
+    return {
+        "all_required": int(complete == len(spans)),
+        "span_recall": complete / len(spans),
+        "mrr": 1 / (hits.index(True) + 1) if any(hits) else 0,
+        "ndcg": dcg(hits) / ideal if ideal else 0,
+    }
+
+
+def page_costs(chunks, tokenizer):
+    payloads = [encoded(c.payload()) for c in chunks]
+    costs = list(map(len, payloads))
+    assert all(c + 2 <= BUDGET for c in costs)
+
+    @cache
+    def bill(picks):
+        body = b"[" + b",".join(payloads[i] for i in picks) + b"]"
+        assert len(body) == size(picks, costs) <= BUDGET
+        text = body.decode()
+        return {
+            "bytes": len(body),
+            "words": len(text.split()),
+            "tokens": len(tokenizer.encode(text, add_special_tokens=False).ids),
+        }
+
+    return costs, bill
+
+
+def evaluate(orders, spans, costs, bill, summary):
+    assert tuple(orders) == ARMS and spans
+    required = set().union(*spans)
+    multi = len(required) > 1
+    possible = bool(all(spans) and len(required) <= K and size(required, costs) <= BUDGET)
+    pool = orders["Morgan"]
+    together = required.union(pool[:1])
+    oracle = int(
+        possible
+        and required.issubset(pool)
+        and len(together) <= K
+        and size(together, costs) <= BUDGET
+    )
+    row = {}
+    for name, order in orders.items():
+        assert len(order) == len(set(order)) <= 20 and all(0 <= i < len(costs) for i in order)
+        picks = pack(order, costs)
+        data = quality(picks, spans)
+        row[name] = data["all_required"]
+        summary[name].update(data)
+        summary[name].update(bill(picks))
+        summary[name]["fetched_bytes"] += size(order, costs)
+        assert row[name] <= possible
+    assert row["Group"] <= oracle and row["Morgan"] <= oracle
+    return row, multi, oracle, possible
+
+
+def estimate(groups):
+    # Components are the sampling unit. Use one common draw across all arms.
+    vectors = [[g[a] / g["questions"] for a in ARMS] for _, g in sorted(groups.items())]
+    if not vectors:
+        return {}, None, []
+
+    def means(rows):
+        return dict(zip(ARMS, map(fmean, zip(*rows, strict=True)), strict=True))
+
+    def margin(row):
+        return row["Group"] - max(v for k, v in row.items() if k != "Group")
+
+    macro = means(vectors)
+    rng = random.Random(301)
+    diffs = sorted(margin(means(rng.choices(vectors, k=len(vectors)))) for _ in range(10000))
+    return macro, margin(macro), [diffs[249], diffs[9749]]
+
+
+async def study(pages, orders, tokenizer):
+    summary = {name: Counter() for name in ARMS}
+    rows = defaultdict(Counter)
+    counts = Counter()
+    trace = sha256()
+    for group, chunks, cases, stats in pages:
+        counts.update(stats)
+        costs, bill = page_costs(chunks, tokenizer)
+        queries = [query for query, _ in cases]
+        i = 0
+        async for rankings in orders(chunks, queries):
+            spans = cases[i][1]
+            row, multi, oracle, possible = evaluate(rankings, spans, costs, bill, summary)
+            counts["scored"] += 1
+            counts["infeasible"] += not possible
+            counts["multi"] += multi
+            counts["oracle"] += oracle
+            delta = row["Group"] - row["Morgan"]
+            counts[{1: "wins", -1: "losses", 0: "ties"}[delta]] += 1
+            if multi:
+                rows[group].update(row)
+                rows[group]["questions"] += 1
+                rows[group]["oracle"] += oracle
+            trace.update(encoded([group, i, rankings, row]))
+            i += 1
+        assert i == len(cases)
+    assert counts["scored"] == counts["questions"] == 1949
+    assert counts["multi"] == sum(g["questions"] for g in rows.values())
+    macro, margin, ci = estimate(rows)
+    candidate = summary["Group"]
+    base = summary["Morgan"]
+    checks = {
+        "components": len(rows) >= 25,
+        "five_points": margin is not None and margin >= 0.05,
+        "positive_lower": bool(ci and ci[0] > 0),
+        "micro": (base["all_required"] - candidate["all_required"]) * 50 <= counts["scored"],
+        "tokens": candidate["tokens"] * 10 <= 11 * base["tokens"],
+    }
+    return {
+        "counts": counts,
+        "sums": summary,
+        "multi_by_group": rows,
+        "multi_macro": macro,
+        "margin": margin,
+        "ci95": ci,
+        "oracle_multi_macro": fmean(g["oracle"] / g["questions"] for g in rows.values())
+        if rows
+        else None,
+        "checks": checks,
+        "advance": all(checks.values()),
+        "orders_and_outcomes": trace.hexdigest(),
+    }
+
+
+def check():
+    assert pack([0, 1, 2, 3], [3595, 5, 2, 1]) == (0, 2)
+    assert pack([0, 1, 2, 3], [12] * 4) == (0, 1, 2)
+    needs = [frozenset({1, 2}), frozenset({2})]
+    assert quality([0, 2], needs) == {
+        "all_required": 0,
+        "span_recall": 0.5,
+        "mrr": 0.5,
+        "ndcg": dcg([0, 1]) / dcg([1, 1]),
+    }
+    assert quality([2, 1], needs)["all_required"] == 1
+    assert quality([1], [frozenset()])["span_recall"] == 0
+    assert estimate({}) == ({}, None, [])
+
+
+def main(archive, path):
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    check()
+    assert team_handbook.__file__ == str(Path.cwd() / "morgan_brain/team_handbook.py")
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == BASE
+    assert not subprocess.check_output(["git", "status", "--porcelain"])
+    assert path.stat().st_size == 466248 and sha256(path.read_bytes()).hexdigest() == WORDPIECE_SHA256
+    tokenizer = Tokenizer.from_file(str(path))
+    tokenizer.no_padding()
+    tokenizer.no_truncation()
+    pages = runpy.run_path(str(HERE / "pages.py.txt"))["pages"]
+    orders = runpy.run_path(str(HERE / "orders.py.txt"))["orders"]
+    receipt = asyncio.run(study(pages(archive, "dev"), orders, tokenizer))
+    receipt["config"] = {
+        "base": BASE,
+        "python": platform.python_version(),
+        "sqlite": sqlite3.sqlite_version,
+        "tokenizers": tokenizers.__version__,
+        "wordpiece_sha256": WORDPIECE_SHA256,
+        "split": "dev",
+        "code": {p.name: sha256(p.read_bytes()).hexdigest() for p in HERE.glob("*.py.txt")},
+    }
+    print(json.dumps(receipt, sort_keys=True, allow_nan=False, indent=2))
+
+
+if __name__ == "__main__":
+    main(*map(Path, sys.argv[1:]))
