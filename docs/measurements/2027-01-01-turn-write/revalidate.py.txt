@@ -1,0 +1,102 @@
+"""Offline reader revocation and UTC ordering check. No socket or system clock changes."""
+import json
+import tempfile
+from copy import deepcopy
+from datetime import datetime, timedelta, UTC
+from pathlib import Path
+from unittest.mock import patch
+import structlog
+from starlette.testclient import TestClient
+from morgan_brain import team_client
+from io import BytesIO
+from urllib.error import HTTPError
+
+class Wire:
+    def __init__(self,http):
+        self.http=http
+        self.calls=[]
+    def open(self,req,*,timeout):
+        r=self.http.post(req.selector,headers=req.header_items(),content=req.data)
+        if r.status_code>=400:
+            raise HTTPError(req.full_url,r.status_code,'fixture',None,None)
+        self.calls.append((req.selector,req.data))
+        return BytesIO(r.content)
+
+def sdk(wire,secret):
+    with patch.object(team_client,'build_opener',return_value=wire):
+        return team_client.TeamMemoryClient('http://127.0.0.1',secret)
+from tests.integration.test_team_enterprise_config import (
+    _credentials, _baseline, _deny_file, _deny, _key, _write,
+)
+from tests.integration.test_team_context_revalidation import _capture, _refresh
+from morgan_brain.team_client import TeamMemoryRequestError
+from morgan_brain import team_context
+from morgan_brain.surfaces import team_memory as tm
+
+structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
+anchor=datetime(2025,2,1,tzinfo=UTC)
+class Clock(datetime):
+    value=anchor-timedelta(days=1)
+    @classmethod
+    def now(cls,tz=None):
+        assert tz is UTC
+        return cls.value
+
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    cfg, env, deny=root/'team.json',_credentials(),_deny_file(root)
+    config=_baseline(root)
+    config['agents']['writer']['grants']['platform']=['read','write']
+    _write(cfg,config)
+    _deny(deny,[])
+    app=tm.build_team_app(tm.TeamMemory.from_file(cfg,env),revocations=deny)
+    result=[]
+    with TestClient(app) as http, patch.object(tm,'datetime',Clock):
+        wire=Wire(http)
+        writer,reader,other=[sdk(wire,env[_key(k)]) for k in ('writer','reader','other')]
+        mid=_capture(writer,'source','fixture source')
+        Clock.value=anchor
+        wire.calls.clear()
+        old=team_context.preview_artifact_context(reader,'platform',mid)
+        untouched=deepcopy(old)
+        assert old['current_at_export'] and old['source']['observed_at']==anchor.isoformat()
+        assert len(wire.calls)==2
+        before=writer.evidence('platform',[mid])
+        other.remember('other','unrelated',request_id='distinct')
+        _deny(deny,['reader'])
+        assert http.portal.call(app.state.reload,cfg,env)
+        for principal,status in [(reader,401),(other,403)]:
+            try:
+                _refresh(principal,old)
+            except TeamMemoryRequestError as exc:
+                assert exc.status==status
+                result.append(status)
+            else:
+                raise AssertionError
+        for delta in (-1,0,1):
+            Clock.value=anchor+timedelta(microseconds=delta)
+            wire.calls.clear()
+            with patch.object(team_context,'preview_artifact_context',
+                              wraps=team_context.preview_artifact_context) as spy:
+                samples=[]
+                def observe(*a,**kw):
+                    out=spy._mock_wraps(*a,**kw)
+                    samples.append(out)
+                    return out
+                spy.side_effect=observe
+                try:
+                    _refresh(writer,old)
+                except ValueError as e:
+                    assert delta<0 and str(e)=='Context preview no longer matches current evidence'
+                    outcome=str(e)
+                else:
+                    assert delta>=0
+                    outcome='ok'
+            fresh,=samples
+            assert fresh['source']==dict(old['source'],observed_at=Clock.value.isoformat())
+            assert fresh['current_at_export'] and old==untouched
+            assert all(old[k]==fresh[k] for k in old if k not in {'source','preview_sha256','full_bundle_sha256'})
+            assert [json.loads(c[1]) for c in wire.calls]==[{'ids':[mid]},{'ids':[mid],'portable_namespace':True}]
+            assert writer.evidence('platform',[mid])==before
+            result.append([delta,outcome])
+    print(json.dumps(result))
