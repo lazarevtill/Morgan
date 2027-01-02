@@ -11,6 +11,8 @@ Synthetic storage checks, live-model quality and deployed-user acceptance are se
 | [November reliability recheck](2026-11-reliability-recheck.md) | Reproduced defects, regression fixes, full CI and synthetic/live-provider checks for PR #129. | No independent consumer acceptance, physical delivery or production deployment. |
 | [November dependency audit](2026-11-dependency-audit.md) | Compatible dependency/tool updates, tested graphs and scan applicability. | Residual OS/tooling findings remain; results are dated. |
 | [Codacy backlog audit](2026-12-codacy-backlog-audit.md) | Every issue open on `main` after #134, what was fixed and which findings are kept on purpose. | A local scan; an issue count is not a demonstrated vulnerability. |
+| [Re-embedding across erasure](2027-01-01-restage/README.md) | Correct results rose from 42 to 52 per panel. A [decision log](2027-01-01-restage/wave.md) covers the three experiments. | Synthetic interleavings. An erasure can require a second pass. |
+| [Two vector storage alternatives](2027-01-01-vector-copies/README.md) | Compact UTF-8 saved 15.25% on two long files but failed write timing checks. | One host. Dropping fields changed the reader contract. |
 | [Advisory inventory](2026-11-dependency-findings.json) | Sanitized advisory identifiers and package matches supporting that audit. | A scanner match is not proof of a reachable exploit. |
 
 The reliability report links public CI runs. Some detailed logs and private historical-secret
@@ -60,6 +62,7 @@ make those private artifacts available to a fresh clone.
 | [Temporal candidate filter](temporal-read-candidate-filter.md) | Bounded SQL candidate filtering with exact Python interval checks. |
 | [MCP fact recording order](2026-12-31-facts-order/README.md) | Mixed UTC offsets caused 12 of 25 held-out requests to lose expected records. Sorting by instant preserved all 25, including untouched timestamp strings. |
 | [Historical sleep critic comparison](2026-12-sleep-critic.md) | Synthetic paired reviewer had incomplete usable decisions; mandatory gate not adopted, old runtime not in main. |
+| [Complete evidence within a paper](2027-01-01-paper-evidence/README.md) | Repeating terms absent from the title and abstract lost 19 complete evidence sets against hybrid search. Morgan and standalone fusion delivered the same paragraphs on all 653 admitted QASPER questions. |
 | [Consolidation resource accounting](consolidation-basis-resource-v1.md) | Synthetic preparation timings and Python allocation measurements. |
 | [Equal-budget evaluation](equal-budget-2026-10-01.md) | Frozen reader comparison; no broad answer-quality superiority established. Raw run material was retained locally. |
 | [Context inspection](2026-10-context-inspection.md) | Deterministic source/lifecycle inspection; invalid instruments and corrections are retained. |

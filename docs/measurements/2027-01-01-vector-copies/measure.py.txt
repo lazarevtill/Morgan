@@ -1,0 +1,342 @@
+"""Measure the gate's synthetic vector writes, closed databases and verified snapshots."""
+
+import asyncio
+import hashlib
+import importlib.metadata
+import json
+import os
+import platform
+import random
+import resource
+import sqlite3
+import statistics
+import subprocess
+import sys
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from math import ceil
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter_ns
+
+import structlog
+
+import morgan_brain
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory import snapshot
+from morgan_brain.memory.embedder import FakeEmbedder, hash_vector
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.vectors import pack
+from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+SEEDS = {"dev": 31763, "confirmation": 90631}
+CELLS = {"notes": 128, "en": 512, "ru": 512}
+ORDERS = ["ACB", "BCA", "CAB", "BAC", "CBA", "ABC"]
+DIM = 1024
+NOW = datetime(2026, 11, 1, tzinfo=UTC)
+USER = "synthetic"
+LINES = {
+    "dev": (
+        (
+            "Depot {a} logged {b} incoming crates for the cold room.",
+            "After inspection {a} labels need replacement on route {b}.",
+            "The driver recorded {a} returns during stop {b}.",
+            "Bay {a} will hold the next delivery for {b} minutes.",
+        ),
+        (
+            "Склад {a} принял {b} ящиков для холодильной камеры.",
+            "После осмотра надо заменить {a} этикеток на маршруте {b}.",
+            "Водитель отметил {a} возвратов на остановке {b}.",
+            "Отсек {a} примет следующую поставку через {b} минут.",
+        ),
+    ),
+    "confirmation": (
+        (
+            "Library {a} lent {b} copies before the reading club met.",
+            "On shelf {a} we found {b} volumes to recatalogue.",
+            "The workshop needs {a} seats in reading room {b}.",
+            "Borrowers from branch {a} reserved {b} new titles.",
+        ),
+        (
+            "Библиотека {a} выдала {b} книг до собрания клуба.",
+            "На полке {a} обнаружили {b} томов для повторного учёта.",
+            "Для семинара нужно {a} мест в читальном зале {b}.",
+            "Читатели филиала {a} заказали {b} новинок.",
+        ),
+    ),
+}
+
+
+def digest(obj):
+    return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def inputs(panel, cell, count):
+    rng = random.Random(SEEDS[panel] + list(CELLS).index(cell))
+    short = cell == "notes"
+    events = []
+    queries = []
+    stride = count // 32
+    chosen = {j * stride + j % 2 for j in range(32)}
+    for i in range(count):
+        ident = f"{panel}-{cell}-{i:04d}"
+        origin = OriginKind.REMEMBER if short else OriginKind.IMPORT
+        project = "notes" if short else "archive/chatgpt"
+        lang = i % 2 if short else int(cell == "ru")
+        prefix = f"r{SEEDS[panel]}x{i:04d}"
+        lines = [prefix]
+        size = len(prefix)
+        target = rng.randint(80, 220) if short else rng.randint(1000, 6000)
+        while size < target:
+            line = rng.choice(LINES[panel][lang]).format(
+                a=rng.randrange(1000), b=rng.randrange(1000)
+            )
+            if size + 1 + len(line) > 6000:
+                break
+            lines.append(line)
+            size += 1 + len(line)
+        if not short:
+            assert 1000 <= size <= 6000
+        events.append(
+            Memory(
+                id=ident,
+                user_id=USER,
+                project=project,
+                content="\n".join(lines),
+                origin_kind=origin,
+                source=MemorySource.USER_STATED,
+                client="cli",
+                session_id=f"session-{i // 4}",
+                author_id=USER if short else "",
+                created_at=datetime(2024 if panel == "dev" else 2025, 1, 1, tzinfo=UTC)
+                + timedelta(hours=i),
+            )
+        )
+        if i in chosen:
+            queries.append(
+                MemoryQuery(
+                    user_id=USER, project=project, text=f"{prefix} {lines[1].split()[0]}", top_k=8
+                )
+            )
+    assert len(queries) == 32 and len({q.text for q in queries}) == 32
+    return events, queries
+
+
+def manifest(events, queries):
+    return {
+        "events": digest([m.model_dump(mode="json") for m in events]),
+        "queries": digest([q.model_dump(mode="json") for q in queries]),
+        "characters": sum(len(m.content) for m in events),
+        "utf8_bytes": sum(len(m.content.encode()) for m in events),
+    }
+
+
+def audit(conn, events, queries, arm):
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert conn.execute("PRAGMA page_size").fetchone()[0] == 4096
+    rows = conn.execute(
+        "SELECT m.id, m.user_id, m.project, m.payload, v.embedding FROM vec_meta m "
+        "JOIN vec_items v ON m.rowid=v.rowid ORDER BY m.id"
+    )
+    vectors = hashlib.sha256()
+    payload_bytes = 0
+    for (ident, user, project, payload, blob), event in zip(rows, events, strict=True):
+        assert (ident, user, project) == (event.id, USER, event.project)
+        expected = {"content": event.content, "user_id": USER}
+        if arm == "C":
+            assert payload == json.dumps(expected, ensure_ascii=False, separators=(",", ":"))
+        else:
+            assert payload == json.dumps(expected if arm == "A" else {})
+        payload_bytes += len(payload.encode())
+        assert blob == pack(hash_vector(event.content, DIM))
+        vectors.update(blob)
+
+    # Inspect raw top-16 vector scores separately from timed, fused gate responses.
+    scores = []
+    for q in queries:
+        rows = conn.execute(
+            "SELECT m.id, v.distance FROM vec_items v JOIN vec_meta m ON m.rowid=v.rowid "
+            "WHERE v.embedding MATCH ? AND k=16 AND v.user_id=? AND v.project=? "
+            "ORDER BY v.distance",
+            (pack(hash_vector(q.text, DIM)), USER, q.project),
+        )
+        scores.append([(ident, 1.0 - distance) for ident, distance in rows])
+        assert len(scores[-1]) == 16
+    return {
+        "payload_bytes": payload_bytes,
+        "vectors": vectors.hexdigest(),
+        "scores": digest(scores),
+    }
+
+
+async def exercise(conn, events, queries):
+    gate = MemoryGate(
+        build_memory_module(conn, embedder=FakeEmbedder(DIM), dim=DIM, clock=lambda: NOW)
+    )
+    start = perf_counter_ns()
+    for m in events:
+        assert await gate.store(m) == m.id
+    ingestion = perf_counter_ns() - start
+    times = []
+    results = []
+    for q in queries:
+        start = perf_counter_ns()
+        response = await gate.recall(q)
+        times.append(perf_counter_ns() - start)
+        assert (
+            len(response.memories) == 8 and not response.abstained and response.reason == "no_floor"
+        )
+        results.append([m.model_dump(mode="json") for m in response.memories])
+    evidence = []
+    for event in events:
+        stored = await gate.get(event.id, user_id=USER)
+        assert stored is not None and stored.content == event.content and stored.recorded_at == NOW
+        evidence.append(stored.model_dump(mode="json"))
+    return {
+        "ingest_ns": ingestion,
+        "recall_ns": times,
+        "ranked": digest(results),
+        "records": digest(evidence),
+    }
+
+
+def measure(panel, cell, arm, count):
+    events, queries = inputs(panel, cell, count)
+    result = manifest(events, queries)
+    with TemporaryDirectory() as td:
+        path = Path(td) / "corpus.db"
+        with closing(open_db(str(path))) as conn:
+            result.update(asyncio.run(exercise(conn, events, queries)))
+            result.update(audit(conn, events, queries, arm))
+            wal = path.with_name(path.name + "-wal")
+            result["wal_before"] = wal.stat().st_size
+            assert tuple(conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()) == (0, 0, 0)
+            assert wal.stat().st_size == 0
+        assert list(path.parent.iterdir()) == [path]
+        result["closed"] = path.stat().st_size
+        copy = snapshot.take(
+            str(path), into=path.parent / "copies", reason="measure", clock=lambda: NOW
+        )
+        assert copy.counts == {"memories": len(events), "facts": 0}, copy.counts
+        result["snapshot"] = copy.bytes
+        assert copy.bytes + result["closed"] < 100 * 1024**2
+    return result
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def run(panel, arm, boundary=None):
+    assert Path(morgan_brain.__file__).resolve().parent == Path.cwd() / "morgan_brain"
+    assert arm in ("A", "B", "C") and not git("status", "--porcelain")
+    head = git("rev-parse", "HEAD")
+    assert arm != "A" or head == BASE
+    assert os.environ["PYTHONHASHSEED"] == "0"
+    (cpu,) = os.sched_getaffinity(0)
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
+    result = {
+        "panel": panel,
+        "arm": arm,
+        "head": head,
+        "cpu": cpu,
+        "driver": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "python": platform.python_version(),
+        "sqlite": sqlite3.sqlite_version,
+        "sqlite_vec": importlib.metadata.version("sqlite-vec"),
+        "pydantic": importlib.metadata.version("pydantic"),
+    }
+    if boundary is None:
+        result["cells"] = {cell: measure(panel, cell, arm, n) for cell, n in CELLS.items()}
+    else:
+        assert boundary in ("1023", "1025")
+        ru = measure(panel, "ru", arm, int(boundary))
+        for k in ("ingest_ns", "recall_ns"):
+            del ru[k]
+        result["cells"] = {boundary: ru}
+    result["rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    assert result["rss_kib"] < 512 * 1024
+    return result
+
+
+def quantile(values, percent):
+    return sorted(values)[ceil(len(values) * percent / 100) - 1]
+
+
+def comparison(base, candidate, threshold):
+    delta = [y - x for x, y in zip(base, candidate, strict=True)]
+    ratio = [d / x for d, x in zip(delta, base, strict=True)]
+    return {
+        "delta_ns": [min(delta), statistics.median(delta), max(delta)],
+        "median_ratio_change": statistics.median(ratio),
+        "veto": statistics.median(delta) > threshold and statistics.median(ratio) > 0.05,
+    }
+
+
+def score(panel, path, b, c):
+    heads = {"A": BASE, "B": b, "C": c}
+    assert len(set(heads.values())) == 3 and all(len(h) == 40 for h in heads.values())
+    lines = [json.loads(line) for line in Path(path).read_text().splitlines()]
+    order = "".join(line["arm"] for line in lines)
+    assert order in ("".join(ORDERS), "".join(ORDERS)[::-1])
+    assert len(lines) == 18 and len({line["cpu"] for line in lines}) == 1
+    assert all(line["panel"] == panel and line["head"] == heads[line["arm"]] for line in lines)
+    for key in ("driver", "python", "sqlite", "sqlite_vec", "pydantic"):
+        assert len({line[key] for line in lines}) == 1
+    assert lines[0]["driver"] == hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    report = {"peak_kib": max(line["rss_kib"] for line in lines)}
+    assert report["peak_kib"] < 512 * 1024
+    ok = {"B": True, "C": True}
+    sizes = {}
+    for cell, n in CELLS.items():
+        runs = {arm: [line["cells"][cell] for line in lines if line["arm"] == arm] for arm in heads}
+        first = {arm: rows[0] for arm, rows in runs.items()}
+        expected = manifest(*inputs(panel, cell, n))
+        for arm, rows in runs.items():
+            for r in rows:
+                assert all(r[key] == value for key, value in expected.items())
+                assert all(
+                    r[key] == first["A"][key] for key in ("vectors", "scores", "records", "ranked")
+                )
+                assert all(
+                    r[key] == first[arm][key] for key in ("closed", "snapshot", "payload_bytes")
+                )
+                assert len(r["recall_ns"]) == 32 and min(r["recall_ns"]) > 0 and r["ingest_ns"] > 0
+        sizes[cell] = first
+        writes = {arm: [r["ingest_ns"] / n for r in rows] for arm, rows in runs.items()}
+        p95 = {arm: [quantile(r["recall_ns"], 95) for r in rows] for arm, rows in runs.items()}
+        report[cell] = {}
+        for arm, rows in runs.items():
+            pooled = [t for r in rows for t in r["recall_ns"]]
+            summary = {
+                "write_ns": comparison(writes["A"], writes[arm], 50000),
+                "p95": comparison(p95["A"], p95[arm], 100000),
+                "queries_ns": [quantile(pooled, q) for q in (50, 95, 99)],
+                "writes_per_second": 1e9 / statistics.median(writes[arm]),
+            }
+            report[cell][arm] = summary
+            if arm != "A":
+                ok[arm] &= not (summary["write_ns"]["veto"] or summary["p95"]["veto"])
+                ok[arm] &= all(first[arm][key] <= first["A"][key] for key in ("closed", "snapshot"))
+    for key in ("closed", "snapshot"):
+        totals = {arm: sum(sizes[c][arm][key] for c in ("en", "ru")) for arm in heads}
+        ru = sizes["ru"]
+        ok["B"] &= 10 * totals["B"] <= min(8 * totals["A"], 9 * totals["C"])
+        ok["C"] &= 10 * totals["C"] <= 9 * totals["A"] and 5 * ru["C"][key] <= 4 * ru["A"][key]
+        report[key] = totals
+    report["size_and_timing_pass"] = ok
+    return report
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Enable assertions")
+    if sys.argv[1:] == ["--manifest"]:
+        report = {p: {c: manifest(*inputs(p, c, CELLS[c])) for c in CELLS} for p in SEEDS}
+    elif sys.argv[1] == "score":
+        report = score(*sys.argv[2:])
+    else:
+        report = run(*sys.argv[1:])
+    print(json.dumps(report, sort_keys=True, separators=(",", ":")))
