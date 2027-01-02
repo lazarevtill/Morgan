@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 _ID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]
 _TEXT = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 PREFIX = "morgan-artifact-v1\n"
+_MAX_REPEATED_ROOT_BYTES = 3072
+_MAX_REPEATED_RECORD_BYTES = 3840
 
 
 class Handoff(BaseModel):
@@ -132,9 +134,16 @@ class _Lineage(NamedTuple):
     invalid: list[str]
 
 
-def _lineage(client: TeamMemoryClient, space: str, root_id: str, root: TeamArtifact) -> _Lineage:
-    # Discover at most 32 IDs from immutable envelopes. A final single evidence
-    # request below obtains their current revision states together.
+def _lineage(
+    client: TeamMemoryClient,
+    space: str,
+    root_id: str,
+    root: TeamArtifact,
+    *,
+    direct: dict[str, dict[str, object]] | None = None,
+) -> _Lineage:
+    # Discover at most 32 IDs from immutable envelopes. Only the first frontier
+    # can already be present in the portable read of the root and direct sources.
     ordered = [root_id]
     edges = {root_id: root.source_ids}
     pending = list(root.source_ids)
@@ -148,8 +157,11 @@ def _lineage(client: TeamMemoryClient, space: str, root_id: str, root: TeamArtif
             truncated = True
         if not batch:
             break
+        if len(ordered) == 1 and direct is not None:
+            records = direct
+        else:
+            records = _records(client.evidence(space, batch))
         ordered.extend(batch)
-        records = _records(client.evidence(space, batch))
         for identity in batch:
             text = records.get(identity, {}).get("text")
             if isinstance(text, str) and text.startswith(PREFIX):
@@ -226,6 +238,40 @@ def _observation_digest(observation: dict[str, object]) -> str:
     return sha256(_observation_bytes(observation)).hexdigest()
 
 
+def _portable_lineage(
+    client: TeamMemoryClient,
+    space: str,
+    memory_id: str,
+    artifact: TeamArtifact,
+    note: dict[str, object],
+) -> tuple[_Lineage, dict[str, object]]:
+    # Include a short root in direct discovery so a closed graph needs only that
+    # portable snapshot. Estimate the extra record including JSON escaping and
+    # revision metadata, leaving 256 bytes for portable response fields.
+    initial = None
+    text = note["text"]
+    if (
+        artifact.source_ids
+        and isinstance(text, str)
+        and len(text.encode("utf-8")) <= _MAX_REPEATED_ROOT_BYTES
+        and len(_observation_bytes(note)) <= _MAX_REPEATED_RECORD_BYTES
+    ):
+        direct_ids = list(dict.fromkeys([memory_id, *artifact.source_ids]))
+        initial = client.evidence(space, direct_ids, portable_namespace=True)
+        direct = _records(initial)
+        if direct.get(memory_id, {}).get("text") != text:
+            raise ValueError("Artifact is no longer available.")
+        lineage = _lineage(client, space, memory_id, artifact, direct=direct)
+        if lineage.identities == direct_ids:
+            return lineage, initial
+    else:
+        lineage = _lineage(client, space, memory_id, artifact)
+    evidence = client.evidence(space, lineage.identities, portable_namespace=True)
+    if initial is not None and evidence.get("namespace") != initial.get("namespace"):
+        raise ValueError("Portable source namespace changed")
+    return lineage, evidence
+
+
 def _resolve(
     client: TeamMemoryClient, space: str, memory_id: str, *, portable: bool = False
 ) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
@@ -234,12 +280,11 @@ def _resolve(
     if note is None or not isinstance(text := note.get("text"), str):
         raise ValueError("Artifact not available in this space.")
     artifact = TeamArtifact.decode(text)
-    lineage = _lineage(client, space, memory_id, artifact)
-    evidence = (
-        client.evidence(space, lineage.identities, portable_namespace=True)
-        if portable
-        else client.evidence(space, lineage.identities)
-    )
+    if portable:
+        lineage, evidence = _portable_lineage(client, space, memory_id, artifact, note)
+    else:
+        lineage = _lineage(client, space, memory_id, artifact)
+        evidence = client.evidence(space, lineage.identities)
     rows = _records(evidence)
     current = rows.get(memory_id)
     if current is None or current.get("text") != text:

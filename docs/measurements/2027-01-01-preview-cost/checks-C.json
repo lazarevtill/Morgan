@@ -1,0 +1,90 @@
+[
+  {
+    "head": "c1c0bf635b514211e4e38fe99eb3073dc8f95a26",
+    "package": "0fd6c3926886ec3527a4c706abc611724d12e0e3",
+    "tests": "93c23a45fd57f037953aa76c1c4fd1efbffa7071",
+    "read_plan": "B",
+    "guard": {
+      "driver_sha256": "a2bdf5f2ce52854a10202aecc6b0c84c2f492f77d6ca22071790ccc6f1a415f2",
+      "result_sha256": "1f0cb2d19742795cad578d4e8d7a40dc3f0adf6a2f53ede82cf897506c5afe16",
+      "result": {
+        "arm": "B",
+        "cases": 95,
+        "compact": 4,
+        "denied": 16,
+        "digest": "217ff4b6b602947567f2662cfeb80e716239fbaa21f17b4be8b043372fab1b7d",
+        "double_verified": 19,
+        "ok": 23,
+        "portable": 105,
+        "reads": 239,
+        "refused": 56
+      }
+    },
+    "loopback": {
+      "driver_sha256": "2f332cb10d85f1c1952f3d0d34e0cff3c8a7ac760b030c154bedc68549a6e4be",
+      "result_sha256": "10bfde5c7ff2a26a6cf6159f910b14cbd8d0b7f6bd55e9537cfd90bae8faf5a4",
+      "result": {
+        "arm": "B",
+        "widths": [
+          [
+            1,
+            5
+          ],
+          [
+            1,
+            3,
+            29,
+            32
+          ]
+        ],
+        "forbidden": 2,
+        "historical": 2,
+        "stale_refused": 2
+      }
+    }
+  },
+  {
+    "head": "cdfc4a73f4a7f1d213d389f94a960692a60ce61f",
+    "package": "0fd6c3926886ec3527a4c706abc611724d12e0e3",
+    "tests": "93c23a45fd57f037953aa76c1c4fd1efbffa7071",
+    "read_plan": "B",
+    "guard": {
+      "driver_sha256": "a2bdf5f2ce52854a10202aecc6b0c84c2f492f77d6ca22071790ccc6f1a415f2",
+      "result_sha256": "1f0cb2d19742795cad578d4e8d7a40dc3f0adf6a2f53ede82cf897506c5afe16",
+      "result": {
+        "arm": "B",
+        "cases": 95,
+        "compact": 4,
+        "denied": 16,
+        "digest": "217ff4b6b602947567f2662cfeb80e716239fbaa21f17b4be8b043372fab1b7d",
+        "double_verified": 19,
+        "ok": 23,
+        "portable": 105,
+        "reads": 239,
+        "refused": 56
+      }
+    },
+    "loopback": {
+      "driver_sha256": "2f332cb10d85f1c1952f3d0d34e0cff3c8a7ac760b030c154bedc68549a6e4be",
+      "result_sha256": "10bfde5c7ff2a26a6cf6159f910b14cbd8d0b7f6bd55e9537cfd90bae8faf5a4",
+      "result": {
+        "arm": "B",
+        "widths": [
+          [
+            1,
+            5
+          ],
+          [
+            1,
+            3,
+            29,
+            32
+          ]
+        ],
+        "forbidden": 2,
+        "historical": 2,
+        "stale_refused": 2
+      }
+    }
+  }
+]
