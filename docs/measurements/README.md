@@ -40,6 +40,7 @@ make those private artifacts available to a fresh clone.
 | [ReLay-inspired HotpotQA evidence](2026-12-30-relay-hotpot-retrieval.md) | Actual Morgan keyword/hybrid vs two fixed local retrieval baselines on 253 held-out queries; no ReLay reader or default change. |
 | [MuSiQue title-link preflight](2026-12-31-title-links/README.md) | Source separation retained 1,685 of 2,417 questions. Substantial loss of longer chains stopped the comparison before ranking. |
 | [Explicit entity expansion](2026-12-29-explicit-entity-expansion.md) | Same-budget 60-case public LongMemEval comparison: no evidence gain, higher cost; research archive, not adopted. |
+| [QASC evidence capacity](2026-12-31-qasc-pairs/README.md) | The full labelled union falls 521 statements and seven independent groups short of the planned two-panel minimum. No ranking ran. |
 | [FTS5 query quality](2026-12-25-fts-query-quality.md) | 3,904 public queries; long-query and fixed-vector fusion ablations; retain the default compiler. |
 | [Accented keyword queries](2026-12-31-accented-queries/README.md) | Decomposed Spanish and Turkish exact names improved from 452 to 534 first hits in 534 searches. Direct SQLite tied. All 539 word-boundary checks passed. |
 | [Keyword evidence on SciFact](2026-12-scifact-keyword-retrieval.md) | 158 scientific claims against 4,401 abstracts; keyword recall equals plain SQLite FTS5. |
