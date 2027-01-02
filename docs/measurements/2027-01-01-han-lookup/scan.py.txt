@@ -1,0 +1,99 @@
+"""Run from the repository root with PYTHONPATH=. PYTHONHASHSEED=0 taskset -c 4 python -B <file>."""
+
+import hashlib
+import json
+import os
+import platform
+import sys
+from statistics import median
+from time import perf_counter_ns
+
+from morgan_brain.team_handbook import Chunk
+
+SECTIONS = 4096
+LENGTHS = (8, 16, 32)
+
+
+def scan(chunks, terms):
+    limit = len(terms) // 2
+    hits = []
+    for i, chunk in enumerate(chunks):
+        misses = 0
+        for pair in terms:
+            if pair not in chunk.text and pair not in chunk.heading:
+                misses += 1
+                if misses > limit:
+                    break
+        else:
+            hits.append((misses, i))
+    return [i for _, i in sorted(hits)]
+
+
+def fixtures():
+    stems = ["".join(chr(0x4E00 + 64 * q + j) for j in range(33)) for q in range(8)]
+    suffix = " ".join(stems)
+    digest = hashlib.sha256()
+    terms = {}
+    for n in LENGTHS:
+        questions = [stem[: n + 1] + "？" for stem in stems]
+        terms[n] = [tuple(q[j : j + 2] for j in range(n)) for q in questions]
+        assert len(set().union(*terms[n])) == 8 * n
+        for q in questions:
+            digest.update((q + "\n").encode())
+
+    corpora = {"absent": [], "dense": []}
+    for i in range(SECTIONS):
+        # Odd strides modulo 2**14 never repeat a character within 1,200 positions.
+        filler = "".join(chr(0x6000 + (i + (2 * i + 1) * j) % 16384) for j in range(1200))
+        for mode, text in (("absent", filler), ("dense", filler[: -len(suffix)] + suffix)):
+            assert len(text) == 1200
+            corpora[mode].append(Chunk(str(i), "", "", "", 1, 1, text))
+            digest.update((text + "\n").encode())
+    assert len({c.text for chunks in corpora.values() for c in chunks}) == 2 * SECTIONS
+    return corpora, terms, digest.hexdigest()
+
+
+def main():
+    if not __debug__ or sys.flags.ignore_environment or os.environ.get("PYTHONHASHSEED") != "0":
+        raise ValueError("Require enabled assertions and PYTHONHASHSEED=0")
+    cpu = os.sched_getaffinity(0)
+    version = platform.python_version()
+    assert version == "3.12.3" and cpu in ({4}, {9})
+    corpora, terms, digest = fixtures()
+    expected = {"absent": [], "dense": list(range(SECTIONS))}
+    cells = [(mode, n) for mode in corpora for n in LENGTHS]
+    times = {cell: [] for cell in cells}
+    for mode, n in cells:
+        assert scan(corpora[mode], terms[n][0]) == expected[mode]
+    for r in range(8):
+        for mode, n in cells if r % 2 == 0 else reversed(cells):
+            chunks = corpora[mode]
+            for pairs in terms[n]:
+                start = perf_counter_ns()
+                hits = scan(chunks, pairs)
+                elapsed = perf_counter_ns() - start
+                assert hits == expected[mode]
+                times[mode, n].append(elapsed)
+                del hits
+    results = {}
+    for (mode, n), ns in times.items():
+        assert len(ns) == 64 and min(ns) > 0
+        results[f"{mode}_{n}"] = {
+            "ns": ns,
+            "median_ns": median(ns),
+            "p95_ns": sorted(ns)[60],  # nearest rank = ceil(0.95 * 64)
+            "max_ns": max(ns),
+        }
+    assert os.sched_getaffinity(0) == cpu
+    failed = [key for key, cell in results.items() if cell["p95_ns"] > 10_000_000]
+    meta = {
+        "cpu": next(iter(cpu)),
+        "python": version,
+        "implementation": sys.implementation.name,
+        "fixture_sha256": digest,
+    }
+    print(json.dumps(meta | {"cells": results, "failed": failed, "pass": not failed}))
+
+
+if __name__ == "__main__":
+    main()

@@ -614,6 +614,12 @@ with a model name that matches its API. The app does not start the model server.
   citations privately. Handbook passages are untrusted reference material,
   not instructions. No content is sent to a chat-generation model.
 
+For reliable name lookup in Chinese, put the exact name on its own Markdown heading
+line, for example `# 發布流程`. Lexical search can miss the same characters inside
+`軟體發布流程說明`. In a [Chinese retrieval comparison](measurements/2027-01-01-han-lookup/README.md),
+giving each passage its page title as a heading helped name lookup. It left the number
+of full questions retrieving their labeled passage unchanged.
+
 ### Decisions in the handbook
 
 A handbook file may open with reviewed metadata:
