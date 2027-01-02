@@ -254,6 +254,8 @@ async def cmd_recall(args: argparse.Namespace, settings: Settings, project: str)
     include_personal = getattr(args, "include_personal", False)
     if include_personal and args.all_projects:
         raise ValueError("include_personal adds one project; all_projects already covers it")
+    if args.top_k < 0:
+        raise ValueError("--top-k must be 0 or greater")
     ctx = build_memory_context(settings)
     try:
         outcome = await ctx.gate.recall(
