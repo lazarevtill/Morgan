@@ -1,0 +1,99 @@
+{
+  "confirmation": {
+    "count": 991,
+    "distinct": 9730,
+    "duplicates": 180,
+    "full": 31,
+    "largest": 160,
+    "projects": 64,
+    "selected": "aed58444e0b57505db563e605c10a6d5ce7d6b36695ffad4a15385c4b1be43fa",
+    "smallest": 134
+  },
+  "conflict_keys": {
+    "B": 10734,
+    "T": 10735
+  },
+  "dev": {
+    "count": 501,
+    "distinct": 4879,
+    "duplicates": 131,
+    "full": 21,
+    "largest": 160,
+    "projects": 32,
+    "selected": "cfbd96218d1a070b5f3c2b27e3d266bbc02e808494a33223d021e904723a8eb6",
+    "smallest": 127
+  },
+  "disjoint_key_counts": [
+    1492,
+    14596,
+    14602
+  ],
+  "eligible": 12227,
+  "exhaustion_round_project": [
+    15,
+    61
+  ],
+  "files": 6,
+  "first_seen_source_inventory": "9a564ea15b5fc474437c011fa5b4e6b14ac445f1d44a45c0d8027ec48bafeaab",
+  "ordered_membership": "d3506fe7325c90a70c9b26574157403ea9a0268aacf8eb1bfa8b06b1c2d3ba02",
+  "overlaps": {},
+  "pass": false,
+  "protected": {
+    "component": 2575,
+    "dial": 3772,
+    "hot": 256,
+    "musique": 2410,
+    "quac": 6425,
+    "squad": 11857
+  },
+  "reasons": {
+    "bridge_comparison": {
+      "inadmissible-context": 112,
+      "inadmissible-question": 2
+    },
+    "comparison": {
+      "inadmissible-context": 89,
+      "inadmissible-question": 5
+    },
+    "compositional": {
+      "inadmissible-context": 133,
+      "inadmissible-question": 1
+    },
+    "inference": {
+      "inadmissible-context": 15
+    }
+  },
+  "rows": {
+    "bridge_comparison": {
+      "confirmation": 151,
+      "conflict": 2414,
+      "dev": 74,
+      "screened": 112
+    },
+    "comparison": {
+      "confirmation": 508,
+      "conflict": 2192,
+      "dev": 251,
+      "screened": 89
+    },
+    "compositional": {
+      "confirmation": 236,
+      "conflict": 4740,
+      "dev": 127,
+      "screened": 133
+    },
+    "inference": {
+      "confirmation": 96,
+      "conflict": 1389,
+      "dev": 49,
+      "screened": 15
+    }
+  },
+  "script": "96d0704e7b5f37b1d3d1305e71240e134330039eb489cfb92aa3675f04498dc7",
+  "types_total": {
+    "bridge_comparison": 2751,
+    "comparison": 3040,
+    "compositional": 5236,
+    "inference": 1549
+  }
+}

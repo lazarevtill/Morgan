@@ -1,0 +1,173 @@
+{
+  "arm": "B",
+  "boundary_repeat": {
+    "completed": true,
+    "denials": [
+      403,
+      401,
+      401,
+      401,
+      401
+    ],
+    "evidence_calls": 22,
+    "extra_boundary_active": [
+      [
+        0,
+        3
+      ],
+      [
+        0,
+        3
+      ]
+    ],
+    "failure_line": null,
+    "injected_read": null,
+    "observations": [
+      {
+        "active": 3,
+        "changed": []
+      },
+      {
+        "active": 3,
+        "changed": []
+      },
+      {
+        "active": 3,
+        "changed": []
+      },
+      {
+        "active": 3,
+        "changed": []
+      },
+      {
+        "active": 3,
+        "changed": []
+      }
+    ],
+    "portable_successes": 4,
+    "server_starts": 2,
+    "writes": 3
+  },
+  "cases": [
+    {
+      "completed": true,
+      "denials": [
+        403,
+        401,
+        401,
+        401,
+        401
+      ],
+      "evidence_calls": 22,
+      "extra_boundary_active": [],
+      "failure_line": null,
+      "injected_read": null,
+      "observations": [
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        }
+      ],
+      "portable_successes": 4,
+      "server_starts": 2,
+      "writes": 3
+    },
+    {
+      "completed": true,
+      "denials": [
+        403,
+        401,
+        401,
+        401,
+        401
+      ],
+      "evidence_calls": 22,
+      "extra_boundary_active": [],
+      "failure_line": null,
+      "injected_read": 2,
+      "observations": [
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        }
+      ],
+      "portable_successes": 4,
+      "server_starts": 2,
+      "writes": 3
+    },
+    {
+      "completed": true,
+      "denials": [
+        403,
+        401,
+        401,
+        401,
+        401
+      ],
+      "evidence_calls": 22,
+      "extra_boundary_active": [],
+      "failure_line": null,
+      "injected_read": 5,
+      "observations": [
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        },
+        {
+          "active": 3,
+          "changed": []
+        }
+      ],
+      "portable_successes": 4,
+      "server_starts": 2,
+      "writes": 3
+    }
+  ],
+  "head": "a4458c6fe735823587729e94550f3174822932cf",
+  "panel": "dev",
+  "schedules_sha256_lf": "620a44eb3bae56b2c4c3e3512936ded2c37f46a33a810adf9feb3b052ce6ef4d"
+}

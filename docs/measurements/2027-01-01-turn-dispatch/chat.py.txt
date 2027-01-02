@@ -1,0 +1,420 @@
+"""Exercise public chat APIs across controlled maintenance. No network or live models."""
+
+import asyncio
+import json
+import random
+import sys
+from collections import Counter
+from contextlib import closing
+from dataclasses import asdict, replace
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from structlog.testing import capture_logs
+
+import morgan_brain
+from morgan_brain.app.chat import Chat, TurnRequest
+from morgan_brain.app.strict_context import StrictContextConfig, StrictContextError
+from morgan_brain.composition import build_memory_module
+from morgan_brain.memory import snapshot
+from morgan_brain.memory.embedder import FakeEmbedder
+from morgan_brain.memory.gate import MemoryGate
+from morgan_brain.memory.store.db import open_db
+from morgan_brain.memory.store.erasure import StoreInterruptedByForget
+from morgan_brain.memory.store.history import SessionHistoryStore, session_key
+from morgan_brain.models import Memory, MemorySource, Message, OriginKind, Role
+from morgan_brain.providers.wire import ChatResult
+from tests.unit.app.test_strict_context import NOW, FakeExactBackend
+
+SEED = {"dev": 1729, "confirmation": 7919}
+SCOPES = ("selected", "sibling", "other", "empty")
+TRIM = {"trim", "recount", "malformed", "exhausted"}
+CONFIG = StrictContextConfig(
+    total_tokens=10000, output_tokens=32, safety_tokens=7, max_counter_calls=3
+)
+
+
+def digest(value):
+    return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def plans(panel):
+    rng = random.Random(SEED[panel])
+    word, question = ("Tea", "Tea?") if panel == "dev" else ("Кофе", "Какой кофе?")
+    labels = list(SCOPES[:3])
+    rng.shuffle(labels)
+    items = [
+        (mode, stage, scope)
+        for mode in ("default", "strict")
+        for stage in (("query",) if mode == "default" else ("query", "base", "packed", "recount"))
+        for scope in SCOPES
+    ]
+    items += [("strict", s, "selected") for s in ("trim", "malformed", "exhausted")]
+    items += [
+        (mode, s, "selected")
+        for mode in ("default", "strict")
+        for s in ("answer", "first", "second", "stable")
+    ]
+    assert len(set(items)) == len(items) == 31
+    rng.shuffle(items)
+    return {
+        "seed": SEED[panel],
+        "label": str(rng.randrange(10**7)),
+        "word": word,
+        "question": question,
+        "order": labels,
+        "items": items,
+    }
+
+
+def manifest():
+    return {
+        "driver_lf": sha256(Path(__file__).read_text(encoding="utf-8").encode()).hexdigest(),
+        "panels": {panel: digest(plans(panel)) for panel in SEED},
+        "config": asdict(CONFIG),
+        "clock": NOW.isoformat(),
+        "model": "fake",
+        "dimensions": 4,
+        "template": "fake-whole-template-v1",
+        "repeats": 3,
+    }
+
+
+def stack(conn, embedder):
+    gate = MemoryGate(build_memory_module(conn, embedder=embedder, dim=4, clock=lambda: NOW))
+    history = SessionHistoryStore(conn, clock=lambda: NOW)
+    return gate, history
+
+
+def state(conn, omitted=None):
+    # Read only the synthetic test DB, keeping the full rows in the process.
+    return tuple(
+        [tuple(row) for row in conn.execute(sql) if (row["user_id"], row["project"]) != omitted]
+        for sql in (
+            "SELECT * FROM memories ORDER BY rowid",
+            "SELECT * FROM session_history ORDER BY id",
+        )
+    )
+
+
+async def seed(gate, history, order, actors, word, source, key):
+    for name in order:
+        uid, space = actors[name]
+        marker = "selected-history" if name == "selected" else "outside-" + name
+        values = [
+            (
+                source if name == "selected" else name,
+                f"{word} {marker}",
+                MemorySource.USER_STATED,
+                Role.USER,
+            ),
+            ("response-" + name, marker, MemorySource.AGENT_INFERRED, Role.ASSISTANT),
+        ]
+        events = [
+            Memory(
+                id=identity,
+                user_id=uid,
+                project=space,
+                content=text,
+                source=kind,
+                author_id=uid if role == Role.USER else "model:fake",
+                origin_kind=OriginKind.ASK,
+                created_at=NOW,
+            )
+            for identity, text, kind, role in values
+        ]
+        rows = [
+            (key, space, Message(user_id=uid, project=space, role=role, content=text))
+            for _, text, _, role in values
+        ]
+        await gate.store_turn(
+            events,
+            history=history,
+            history_entries=rows,
+            expected_generation=gate.capture_erasure_generation(),
+        )
+
+
+def saved(conn, user, reply, prior):
+    current = state(conn)
+    for old, new in zip(prior, current, strict=True):
+        assert new[:-2] == old
+    query = (
+        "SELECT user_id,project,origin_kind,source,author_id,content FROM memories ORDER BY rowid"
+    )
+    owner, project = user.user_id, user.project
+    assert [tuple(r) for r in conn.execute(query)][-2:] == [
+        (owner, project, "ask", "user_stated", owner, user.text),
+        (owner, project, "ask", "agent_inferred", "model:fake", reply),
+    ]
+    hkey = session_key(owner, user.session_id)
+    query = "SELECT session_id,user_id,project,role,content FROM session_history ORDER BY id"
+    assert [tuple(r) for r in conn.execute(query)][-2:] == [
+        (hkey, owner, project, "user", user.text),
+        (hkey, owner, project, "assistant", reply),
+    ]
+
+
+async def ask(chat, user, strict, panel, answer, identity):
+    if panel == "dev" and strict:
+        result = await chat.ask_evidence(user)
+        assert result.evidence_ids == [identity] and not result.abstained
+        reply = result.answer
+    elif panel == "confirmation" and not strict:
+        result = await chat.ask_with_provenance(user)
+        assert result.model_used == "fake" and result.response_author_id == "model:fake"
+        reply = result.answer
+    else:
+        reply = await chat.ask(**asdict(user), strict_context=strict)
+    assert reply == answer
+    return "ok"
+
+
+async def case(folder, panel, spec, plan, arm):
+    mode, stage, scope = plan
+    strict = mode == "strict"
+    tag, question, word = spec["label"], spec["question"], spec["word"]
+    owner, project = f"test{tag}:x", f"topic{tag}"
+    source = f"source-{tag}"
+    user = TurnRequest(
+        user_id=owner,
+        project=project,
+        session_id="s",
+        text=question,
+        source=MemorySource.USER_STATED,
+        author_id=owner,
+    )
+    actors = {
+        "selected": (owner, project),
+        "sibling": (owner, "second"),
+        "other": (f"test{tag}", project),
+        "empty": (owner, "void"),
+    }
+    key = session_key(owner, "s")
+    assert key == session_key(actors["other"][0], "x:s")
+    path = str(folder / "turn.db")
+    calls = Counter()
+    observed = []
+    cut = {
+        "base": "count1",
+        "packed": "count2",
+        "trim": "count2",
+        "recount": "count3",
+        "malformed": "count3",
+        "exhausted": "count3",
+    }.get(stage, stage)
+    interrupt = stage != "stable"
+    missing = strict and stage in ("query", "base") and scope == "selected"
+    late = stage in ("answer", "first", "second")
+    expected = (
+        "ok"
+        if not interrupt
+        else "evidence_incomplete"
+        if missing
+        else "token_counter_unavailable"
+        if stage == "malformed"
+        else "input_budget_exceeded"
+        if stage == "exhausted"
+        else "interrupted"
+    )
+    target = expected == "interrupted" and not late
+    after = None
+    with closing(open_db(path)) as conn, closing(open_db(path)) as other:
+        controller, journal = stack(other, FakeEmbedder(dim=4))
+        await seed(controller, journal, spec["order"], actors, word, source, key)
+        before = state(conn)
+        assert [len(x) for x in before] == [6, 6]
+        generation = controller.capture_erasure_generation()
+        reader_changes = conn.total_changes
+
+        async def step(name):
+            nonlocal after
+            assert not conn.in_transaction and not other.in_transaction
+            if name == cut and after is None:
+                assert name != "stable"
+                token = controller.data_version()
+                snap = snapshot.take(
+                    path, into=folder / "before", reason="forget", clock=lambda: NOW
+                )
+                assert snap.bytes > 0
+                uid, space = actors[scope]
+                expected_state = state(other, (uid, space))
+                await controller.forget(user_id=uid, project=space, unchanged_since=token)
+                after = state(other)
+                assert after == expected_state
+
+        def record(point, messages):
+            prompt = [m.to_openai() for m in messages]
+            body = json.dumps(prompt, ensure_ascii=False)
+            assert "outside-" not in body and prompt[-1]["content"] == question
+            observed.append([point, digest(prompt), "selected-history" in body])
+
+        class Embed(FakeEmbedder):
+            async def embed(self, text):
+                vector = await super().embed(text)
+                name = "store" if calls["answers"] else "query"
+                calls[name] += 1
+                await step(name if name == "query" else ("first" if calls[name] == 1 else "second"))
+                return vector
+
+        class Backend(FakeExactBackend):
+            async def count_request(self, messages, *, request):
+                count = await super().count_request(messages, request=request)
+                calls["count"] += 1
+                name = f"count{calls['count']}"
+                record(name, messages)
+                await step(name)
+                if name == "count3" and stage == "malformed":
+                    return replace(count, exact=False)
+                if (name == "count2" and stage in TRIM) or (
+                    name == "count3" and stage == "exhausted"
+                ):
+                    return replace(count, input_tokens=CONFIG.total_tokens)
+                return count
+
+            async def agenerate(self, messages, *, model):
+                assert not strict and model == "fake"
+                await self.dispatch(messages)
+                return ChatResult(text=word, model=model)
+
+            async def generate_counted(self, messages, *, request, count):
+                assert strict
+                await self.dispatch(messages)
+                return await super().generate_counted(messages, request=request, count=count)
+
+            async def dispatch(self, messages):
+                calls["answers"] += 1
+                record("answer", messages)
+                await step("answer")
+
+        gate, history = stack(conn, Embed(dim=4))
+        client = Backend(answer={"answer": word, "evidence_ids": [source], "abstained": False})
+        chat = Chat(
+            gate=gate,
+            history=history,
+            client=client,
+            model="fake",
+            clock=lambda: NOW,
+            strict_backend=client,
+            strict_config=CONFIG,
+        )
+        try:
+            outcome = await ask(chat, user, strict, panel, word, source)
+        except StrictContextError as exc:
+            assert strict and not exc.evidence_ids
+            if exc.reason == "store_interrupted_by_forget":
+                assert panel == "dev"
+                outcome = "interrupted"
+            else:
+                outcome = exc.reason
+        except StoreInterruptedByForget as exc:
+            assert not (strict and panel == "dev") and "retry explicitly" in str(exc)
+            outcome = "interrupted"
+
+        assert outcome == expected, (plan, outcome, expected)
+        assert not conn.in_transaction and not other.in_transaction
+        assert (after is not None) == interrupt
+        assert gate.capture_erasure_generation() == generation + int(interrupt)
+        assert calls["query"] == 1 + (stage == "query")
+        assert calls["count"] == (0 if not strict else 1 if missing else 3 if stage in TRIM else 2)
+        assert calls["answers"] == int(late or not interrupt or (target and arm == "A")), (
+            plan,
+            calls,
+        )
+        assert calls["store"] == {"first": 1, "second": 2, "stable": 2}.get(stage, 0)
+        if interrupt:
+            assert state(conn) == after and conn.total_changes == reader_changes
+        else:
+            saved(conn, user, word, before)
+        finished = state(conn)
+
+    with closing(open_db(path)) as reopened:
+        fresh_gate, history = stack(reopened, FakeEmbedder(dim=4))
+        assert state(reopened) == finished
+        identity = source
+        if interrupt and scope == "selected":
+            assert await fresh_gate.get(source, user_id=owner) is None
+            identity = "fresh-" + tag
+            await fresh_gate.store(
+                Memory(
+                    id=identity,
+                    user_id=owner,
+                    project=project,
+                    content=word,
+                    created_at=NOW,
+                    author_id=owner,
+                    source=MemorySource.USER_STATED,
+                    origin_kind=OriginKind.REMEMBER,
+                )
+            )
+        prior = state(reopened)
+        fresh = replace(user, text=question + " (2)")
+        backend = FakeExactBackend(
+            answer={"answer": word, "evidence_ids": [identity], "abstained": False}
+        )
+
+        class Reply:
+            fired = 0
+
+            async def agenerate(self, messages, *, model):
+                self.fired += 1
+                assert "outside-" not in str(messages)
+                return ChatResult(text=word, model=model)
+
+        reply = Reply()
+        retry = Chat(
+            gate=fresh_gate,
+            history=history,
+            client=reply,
+            model="fake",
+            clock=lambda: NOW,
+            strict_backend=backend,
+            strict_config=CONFIG,
+        )
+        assert await ask(retry, fresh, strict, panel, word, identity) == "ok"
+        assert len(backend.generated) + reply.fired == 1
+        assert "outside-" not in str(backend.counted)
+        saved(reopened, fresh, word, prior)
+        assert not reopened.in_transaction
+    return {
+        "plan": plan,
+        "result": outcome,
+        "target": target,
+        "calls": dict(calls),
+        "prompts": observed,
+        "reopened": True,
+    }
+
+
+async def run(panel, arm):
+    assert arm in ("A", "B") and panel in SEED
+    recorded = json.loads(Path(__file__).with_name("chat-inputs.json").read_bytes())
+    assert manifest() == recorded
+    spec = plans(panel)
+    cases = []
+    totals = Counter()
+    for plan in spec["items"]:
+        with TemporaryDirectory() as directory, capture_logs() as logs:
+            row = await case(Path(directory), panel, spec, plan, arm)
+        assert sum(entry.get("event") == "recall.done" for entry in logs) == 2
+        assert spec["question"] not in str(logs)
+        totals.update(row["calls"])
+        cases.append(row)
+    targets = [r for r in cases if r["target"]]
+    assert len(targets) == 19 and sum(r["result"] == "ok" for r in cases) == 2
+    return {
+        "panel": panel,
+        "arm": arm,
+        "manifest": digest(recorded),
+        "cases": cases,
+        "totals": dict(totals),
+        "target_answers": sum(r["calls"].get("answers", 0) for r in targets),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__ or Path(morgan_brain.__file__).resolve().parents[1] != Path.cwd():
+        raise SystemExit("Use unoptimized Python in the tested checkout with PYTHONPATH=$PWD")
+    result = manifest() if sys.argv[1:] == ["--manifest"] else asyncio.run(run(*sys.argv[1:]))
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))

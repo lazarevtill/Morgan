@@ -1,0 +1,36 @@
+{
+  "baseline": "d046439ec52519357627ae08ec51989b933b0056",
+  "boundary_repeat": {
+    "arm": "B",
+    "cutoffs": [
+      "2019-12-31T23:59:59.999999+00:00",
+      "2020-01-01T00:00:00+00:00"
+    ],
+    "panel": "dev"
+  },
+  "driver_sha256_lf": "be5eaa8826734a4ed83de7015e4426a734322c82f180a6e90a29430f77623239",
+  "effective_at": "2020-01-01T00:00:00+00:00",
+  "panels": {
+    "confirmation": {
+      "cutoff": "2026-12-15T12:00:00+00:00",
+      "direct_ordinals": [
+        3,
+        4,
+        1
+      ]
+    },
+    "dev": {
+      "cutoff": "2026-12-01T00:00:00+00:00",
+      "direct_ordinals": [
+        null,
+        2,
+        5
+      ]
+    }
+  },
+  "preview_revision": "cdfc4a73f4a7f1d213d389f94a960692a60ce61f",
+  "runtime_git_trees": {
+    "main": "5748509d27dc91e2bedda633afb2a0568148e0f2",
+    "preview": "0fd6c3926886ec3527a4c706abc611724d12e0e3"
+  }
+}
