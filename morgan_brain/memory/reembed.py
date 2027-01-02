@@ -24,7 +24,7 @@ from morgan_brain.config import Settings
 from morgan_brain.memory import fingerprint
 from morgan_brain.memory.embedder import Embedder
 from morgan_brain.memory.store import erasure, spaces, vectors
-from morgan_brain.memory.store.transactions import write_transaction
+from morgan_brain.memory.store.transactions import read_transaction, write_transaction
 
 log = structlog.get_logger("reembed")
 
@@ -60,28 +60,23 @@ async def reembed(
     When the model answering is the one the active space recorded, only memories without a
     vector are embedded; *everything* embeds them all regardless. Another process may store and
     forget meanwhile: what it stored is embedded before the swap, and what it forgot is not
-    brought back.
+    brought back. Rebuild staging once after erasure. A second interruption or a
+    competing space replacement requires an explicit retry.
     """
     model, dims = settings.embedding_model, settings.embedding_dim
     tolerance = settings.embedding_fingerprint_tolerance
+    with read_transaction(conn):
+        generation = erasure.read_generation(conn)
+        current = spaces.active(conn)
     reference = await _strings(embedder, dims)
-    conn.execute("DROP TABLE IF EXISTS temp.staged_vectors")
-    conn.execute("CREATE TEMP TABLE staged_vectors (id TEXT PRIMARY KEY, embedding BLOB)")
-    current = spaces.active(conn)
     keep = (
         not everything
         and current is not None
         and _wrote(current, model, dims, reference, tolerance)
         and vectors.declared_width(conn, table_name=_TABLE) == dims
     )
-    if keep:
-        # A staged row without a vector: the stored one stays.
-        conn.execute(
-            "INSERT INTO temp.staged_vectors (id) SELECT m.id FROM vec_meta m "
-            "WHERE m.rowid IN (SELECT rowid FROM vec_items)"
-        )
-        conn.commit()
-
+    _start_staging(conn, keep=keep)
+    restarted = False
     while True:
         await _stage_missing(conn, embedder, dims)
         if fingerprint.compare(await _strings(embedder, dims), reference).min_cosine < tolerance:
@@ -90,23 +85,51 @@ async def reembed(
                 "start; nothing was changed"
             )
         with write_transaction(conn):
-            if conn.execute(_UNSTAGED, (1,)).fetchone() is not None:
+            latest = erasure.read_generation(conn)
+            if latest != generation:
+                if spaces.active(conn) != current:
+                    raise RuntimeError(
+                        "Embedding space changed. Check the active model and retry morgan reembed."
+                    )
+                if restarted:
+                    raise RuntimeError(
+                        "Maintenance interrupted re-embedding again. Please retry morgan reembed."
+                    )
+            elif conn.execute(_UNSTAGED, (1,)).fetchone() is not None:
                 continue
-            # Stores and recalls prepared before this swap carry the old model's vector.
-            erasure.advance_generation(conn)
-            if not keep:
-                vectors.recreate(conn, dim=dims)
-            embedded = vectors.insert_staged(conn, staged="temp.staged_vectors")
-            total = int(conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
-            if keep and current is not None:
-                space = current
             else:
-                spaces.release_table(conn, _TABLE)
-                space = spaces.register(
-                    conn, model=model, dims=dims, table_name=_TABLE, clock=clock
-                )
-                spaces.record_fingerprint(conn, space.id, reference, clock=clock)
-            return Reembedded(embedded=embedded, kept=total - embedded, space=space)
+                # Stores and recalls prepared before this swap carry the old model's vector.
+                erasure.advance_generation(conn)
+                if not keep:
+                    vectors.recreate(conn, dim=dims)
+                embedded = vectors.insert_staged(conn, staged="temp.staged_vectors")
+                total = int(conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+                if keep and current is not None:
+                    space = current
+                else:
+                    spaces.release_table(conn, _TABLE)
+                    space = spaces.register(
+                        conn, model=model, dims=dims, table_name=_TABLE, clock=clock
+                    )
+                    spaces.record_fingerprint(conn, space.id, reference, clock=clock)
+                return Reembedded(embedded=embedded, kept=total - embedded, space=space)
+
+        # After forget, an ID can refer to new text or have lost its retained vector.
+        generation = latest
+        restarted = True
+        _start_staging(conn, keep=keep)
+
+
+def _start_staging(conn: sqlite3.Connection, *, keep: bool) -> None:
+    conn.execute("DROP TABLE IF EXISTS temp.staged_vectors")
+    conn.execute("CREATE TEMP TABLE staged_vectors (id TEXT PRIMARY KEY, embedding BLOB)")
+    if keep:
+        # A staged row without a vector: the stored one stays.
+        conn.execute(
+            "INSERT INTO temp.staged_vectors (id) SELECT m.id FROM vec_meta m "
+            "WHERE m.rowid IN (SELECT rowid FROM vec_items)"
+        )
+        conn.commit()
 
 
 def _wrote(
