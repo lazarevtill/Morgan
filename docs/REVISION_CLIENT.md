@@ -48,6 +48,22 @@ recorded timestamp does not choose a winner. Future or quarantined corrections d
 suppress an eligible parent. A correction changes effective history after it is known;
 the cutoff is not a recorded-time knowledge snapshot.
 
+To list facts for one subject at an instant, use an explicit time on `facts`.
+The same cutoff governs both the validity interval and the eligibility of its sources.
+A backfill can change a past result. See the
+[cutoff checks](measurements/2026-12-31-facts-cutoff/README.md).
+
+```sh
+morgan facts --project personal --subject user --effective-at 2026-03-01T00:00:00Z --json
+```
+
+The MCP equivalent is
+`facts(project="personal", subject="user", effective_at="2026-03-01T00:00:00Z")`.
+Check that the tool advertises `effective_at` and the response echoes the requested
+instant before using historical results. An older server may ignore the argument.
+The echo can normalize `Z` to `+00:00`. Omitting the time keeps the current view
+and leaves the response shape unchanged.
+
 Recall/evidence retain existing payload fields and evidence version `morgan.evidence.v1`,
 adding effective time, parent/root IDs, revision state, eligible leaf IDs/count, truncation
 indicator, and support state. Inspect conflict references even when one branch ranks first.

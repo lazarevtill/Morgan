@@ -1,0 +1,197 @@
+"""Exercise both installed MCP transports with controlled child directories on Linux."""
+
+import asyncio
+import hashlib
+import json
+import os
+import platform
+import secrets
+import subprocess
+import sys
+from datetime import timedelta
+from importlib.metadata import version
+from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import get_default_environment, stdio_client
+from mcp.shared.exceptions import McpError
+
+BASE = "d046439ec52519357627ae08ec51989b933b0056"
+MODULES = {"personal": "morgan_brain.surfaces.mcp_server", "team": "morgan_brain.team_mcp"}
+TOOLS = {
+    "personal": "recall facts evidence inspect_context remember forget ask_morgan",
+    "team": "spaces recall evidence decisions remember remember_artifact inspect_artifact",
+}
+# Observe through stderr without touching the stdio protocol. Run the real module as __main__.
+CHILD = r"""
+import importlib.util, os, runpy, sys
+module, watched = sys.argv[1:]
+assert importlib.util.find_spec("morgan_brain").origin.startswith(os.environ["PYTHONPATH"] + "/")
+def observe(event, args):
+    if event == "socket.connect":
+        os.write(2, b"PROBE_CONNECT\n")
+        raise RuntimeError("Unexpected outbound connection")
+    if event == "open" and isinstance(args[0], str) and os.path.abspath(args[0]) == watched:
+        os.write(2, b"PROBE_OPEN\n")
+sys.addaudithook(observe)
+sys.argv = [module]
+runpy.run_module(module, run_name="__main__", alter_sys=True)
+"""
+
+
+def environment(root, service):
+    env = {
+        "HOME": str(root),
+        "USERPROFILE": str(root),
+        "XDG_CONFIG_HOME": str(root / "config"),
+        "XDG_DATA_HOME": str(root / "share"),
+        "TMPDIR": str(root),
+        "USER": "probe",
+        "LOGNAME": "probe",
+        "PATH": os.defpath,
+        "TERM": "dumb",
+        "SHELL": "/bin/sh",
+        "PYTHONPATH": str(Path.cwd()),
+        "PYTHONHASHSEED": "0",
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+    }
+    assert get_default_environment().keys() <= env.keys()
+    if service == "personal":
+        env.update(
+            MORGAN_EMBEDDING_BACKEND="none",
+            MORGAN_OWNER_USER_ID="synthetic-owner",
+            MORGAN_DATA_DIR=str(root / "store"),
+            MORGAN_SNAPSHOT_DIR=str(root / "snapshots"),
+        )
+    else:
+        env.update(
+            MORGAN_TEAM_TOKEN=secrets.token_urlsafe(32),
+            MORGAN_TEAM_URL="http://127.0.0.1:1",
+        )
+    return env
+
+
+async def personal(client, panel, reopen):
+    notes = {name: f"Synthetic {panel} note for {name}" for name in ("alpha", "beta")}
+    for name, content in notes.items():
+        if not reopen:
+            args = {"text": content, "project": name, "event_id": name}
+            assert not (await client.call_tool("remember", args)).isError
+        else:
+            result = await client.call_tool("evidence", {"ids": list(notes), "project": name})
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert data["version"] == "morgan.evidence.v1" and data["project"] == name
+            assert data["missing_ids"] == [k for k in notes if k != name]
+            (row,) = data["results"]
+            assert row["id"] == name and row["content"] == content
+
+
+async def probe(params, service, panel, reopen, expect_open, expect_failure):
+    initialized = False
+    digest = None
+    with TemporaryFile() as errors:
+        try:
+            async with (
+                asyncio.timeout(20),
+                stdio_client(params, errlog=errors) as streams,
+                ClientSession(*streams, read_timeout_seconds=timedelta(seconds=10)) as client,
+            ):
+                await client.initialize()
+                initialized = True
+                tools = (await client.list_tools()).tools
+                assert sorted(t.name for t in tools) == sorted(TOOLS[service].split())
+                tools_by_name = {t.name: t.model_dump(mode="json", by_alias=True) for t in tools}
+                raw = json.dumps(tools_by_name, sort_keys=True).encode()
+                digest = hashlib.sha256(raw).hexdigest()
+                if service == "personal":
+                    await personal(client, panel, reopen)
+        except (ExceptionGroup, McpError):
+            if initialized or not expect_failure:
+                raise AssertionError("Unexpected stdio initialization or tool failure") from None
+        errors.seek(0)
+        log = errors.read()
+    assert b"PROBE_CONNECT" not in log
+    assert (b"PROBE_OPEN" in log) == expect_open
+    assert (b"UnicodeDecodeError" in log) == expect_failure
+    assert (b"Traceback" in log) == expect_failure
+    assert initialized != expect_failure
+    return digest
+
+
+async def case(root, panel, service, mode, fixture):
+    project = root / ("demo project" if panel == "dev" else "m\u00e9moire \u6771")
+    launch = root / "private"
+    project.mkdir(mode=0o700)
+    launch.mkdir(mode=0o700)
+    watched = project / ".env"
+    decoy = root / "decoy"
+    if fixture != "empty":
+        raw = f"MORGAN_DATA_DIR={decoy}\n# caf\u00e9\n"
+        encoding = "utf-8"
+        if fixture == "invalid":
+            encoding = "latin-1" if panel == "dev" else "utf-16-le"
+        payload = raw.encode(encoding)
+        if encoding == "utf-16-le":
+            payload = b"\xff\xfe" + payload
+        watched.write_bytes(payload)
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-B", "-P", "-c", CHILD, MODULES[service], str(watched)],
+        env=environment(root, service),
+        cwd=project if mode == "A" else launch,
+    )
+    expect_open = mode == "A" and fixture != "empty"
+    failure = expect_open and fixture == "invalid"
+    first = await probe(params, service, panel, False, expect_open, failure)
+    reopen = service == "personal" and not failure
+    assert (root / "store" / "morgan.db").is_file() == reopen
+    if reopen:
+        assert await probe(params, service, panel, True, expect_open, False) == first
+    assert not decoy.exists() and not list(launch.iterdir())
+    assert sorted(project.iterdir()) == ([] if fixture == "empty" else [watched])
+    if fixture != "empty":
+        assert watched.read_bytes() == payload
+    return {"tools": first, "opened": expect_open, "reopened": reopen, "decode_error": failure}
+
+
+async def main(panel):
+    assert panel in ("dev", "confirm")
+    assert platform.python_version() == "3.12.3" and len(os.sched_getaffinity(0)) == 1
+    deps = {p: version(p) for p in ("mcp", "pydantic-settings", "python-dotenv")}
+    assert list(deps.values()) == ["1.30.0", "2.16.4", "1.2.5"]
+    results = {}
+    for service in MODULES:
+        digests = set()
+        for fixture in ("empty", "valid", "invalid"):
+            for mode in ("A", "B"):
+                name = f"{service}-{fixture}-{mode}"
+                with TemporaryDirectory() as work:
+                    try:
+                        row = await case(Path(work), panel, service, mode, fixture)
+                    except Exception:
+                        print("Failed case", name, file=sys.stderr)
+                        raise
+                results[name] = row
+                if row["tools"]:
+                    digests.add(row["tools"])
+        assert len(digests) == 1
+    return {
+        "revision": BASE,
+        "driver": DRIVER,
+        "panel": panel,
+        "python": platform.python_version(),
+        "versions": deps,
+        "cases": results,
+    }
+
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == BASE
+assert not subprocess.check_output(["git", "status", "--porcelain"])
+DRIVER = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+print(json.dumps(asyncio.run(main(sys.argv[1])), sort_keys=True))

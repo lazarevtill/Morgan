@@ -7,7 +7,6 @@ import asyncio
 import hashlib
 import json
 import math
-import resource
 import statistics
 import sys
 import time
@@ -26,6 +25,11 @@ from morgan_brain.memory.credentials import CredentialRefused, refuse_credential
 from morgan_brain.memory.gate import MemoryGate
 from morgan_brain.memory.store.db import open_db
 from morgan_brain.models import Memory, MemoryQuery, MemorySource, OriginKind
+
+try:
+    import resource
+except ImportError:
+    resource = None
 
 NOW = datetime(2026, 12, 30, tzinfo=UTC)
 DATA = {
@@ -457,7 +461,7 @@ async def main(data, model):
         **measurements(bank, results),
         "scope_controls": await scope_controls(encoder),
         "process_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
-        if sys.platform == "linux"
+        if resource is not None and sys.platform == "linux"
         else None,
         "per_query": results.per_query,
         "model_answer_accuracy": None,

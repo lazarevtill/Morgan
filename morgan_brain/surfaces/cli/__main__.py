@@ -188,8 +188,9 @@ def _add_memory_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser
     p_evidence.add_argument("--effective-at", help="Timezone-aware ISO effective-time cutoff.")
     _add_common(p_evidence)
 
-    p_facts = sub.add_parser("facts", help="List currently-valid facts.")
+    p_facts = sub.add_parser("facts", help="List facts valid now or at a specified time.")
     p_facts.add_argument("--subject", default=None, help="Filter to facts about this subject.")
+    p_facts.add_argument("--effective-at", help="Timezone-aware ISO effective-time cutoff.")
     _add_common(p_facts)
 
     p_forget = sub.add_parser("forget", help="Erase everything stored under a project.")
