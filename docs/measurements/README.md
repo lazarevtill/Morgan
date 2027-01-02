@@ -46,6 +46,7 @@ make those private artifacts available to a fresh clone.
 | [Keyword evidence on SciFact](2026-12-scifact-keyword-retrieval.md) | 158 scientific claims against 4,401 abstracts; keyword recall equals plain SQLite FTS5. |
 | [Cited sentences on SciFact](2026-12-31-rationale-budget/README.md) | Combining two ranks recovered 95 of 158 complete claims within 2,048 bytes. The strongest simple control got 92 and raw fusion tied Morgan. |
 | [Russian/English team notes](2026-12-23-team-notes-bilingual.md) | 76 synthetic questions through team HTTP: with and without a reranker, both language directions, late answers at 128, 256 and 512 tokens, corrections and unanswerable questions. |
+| [Russian keyword ranking](2026-12-31-russian-queries/README.md) | On 579 positive-bearing confirmation lists, top-eight hits rose from 255 to 298. Direct SQLite tied. Includes separate coverage for published BM25, dense and hybrid lists. |
 | [September baseline](2026-09-phase0-baseline.md) | Original deterministic/live retrieval, fingerprint and archive-floor measurements. |
 | [Historical retrieval summary](historical-retrieval-summary.md) | Earlier bundled-probe table and real-archive 0.6B ablation/floor results; raw 0.6B artifacts unavailable. |
 | [Historical fact listings](2026-12-31-facts-cutoff/README.md) | CLI and MCP returned the expected facts and query time on all 32 explicit requests, including fork and merge boundaries. |
