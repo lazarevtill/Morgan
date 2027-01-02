@@ -40,7 +40,9 @@ make those private artifacts available to a fresh clone.
 | [ReLay-inspired HotpotQA evidence](2026-12-30-relay-hotpot-retrieval.md) | Actual Morgan keyword/hybrid vs two fixed local retrieval baselines on 253 held-out queries; no ReLay reader or default change. |
 | [MuSiQue title-link preflight](2026-12-31-title-links/README.md) | Source separation retained 1,685 of 2,417 questions. Substantial loss of longer chains stopped the comparison before ranking. |
 | [Explicit entity expansion](2026-12-29-explicit-entity-expansion.md) | Same-budget 60-case public LongMemEval comparison: no evidence gain, higher cost; research archive, not adopted. |
+| [QASC evidence capacity](2026-12-31-qasc-pairs/README.md) | The full labelled union falls 521 statements and seven independent groups short of the planned two-panel minimum. No ranking ran. |
 | [FTS5 query quality](2026-12-25-fts-query-quality.md) | 3,904 public queries; long-query and fixed-vector fusion ablations; retain the default compiler. |
+| [Recall count limits](2027-01-01-recall-limit/README.md) | Negative CLI and SDK requests now fail before retrieval. Two panels checked 36 rejections and 180 unchanged outcomes, including MCP limits. |
 | [Accented keyword queries](2026-12-31-accented-queries/README.md) | Decomposed Spanish and Turkish exact names improved from 452 to 534 first hits in 534 searches. Direct SQLite tied. All 539 word-boundary checks passed. |
 | [Keyword evidence on SciFact](2026-12-scifact-keyword-retrieval.md) | 158 scientific claims against 4,401 abstracts; keyword recall equals plain SQLite FTS5. |
 | [Cited sentences on SciFact](2026-12-31-rationale-budget/README.md) | Combining two ranks recovered 95 of 158 complete claims within 2,048 bytes. The strongest simple control got 92 and raw fusion tied Morgan. |
@@ -56,6 +58,7 @@ make those private artifacts available to a fresh clone.
 | [Process memory during fact recall](2026-12-31-process-footprint/README.md) | Peak resident memory fell 8.37% at 1,024 facts per project. No practical saving at 16 or 128 facts met the threshold. |
 | [Temporal row lifetime](2026-12-31-temporal-rows/README.md) | Cursor iteration saved 11.64% of traced peak allocation and raised p95 latency 25.10%. Rejected on the mixed workload. |
 | [Temporal candidate filter](temporal-read-candidate-filter.md) | Bounded SQL candidate filtering with exact Python interval checks. |
+| [MCP fact recording order](2026-12-31-facts-order/README.md) | Mixed UTC offsets caused 12 of 25 held-out requests to lose expected records. Sorting by instant preserved all 25, including untouched timestamp strings. |
 | [Historical sleep critic comparison](2026-12-sleep-critic.md) | Synthetic paired reviewer had incomplete usable decisions; mandatory gate not adopted, old runtime not in main. |
 | [Consolidation resource accounting](consolidation-basis-resource-v1.md) | Synthetic preparation timings and Python allocation measurements. |
 | [Equal-budget evaluation](equal-budget-2026-10-01.md) | Frozen reader comparison; no broad answer-quality superiority established. Raw run material was retained locally. |

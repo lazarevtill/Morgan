@@ -9,6 +9,7 @@ stops them drifting apart.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from morgan_brain.memory.gate import ForgetReport, RecallOutcome
@@ -107,10 +108,19 @@ def compact_record(record: dict[str, Any]) -> dict[str, Any]:
     return _cut(compact, "content")
 
 
+def _recording_key(fact: dict[str, Any]) -> tuple[bool, datetime | None]:
+    """Compare aware instants directly. Converting extreme dates to UTC can overflow."""
+    value = fact.get("recorded_at")
+    if value is None or value == "":
+        return False, None
+    stamp = datetime.fromisoformat(value)
+    return True, stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp
+
+
 def compact_facts(result: dict[str, Any], *, limit: int) -> dict[str, Any]:
     """A ``facts`` result bounded to the *limit* most recently recorded, with a count of the
     rest."""
-    newest = sorted(result["facts"], key=lambda f: f["recorded_at"] or "", reverse=True)
+    newest = sorted(result["facts"], key=_recording_key, reverse=True)
     kept = [
         _cut({key: value for key, value in fact.items() if value not in (None, [])}, "object")
         for fact in newest[:limit]

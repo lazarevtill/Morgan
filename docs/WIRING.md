@@ -97,9 +97,24 @@ embedding endpoint, and replaces the vectors only once all of them are ready. `-
 every memory again. A snapshot keeps the vectors it was taken with: after restoring one, set
 the settings back or run `morgan reembed`. Refit `MORGAN_RECALL_FLOOR_MARGIN` for a new model.
 
-FastMCP itself still attempts to decode a `./.env` in the client's startup directory.
-An invalid UTF-8 file there can stop MCP startup even though Morgan's settings ignore it.
-This known SDK limitation is distinct from CLI configuration errors.
+### Choose a working directory for stdio
+
+If `morgan-mcp` or `morgan-team-mcp` fails to start in a project, check for a
+`UnicodeDecodeError`. FastMCP tries to decode `./.env` in the server's working directory.
+A project file in another encoding can stop startup even though Morgan ignores that file.
+
+If your client supports it, start the child in an empty private directory outside the project.
+Keep the client's working directory unchanged. Do not copy the project's `.env` into the
+child's directory. With the Python MCP SDK, pass
+`StdioServerParameters(command=executable, cwd=directory, env=server_env)` to `stdio_client`.
+Use absolute paths for the executable and directory. Supply the intended server settings in
+`server_env` and keep any configured paths absolute, including those for user configuration,
+data, SQLite, snapshots or the team token file. A relative path can select a different database.
+Python MCP SDK 1.30.0 does not inherit `XDG_CONFIG_HOME` or `XDG_DATA_HOME` by default.
+If you use them, set their intended absolute values explicitly in `server_env`.
+
+See the [stdio startup comparison](measurements/2027-01-02-stdio-launch/README.md)
+for the Python SDK 1.30.0 checks and their limits.
 
 ## 4. Check: `morgan doctor`
 
@@ -163,6 +178,10 @@ which belongs to which.
 
 `morgan recall QUERY --include-personal` searches the project and `personal`. Each result names
 its project.
+
+The CLI's `--top-k` and the SDK's `MemoryQuery.top_k` default to eight results. Use a
+nonnegative integer. Zero returns no records. A negative limit fails before retrieval.
+The MCP tool has its own range of 1 to 20.
 
 Use a focused retrieval question as `QUERY`, preserving names and exact identifiers. Do not
 use a whole system prompt or unrelated conversation history as the search string. Morgan
