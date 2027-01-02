@@ -1,0 +1,119 @@
+"""Run from a clean Morgan checkout with PYTHONPATH=$PWD. Only synthetic loopback input."""
+
+import json
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pytest
+
+import morgan_brain
+from morgan_brain.team_artifacts import TeamArtifact
+from morgan_brain.team_client import TeamMemoryClient, TeamMemoryRequestError
+from morgan_brain.team_context import preview_artifact_context
+from tests.integration.test_team_enterprise_config import (
+    _baseline,
+    _credentials,
+    _deny,
+    _deny_file,
+    _key,
+    _serve,
+    _write,
+)
+
+SPACE = "platform"
+BASE = datetime(2026, 11, 1, tzinfo=UTC)
+STATES = {"revision_state", "eligible_leaf_count", "eligible_leaf_ids"}
+
+
+def when(micros):
+    return (BASE + timedelta(microseconds=micros)).isoformat()
+
+
+def snapshot(client, ids, content, times):
+    result = []
+    for offset in (-1, 0, 49999, 50000, 99999, 100000, 100001, -1, 100001):
+        evidence = client.evidence(SPACE, ids, as_of=when(offset))
+        rows = evidence["records"]
+        assert not evidence["missing_ids"] and [r["memory_id"] for r in rows] == ids
+        for row in rows:
+            key = row["memory_id"]
+            active = offset >= times[key]
+            text = content[key]
+            assert row["effective_at"] == when(times[key])
+            assert row["agent"] == "writer" and row["text"] == text
+            assert row["content_sha256"] == sha256(text.encode()).hexdigest()
+            assert row["revision_root_id"] == key and row["revises"] == []
+            assert row["revision_state"] == ("active" if active else "inactive")
+            assert row["eligible_leaf_ids"] == ([key] if active else [])
+            assert row["eligible_leaf_count"] == int(active)
+            assert row["revision_truncated"] is False
+        result.append(evidence)
+    assert result[0] == result[-2] and result[6] == result[-1] == client.evidence(SPACE, ids)
+    for evidence in result:
+        for row, reference in zip(evidence["records"], result[-1]["records"], strict=True):
+            assert set(row) == set(reference)
+            changed = {k for k in row if row[k] != reference[k]}
+            assert changed == (set() if row["revision_state"] == "active" else STATES)
+    return result
+
+
+def study(path):
+    cfg, env, revoked = path / "team.json", _credentials(), _deny_file(path)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    conf = _baseline(path)
+    conf["agents"]["writer"]["grants"]["platform"] = ["read", "write"]
+    _write(cfg, conf)
+    _deny(revoked, [])
+    content, times = {}, {}
+    with _serve(cfg, env, revocations=revoked) as (url, _):
+        author = TeamMemoryClient(url, env[_key("writer")])
+        reader = TeamMemoryClient(url, env[_key("reader")])
+        for name, offset in (("first", 0), ("second", 50000), ("root", 100000)):
+            artifact = TeamArtifact(
+                kind="distill" if name == "root" else "capture",
+                title=name,
+                text="  caf? ?? " + name,
+                origin="fixture",
+                source_ids=list(content) if name == "root" else [],
+            )
+            text = artifact.encode()
+            mid = author.remember(
+                SPACE, text, request_id=name, effective_at=when(offset), structured_artifact=True
+            )["memory_id"]
+            content[mid], times[mid] = text, offset
+        first, second, root = content
+        ids = [root, first, second]
+        preview = preview_artifact_context(reader, SPACE, root, selected_ids=[first])
+        before = snapshot(author, ids, content, times)
+    _deny(revoked, ["reader"])
+    with _serve(cfg, env, revocations=revoked) as (url, _):
+        author = TeamMemoryClient(url, env[_key("writer")])
+        reader = TeamMemoryClient(url, env[_key("reader")])
+        with pytest.raises(TeamMemoryRequestError) as denied:
+            preview_artifact_context(reader, SPACE, root)
+        assert denied.value.status == 401
+        assert before == snapshot(author, ids, content, times)
+        current = preview_artifact_context(author, SPACE, root, selected_ids=[first])
+        assert current["included"] == preview["included"]
+        assert current["source"]["namespace"] == preview["source"]["namespace"]
+    return {
+        "active": [
+            sum(row["eligible_leaf_count"] for row in sample["records"]) for sample in before
+        ],
+        "changed_across_cutoffs": sorted(STATES),
+        "equal_after_restart": len(before),
+        "revoked_reader_status": denied.value.status,
+        "included": len(current["included"]),
+    }
+
+
+if __name__ == "__main__":
+    assert __debug__ and Path(morgan_brain.__file__).resolve().parents[1] == Path.cwd()
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == sys.argv[1]
+    assert not subprocess.check_output(["git", "status", "--porcelain"])
+    with TemporaryDirectory() as tmp:
+        print(json.dumps(study(Path(tmp)), sort_keys=True))

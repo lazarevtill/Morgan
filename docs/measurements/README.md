@@ -72,6 +72,16 @@ Machine-readable companion summaries:
 [native caller](2026-10-native-caller-memory-summary.json) and
 [reader controls](2026-10-reader-controls-summary.json).
 
+## Structured responses and release lookup
+
+Use this [decision log](2027-01-01-structured-records/wave.md) to review the January 1
+proposals, including the negative results and the limits of the restart tests.
+
+- [Strict answers and typed handoffs](2027-01-01-structured-records/README.md) covers
+  conflicting completion fields, ambiguous source records and preview CPU.
+- [Go release phrases](2027-01-01-release-phrases/README.md) compares a one-call keyword
+  lookup with indexed equality. The delivery check matters more than first rank here.
+
 ## Task and owner workflows
 
 | Record | Scope and result |

@@ -1,0 +1,152 @@
+"""Compare typed reads to Pydantic's JSON contract. Run from each clean checkout."""
+
+import argparse
+import json
+from collections import Counter
+from contextlib import suppress
+from hashlib import sha256
+from pathlib import Path
+
+from morgan_brain import team_artifacts as art
+
+PREFIX = "morgan-artifact-v1\n"
+MARK = "SYNTHETIC-COMPATIBILITY"
+CAPTURE = {"kind": "capture", "origin": MARK, "title": "Review", "text": "  雪 🐝\r\ncafé  "}
+DETAILS = {"owner": "next", "status": "proposed", "acceptance": ["Check"]}
+HANDOFF = {**CAPTURE, "kind": "handoff", "source_ids": ["b", "a"], "handoff": DETAILS}
+
+
+def digest(value):
+    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def unique():
+    base = json.dumps(CAPTURE)
+    handoff = json.dumps(HANDOFF)
+    yield "escaped", base
+    yield "unicode", json.dumps(CAPTURE, ensure_ascii=False)
+    yield "spaced", "\r\n" + json.dumps(HANDOFF, indent=2, sort_keys=True) + "\t"
+    yield "names", handoff.replace('"owner"', r'"\u006fwner"').replace('"text"', r'"te\u0078t"')
+    yield "newlines", base.replace(r"\r\n", r"\u000d\u000a")
+    yield "distill", json.dumps({**CAPTURE, "kind": "distill", "source_ids": ["id"]})
+    for i, token in enumerate(
+        (
+            "1",
+            "1.0",
+            "1e0",
+            "true",
+            "false",
+            '"1"',
+            "0",
+            "null",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "1e400",
+            "01",
+            "+1",
+        )
+    ):
+        yield f"version-{i}", '{"schema_version":' + token + "," + base[1:]
+    for i, text in enumerate(
+        ("", " \t", "x\0y", "é", "e\u0301", "x" * 10000, "x" * 10001, [], False, None)
+    ):
+        yield f"text-{i}", json.dumps({**CAPTURE, "text": text})
+    for n in (0, 1, 1000, 1001):
+        yield f"title-{n}", json.dumps({**CAPTURE, "title": " " + "x" * n + " "})
+    for i, ids in enumerate(
+        (
+            [],
+            ["x"] * 2,
+            ["x" * 128],
+            ["x" * 129],
+            [["x"]],
+            [" "],
+            [1],
+            list(map(str, range(16))),
+            list(map(str, range(17))),
+        )
+    ):
+        yield f"ids-{i}", json.dumps({**HANDOFF, "source_ids": ids})
+    for i, items in enumerate(([], [" "], ["x"] * 8, ["x"] * 9, [["x"]], [None], "x")):
+        yield (
+            f"acceptance-{i}",
+            json.dumps({**HANDOFF, "handoff": {**DETAILS, "acceptance": items}}),
+        )
+    for i, value in enumerate((r"\ud800", r"\udfff", r"\ud83d\udc1d", r"\ud800!", r"\uZZZZ", "\n")):
+        yield f"escape-{i}", base.replace("Review", value)
+    for i, raw in enumerate(
+        (
+            "",
+            "{}",
+            "null",
+            "\ufeff" + base,
+            base[:-1],
+            base + ",",
+            base + base,
+            base[:-1] + ",}",
+            "[" * 40 + base + "]" * 40,
+            handoff.replace('"owner"', '"unexpected"'),
+        )
+    ):
+        yield f"structure-{i}", raw
+
+
+def cases():
+    for name, raw in unique():
+        yield "unique", name, PREFIX + raw
+    for name, raw in (("empty", ""), ("plain", MARK), ("unprefixed", json.dumps(CAPTURE))):
+        yield "plain", name, raw
+    for key, first in (("origin", MARK), ("owner", MARK)):
+        raw = json.dumps(HANDOFF)
+        for escaped in (False, True):
+            label = key if not escaped else f"\\u{ord(key[0]):04x}{key[1:]}"
+            duplicate = raw.replace(f'"{key}":', f'"{label}":"{first}", "{key}":')
+            assert duplicate != raw and json.loads(duplicate) == HANDOFF
+            yield "duplicate", f"{key}-{int(escaped)}", PREFIX + duplicate
+
+
+def score(inputs):
+    wanted, actual, failures = {}, {}, {}
+    errors = Counter()
+    for group, name, text in inputs:
+        wanted[name] = actual[name] = None
+        if group == "unique":
+            with suppress(ValueError):
+                wanted[name] = digest(
+                    art.TeamArtifact.model_validate_json(text[len(PREFIX) :]).model_dump()
+                )
+        try:
+            result = art.TeamArtifact.decode(text)
+        except ValueError as exc:
+            errors[type(exc).__name__] += 1
+            if MARK in str(exc):
+                failures[name] = "diagnostic"
+        except Exception as exc:  # noqa: BLE001 - count wrong exception classes without printing content
+            failures[name] = type(exc).__name__
+        else:
+            actual[name] = digest(result.model_dump())
+        if wanted[name] != actual[name]:
+            failures[name] = "model" if actual[name] and wanted[name] else "acceptance"
+    assert len(actual) == len(inputs)
+    return {
+        "passed": len(inputs) - len(failures),
+        "failures": failures,
+        "errors": errors,
+        "expected_valid": sum(bool(x) for x in wanted.values()),
+        "expected": digest(wanted),
+        "observed": digest(actual),
+    }
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    assert Path(art.__file__).resolve().parents[1] == Path.cwd()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--manifest", action="store_true")
+    inputs = list(cases())
+    report = {"counts": Counter(group for group, _, _ in inputs), "inputs": digest(inputs)}
+    if not parser.parse_args().manifest:
+        report.update(score(inputs))
+    print(json.dumps(report, sort_keys=True))
