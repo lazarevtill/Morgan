@@ -1,0 +1,33 @@
+from pathlib import Path
+from datetime import datetime
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import time, sys, json
+from morgan_brain.surfaces.team_memory import TeamMemory
+import tests.integration.test_team_context_cli as test
+events=[]
+original = TeamMemory.evidence
+async def trace(*a,**k):
+    d = await original(*a,**k)
+    if "observed_at" in d:
+        events.append((datetime.fromisoformat(d["observed_at"]), time.monotonic_ns(),
+                       [x["revision_state"] for x in d["records"]]))
+    return d
+assert Path(test.__file__).resolve().is_relative_to(Path.cwd())
+with TemporaryDirectory() as directory, patch.object(TeamMemory,'evidence',trace):
+    gate = test.context_fixture.__wrapped__(Path(directory))
+    ok=True;line=None
+    try:
+        instance=next(gate)
+        test.test_cli_selective_context_workflow(instance)
+    except Exception as error:
+        ok=False
+        tb=error.__traceback__
+        while tb:
+            if tb.tb_frame.f_code.co_name=="test_cli_selective_context_workflow":line=tb.tb_lineno
+            tb=tb.tb_next
+    finally:
+        gate.close()
+old=events[1] if len(events)>1 else None
+diffs=[(int((v[0]-old[0]).total_seconds()*1000000),round((v[1]-old[1])/1000),v[2]) for v in events] if old else []
+print(json.dumps([sys.argv[1],ok,line,diffs]))
