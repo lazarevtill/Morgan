@@ -154,6 +154,25 @@ async def test_an_inflected_word_still_finds_its_fact(gate):
         assert len(found.memories) == 1, query
 
 
+@pytest.mark.parametrize(("stored", "query"), [("López", "Lo\u0301pez"), ("Lo\u0301pez", "López")])
+async def test_fact_matching_preserves_the_original_spelling(gate, stored, query):
+    for name in (stored, "pez", "Lopez", "\uff2cópez"):
+        await gate.upsert_fact(
+            TemporalFact(
+                user_id="u",
+                project="p",
+                subject=name,
+                predicate="is",
+                object="listed",
+                source=MemorySource.USER_STATED,
+            )
+        )
+
+    for text, expected in ((query, stored), ("pez", "pez")):
+        found = await gate.recall(MemoryQuery(user_id="u", project="p", text=text, top_k=8))
+        assert [hit.content for hit in found.memories] == [f"{expected} is listed"]
+
+
 async def test_the_facts_that_survive_the_budget_are_the_ones_the_query_asked_about(gate):
     """Cutting the fact block by arbitrary order would drop the relevant fact as readily as
     an irrelevant one, trading one silent failure for another."""
